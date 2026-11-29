@@ -1,0 +1,251 @@
+package com.example.data.playback
+
+import com.example.data.contentapi.ContentApiConfig
+import com.example.data.contentapi.ContentApiMapper
+import com.example.model.PlaybackServer
+import com.example.model.ServerHealthStatus
+import com.example.model.ServerProbeResult
+import com.example.model.StreamProviderType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+/**
+ * Probes configured provider servers simultaneously in parallel so playback
+ * automatically selects healthy, low-latency streams and displays real-time audio/resolution
+ * diagnostics.
+ */
+class StreamDiagnosticsService {
+
+    private val probeClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(ContentApiConfig.IPV4_FIRST_DNS)
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 6
+            }
+        )
+        .connectionPool(ConnectionPool(20, 3, TimeUnit.MINUTES))
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
+        .readTimeout(4500, TimeUnit.MILLISECONDS)
+        .callTimeout(5500, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    /**
+     * Launches concurrent reachability & latency checks across every server simultaneously.
+     */
+    suspend fun probeServersSimultaneously(
+        servers: List<PlaybackServer>,
+        timeoutMs: Long = 6000L
+    ): List<ServerProbeResult> = coroutineScope {
+        if (servers.isEmpty()) return@coroutineScope emptyList()
+        servers.map { server ->
+            async(Dispatchers.IO) {
+                withTimeoutOrNull(timeoutMs) {
+                    probeSingleServer(server)
+                } ?: ServerProbeResult(
+                    serverId = server.id,
+                    repoId = server.repoId,
+                    serverName = server.name,
+                    status = ServerHealthStatus.OFFLINE,
+                    latencyMs = -1L,
+                    httpCode = 408
+                )
+            }
+        }.awaitAll()
+    }
+
+    private fun probeSingleServer(server: PlaybackServer): ServerProbeResult {
+        val url = server.streamUrl.trim()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return ServerProbeResult(
+                serverId = server.id,
+                repoId = server.repoId,
+                serverName = server.name,
+                status = ServerHealthStatus.OFFLINE,
+                latencyMs = -1L,
+                httpCode = 0
+            )
+        }
+
+        // Direct signed CDN streams from Content API are already authenticated and should not be
+        // bombarded with parallel Range probes while ExoPlayer is opening the active video stream.
+        if (server.repoId == ContentApiConfig.PROVIDER_ID &&
+            server.providerType != StreamProviderType.WEB_EMBED &&
+            ContentApiConfig.isSafeHttpsUrl(url)
+        ) {
+            val syntheticLatency = 20L + ContentApiMapper.proximityTo480p(server.resolutionLabel).toLong()
+            return ServerProbeResult(
+                serverId = server.id,
+                repoId = server.repoId,
+                serverName = server.name,
+                status = ServerHealthStatus.ONLINE,
+                latencyMs = syntheticLatency,
+                httpCode = 200
+            )
+        }
+
+        val startNanos = System.nanoTime()
+        return runCatching {
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .get()
+                .header("Range", "bytes=0-4095")
+                .header(
+                    "User-Agent",
+                    server.headers["User-Agent"]
+                        ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                )
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            server.headers.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank() && !k.equals("User-Agent", ignoreCase = true)) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            val getReq = reqBuilder.build()
+
+            var code = 0
+            var bodyBlocked = false
+            probeClient.newCall(getReq).execute().use { resp ->
+                code = resp.code
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                if (contentType.contains("text/html") || server.providerType == StreamProviderType.WEB_EMBED) {
+                    val snippet = runCatching {
+                        resp.body?.source()?.let { src ->
+                            src.request(4096L)
+                            src.buffer.clone().readString(
+                                minOf(src.buffer.size, 4096L),
+                                Charsets.UTF_8
+                            )
+                        }.orEmpty()
+                    }.getOrDefault("")
+                    if (EmbedStreamExtractor.isSoftErrorPageText(snippet)) {
+                        bodyBlocked = true
+                    }
+                }
+            }
+
+            val elapsedMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
+            val reachable = code in 200..399 && !bodyBlocked
+            val status = when {
+                !reachable -> ServerHealthStatus.OFFLINE
+                elapsedMs <= 2400L -> ServerHealthStatus.ONLINE
+                else -> ServerHealthStatus.SLOW
+            }
+            ServerProbeResult(
+                serverId = server.id,
+                repoId = server.repoId,
+                serverName = server.name,
+                status = status,
+                latencyMs = if (reachable) elapsedMs else -1L,
+                httpCode = if (bodyBlocked && code in 200..399) 403 else code
+            )
+        }.getOrElse {
+            ServerProbeResult(
+                serverId = server.id,
+                repoId = server.repoId,
+                serverName = server.name,
+                status = ServerHealthStatus.OFFLINE,
+                latencyMs = -1L,
+                httpCode = 0
+            )
+        }
+    }
+
+    companion object {
+        /**
+         * Ranks servers using real simultaneous probe results while strictly keeping direct
+         * MP4/HLS streams ahead of any web embeds and respecting user priority.
+         */
+        fun rankServersByHealth(
+            servers: List<PlaybackServer>,
+            probesById: Map<String, ServerProbeResult>,
+            preferredPriority: String
+        ): List<PlaybackServer> {
+            if (servers.isEmpty() || probesById.isEmpty()) return servers
+            val cleanPriority = preferredPriority.trim().lowercase()
+            val hasExplicitRepo = cleanPriority.isNotBlank() &&
+                cleanPriority != PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST
+
+            return servers.sortedWith(
+                compareBy<PlaybackServer> { srv ->
+                    // Direct non-offline streams always outrank web embeds
+                    val isDirect = srv.providerType != StreamProviderType.WEB_EMBED
+                    val isOffline = probesById[srv.id]?.status == ServerHealthStatus.OFFLINE
+                    when {
+                        isDirect && !isOffline -> 0
+                        !isDirect && !isOffline -> 1
+                        isDirect -> 2
+                        else -> 3
+                    }
+                }.thenBy { srv ->
+                    when (probesById[srv.id]?.status) {
+                        ServerHealthStatus.ONLINE -> 0
+                        ServerHealthStatus.SLOW -> 1
+                        ServerHealthStatus.PROBING, null -> 2
+                        ServerHealthStatus.OFFLINE -> 3
+                    }
+                }.thenBy { srv ->
+                    if (hasExplicitRepo && srv.repoId.equals(cleanPriority, ignoreCase = true)) 0 else 1
+                }.thenBy { srv ->
+                    if (srv.isPrimaryMirror) 0 else 1
+                }.thenBy { srv ->
+                    val lat = probesById[srv.id]?.latencyMs ?: Long.MAX_VALUE
+                    if (lat > 0L) lat else Long.MAX_VALUE
+                }
+            )
+        }
+
+        /**
+         * Diagnoses human-readable video resolution label from actual decoded video dimensions.
+         */
+        fun diagnoseResolutionLabel(width: Int, height: Int, requestedResolution: String): String {
+            val effectiveHeight = when {
+                height > 0 -> height
+                width >= 3800 -> 2160
+                width >= 1900 -> 1080
+                width >= 1200 -> 720
+                width >= 800 -> 480
+                width >= 600 -> 360
+                else -> 0
+            }
+            if (effectiveHeight <= 0) {
+                return if (requestedResolution.equals("2160p", ignoreCase = true)) "4K" else requestedResolution.lowercase()
+            }
+            return when {
+                effectiveHeight >= 2000 -> "4K"
+                effectiveHeight >= 1000 -> "1080p"
+                effectiveHeight >= 680 -> "720p"
+                effectiveHeight >= 420 -> "480p"
+                else -> "${effectiveHeight}p"
+            }
+        }
+
+        /**
+         * Formats active audio track label cleanly without internal fallback chains.
+         */
+        fun diagnoseAudioTrackLabel(
+            detectedTrack: String?,
+            requestedLangCode: String,
+            audioTrackCount: Int = 0
+        ): String {
+            val cleanDetected = detectedTrack?.trim().orEmpty()
+            val requestedLabel = PlaybackProvider().resolveAudioTrackLabel(requestedLangCode)
+            return when {
+                cleanDetected.isNotBlank() && audioTrackCount > 1 -> "$cleanDetected ($audioTrackCount tracks)"
+                cleanDetected.isNotBlank() -> cleanDetected
+                else -> requestedLabel
+            }
+        }
+    }
+}

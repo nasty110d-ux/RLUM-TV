@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "WatchlistItem": {
+      "title": "Watchlist Item",
+      "description": "A movie or series saved to a user's personal LUMTV My List.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "mediaId": {
+          "type": "string",
+          "description": "Catalog identifier for the movie or series."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["movie", "series"],
+          "description": "Type of media content."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the movie or series."
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "Poster artwork URL."
+        },
+        "backdropUrl": {
+          "type": "string",
+          "description": "Backdrop artwork URL."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Rating out of 10."
+        },
+        "releaseYear": {
+          "type": "string",
+          "description": "Release year string."
+        },
+        "genres": {
+          "type": "array",
+          "description": "Bounded list of up to 10 genre names."
+        },
+        "overview": {
+          "type": "string",
+          "description": "Synopsis text."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "mediaId",
+        "mediaType",
+        "title",
+        "posterUrl",
+        "backdropUrl",
+        "rating",
+        "releaseYear",
+        "genres",
+        "overview",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchHistoryItem": {
+      "title": "Watch History Item",
+      "description": "Tracks continue-watching progress and recently watched history for a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "mediaId": {
+          "type": "string",
+          "description": "Catalog identifier for the movie or series."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["movie", "series"],
+          "description": "Type of media content."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the movie or series."
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "Poster artwork URL."
+        },
+        "backdropUrl": {
+          "type": "string",
+          "description": "Backdrop artwork URL."
+        },
+        "releaseYear": {
+          "type": "string",
+          "description": "Release year string."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Rating out of 10."
+        },
+        "seasonNumber": {
+          "type": "integer",
+          "description": "Current season number (0 for films)."
+        },
+        "episodeNumber": {
+          "type": "integer",
+          "description": "Current episode number (0 for films)."
+        },
+        "episodeTitle": {
+          "type": "string",
+          "description": "Title of the current episode or empty for films."
+        },
+        "positionMs": {
+          "type": "integer",
+          "description": "Last playback position in milliseconds."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Total duration in milliseconds."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether playback has reached completion."
+        },
+        "serverName": {
+          "type": "string",
+          "description": "Last selected streaming server name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "mediaId",
+        "mediaType",
+        "title",
+        "posterUrl",
+        "backdropUrl",
+        "releaseYear",
+        "rating",
+        "seasonNumber",
+        "episodeNumber",
+        "episodeTitle",
+        "positionMs",
+        "durationMs",
+        "completed",
+        "serverName",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/watchlist/{mediaKey}": {
+      "schema": {
+        "$ref": "#/entities/WatchlistItem"
+      },
+      "description": "User-scoped watchlist items synced across devices."
+    },
+    "/users/{userId}/watch_history/{mediaKey}": {
+      "schema": {
+        "$ref": "#/entities/WatchHistoryItem"
+      },
+      "description": "User-scoped watch history and continue-watching resume positions."
+    }
+  }
+}

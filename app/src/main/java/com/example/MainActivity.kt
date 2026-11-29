@@ -1,0 +1,1032 @@
+@file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
+
+package com.example
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.util.Consumer
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.catalog.CatalogRepository
+import com.example.data.download.DownloadRepository
+import com.example.data.firebase.FirestoreUserLibraryRepository
+import com.example.data.firebase.GuestUserLibraryRepository
+import com.example.data.firebase.attemptAutoSignIn
+import com.example.data.firebase.signOutGoogleAccount
+import com.example.data.playback.ApiHubManager
+import com.example.data.playback.NetworkQualityAdvisor
+import com.example.data.playback.PlaybackManager
+import com.example.data.playback.PlaybackProvider
+import com.example.data.playback.ProviderRegistry
+import com.example.data.prefs.UserPreferencesRepository
+import com.example.model.AuthSession
+import com.example.model.DownloadState
+import com.example.model.MediaItem
+import com.example.model.PlayerLaunchRequest
+import com.example.model.UserPreferences
+import com.example.ui.components.LocalAnimatedVisibilityScope
+import com.example.ui.components.LocalSharedTransitionScope
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.DetailsScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LibraryTab
+import com.example.ui.screens.LumTvSplashIntroScreen
+import com.example.ui.screens.MyListScreen
+import com.example.ui.screens.PlayerScreen
+import com.example.ui.screens.ProviderSettingsSheet
+import com.example.ui.screens.SearchScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.CardSurface
+import com.example.ui.theme.DeepSurface
+import com.example.ui.theme.LumGold
+import com.example.ui.theme.LumTvTheme
+import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.SubtleBorder
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.viewmodel.LumTvViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+enum class LumTvTab(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    HOME("home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
+    SEARCH("search", "Search", Icons.Rounded.Search, Icons.Outlined.Search),
+    LIBRARY("library", "Library", Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder),
+    SETTINGS("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
+}
+
+private data class DetailsNavState(
+    val media: MediaItem,
+    val transitionKey: String
+)
+
+class MainActivity : ComponentActivity() {
+    companion object {
+        private val coilConfigured = java.util.concurrent.atomic.AtomicBoolean(false)
+    }
+
+    var onUserLeaveHintCallback: (() -> Unit)? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        super.onCreate(savedInstanceState)
+        configureGlobalCoilImageLoader()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
+        setContent {
+            LumTvTheme {
+                LumTvRoot(activity = this)
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        onUserLeaveHintCallback?.invoke()
+    }
+
+    private fun configureGlobalCoilImageLoader() {
+        if (!coilConfigured.compareAndSet(false, true)) return
+        val imageHttpClient = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(30, 10, java.util.concurrent.TimeUnit.MINUTES))
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) LUMTV/1.0"
+                    )
+                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    .header("Accept-Encoding", "gzip, deflate, br")
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
+
+        val imageLoader = coil.ImageLoader.Builder(applicationContext)
+            .okHttpClient(imageHttpClient)
+            .crossfade(true)
+            .respectCacheHeaders(false)
+            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+            .networkCachePolicy(coil.request.CachePolicy.ENABLED)
+            .memoryCache {
+                coil.memory.MemoryCache.Builder(applicationContext)
+                    .maxSizePercent(0.50)
+                    .build()
+            }
+            .diskCache {
+                coil.disk.DiskCache.Builder()
+                    .directory(applicationContext.cacheDir.resolve("lum_ultra_poster_cache"))
+                    .maxSizeBytes(150L * 1024L * 1024L)
+                    .build()
+            }
+            .build()
+        coil.Coil.setImageLoader(imageLoader)
+    }
+}
+
+@Composable
+fun LumTvRoot(activity: ComponentActivity) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val prefsRepo = remember(context) { UserPreferencesRepository(context.applicationContext) }
+
+    var firebaseUser by remember {
+        mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull())
+    }
+    var guestModeActive by remember { mutableStateOf(false) }
+    var startupResolved by remember { mutableStateOf(false) }
+    var splashIntroCompleted by remember { mutableStateOf(false) }
+    var guestAvatarId by remember { mutableStateOf("cyber_fox") }
+    var isInPipMode by remember { mutableStateOf(activity.isInPictureInPictureMode) }
+
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(950L)
+        splashIntroCompleted = true
+    }
+
+    // Hard failsafe watchdog: guarantees app never gets stuck on splash screen
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(3200L)
+        if (!startupResolved) {
+            startupResolved = true
+        }
+        if (!splashIntroCompleted) {
+            splashIntroCompleted = true
+        }
+    }
+
+    DisposableEffect(activity) {
+        val pipListener = Consumer<PictureInPictureModeChangedInfo> { info ->
+            isInPipMode = info.isInPictureInPictureMode
+        }
+        activity.addOnPictureInPictureModeChangedListener(pipListener)
+        onDispose { activity.removeOnPictureInPictureModeChangedListener(pipListener) }
+    }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            firebaseUser = runCatching { auth.currentUser }.getOrNull()
+        }
+        runCatching { Firebase.auth.addAuthStateListener(listener) }
+        onDispose { runCatching { Firebase.auth.removeAuthStateListener(listener) } }
+    }
+
+    LaunchedEffect(Unit) {
+        val savedPrefs = kotlinx.coroutines.withTimeoutOrNull(1800L) {
+            runCatching { prefsRepo.preferences.first() }.getOrNull()
+        }
+        guestAvatarId = savedPrefs?.guestAvatarId ?: "cyber_fox"
+        val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        if (currentUser != null) {
+            startupResolved = true
+        } else if (savedPrefs?.guestModeEnabled == true) {
+            guestModeActive = true
+            startupResolved = true
+        } else {
+            runCatching {
+                attemptAutoSignIn(
+                    context = context,
+                    credentialManager = credentialManager,
+                    onAuthSuccess = {
+                        firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                        startupResolved = true
+                    },
+                    onUnauthenticated = {
+                        startupResolved = true
+                    },
+                    scope = scope
+                )
+            }.onFailure {
+                startupResolved = true
+            }
+        }
+    }
+
+    val currentUser = firebaseUser
+    val authSession: AuthSession = when {
+        !startupResolved || !splashIntroCompleted -> AuthSession.Checking
+        currentUser != null -> {
+            AuthSession.GoogleUser(
+                uid = currentUser.uid,
+                displayName = currentUser.displayName.orEmpty(),
+                email = currentUser.email.orEmpty(),
+                photoUrl = currentUser.photoUrl?.toString()
+            )
+        }
+        guestModeActive -> AuthSession.Guest
+        else -> AuthSession.SignedOut
+    }
+
+    AnimatedContent(
+        targetState = authSession,
+        transitionSpec = {
+            fadeIn(tween(420)) togetherWith fadeOut(tween(320))
+        },
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBlack),
+        label = "lumtv_splash_to_home_transition"
+    ) { session ->
+        when (session) {
+            AuthSession.Checking -> {
+                LumTvSplashIntroScreen()
+            }
+
+            AuthSession.SignedOut -> {
+                AuthScreen(
+                    guestAvatarId = guestAvatarId,
+                    onGoogleAuthSuccess = {
+                        guestModeActive = false
+                        scope.launch { prefsRepo.setGuestModeEnabled(false) }
+                        firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                    },
+                    onContinueAsGuest = {
+                        guestModeActive = true
+                        scope.launch { prefsRepo.setGuestModeEnabled(true) }
+                    }
+                )
+            }
+
+            is AuthSession.GoogleUser -> {
+                key(session.uid) {
+                    LumTvMainScaffold(
+                        sessionKey = session.uid,
+                        authSession = session,
+                        isCloudAccount = true,
+                        isInPipMode = isInPipMode,
+                        onGoogleSignInSuccess = {
+                            firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                        },
+                        onSignOut = {
+                            guestModeActive = false
+                            scope.launch { prefsRepo.setGuestModeEnabled(false) }
+                            signOutGoogleAccount(
+                                credentialManager = credentialManager,
+                                scope = scope,
+                                onSignOutComplete = { firebaseUser = null }
+                            )
+                        }
+                    )
+                }
+            }
+
+            AuthSession.Guest -> {
+                key("guest") {
+                    LumTvMainScaffold(
+                        sessionKey = "guest",
+                        authSession = session,
+                        isCloudAccount = false,
+                        isInPipMode = isInPipMode,
+                        onGoogleSignInSuccess = {
+                            guestModeActive = false
+                            scope.launch { prefsRepo.setGuestModeEnabled(false) }
+                            firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                        },
+                        onSignOut = {
+                            guestModeActive = false
+                            scope.launch { prefsRepo.setGuestModeEnabled(false) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LumTvMainScaffold(
+    sessionKey: String,
+    authSession: AuthSession,
+    isCloudAccount: Boolean,
+    isInPipMode: Boolean,
+    onGoogleSignInSuccess: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val prefsHolder = remember { java.util.concurrent.atomic.AtomicReference(UserPreferences()) }
+    val viewModel: LumTvViewModel = viewModel(
+        key = sessionKey,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val libraryRepository = if (isCloudAccount) {
+                    runCatching {
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        FirestoreUserLibraryRepository(db)
+                    }.getOrElse {
+                        GuestUserLibraryRepository(app)
+                    }
+                } else {
+                    GuestUserLibraryRepository(app)
+                }
+                val container = com.example.di.AppContainer.getInstance(app)
+                val playbackManager = PlaybackManager()
+                val downloadRepository = DownloadRepository(
+                    context = app,
+                    playbackManager = playbackManager,
+                    storageTargetProvider = { prefsHolder.get().downloadStorageTarget },
+                    dataSaverProvider = { prefsHolder.get().dataSaverEnabled }
+                )
+                LumTvViewModel(
+                    catalogRepository = CatalogRepository(container.contentApiRepository),
+                    libraryRepository = libraryRepository,
+                    playbackProvider = container.playbackProvider,
+                    preferencesRepository = container.userPreferencesRepository,
+                    apiHubManager = ApiHubManager(app),
+                    downloadRepository = downloadRepository,
+                    playbackManager = playbackManager,
+                    centralProviderManager = container.centralProviderManager,
+                    providerRegistry = ProviderRegistry(app),
+                    networkSnapshotProvider = { NetworkQualityAdvisor.inspectNetwork(app) },
+                    providerOrchestrator = container.providerOrchestrator,
+                    continueWatchingRepository = container.continueWatchingRepository,
+                    offlineLibraryRepository = container.offlineLibraryRepository,
+                    nxshaLiveTrackStore = container.nxshaLiveTrackStore,
+                    networkMonitor = container.networkMonitor,
+                    contentApiRepository = container.contentApiRepository
+                )
+            }
+        }
+    )
+
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {}
+    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val dynamicSuggestions by viewModel.dynamicSuggestions.collectAsStateWithLifecycle()
+    val filmsState by viewModel.filmsState.collectAsStateWithLifecycle()
+    val filmsGenre by viewModel.filmsGenre.collectAsStateWithLifecycle()
+    val seriesState by viewModel.seriesState.collectAsStateWithLifecycle()
+    val seriesGenre by viewModel.seriesGenre.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchHints by viewModel.searchHints.collectAsStateWithLifecycle()
+    val isHintsLoading by viewModel.isHintsLoading.collectAsStateWithLifecycle()
+    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val detailsState by viewModel.detailsState.collectAsStateWithLifecycle()
+    val preStreamTracks by viewModel.preStreamTracks.collectAsStateWithLifecycle()
+    val subtitlesState by viewModel.subtitlesState.collectAsStateWithLifecycle()
+    val subtitleStatusMessage by viewModel.subtitleStatusMessage.collectAsStateWithLifecycle()
+    val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
+    val watchHistoryState by viewModel.watchHistoryState.collectAsStateWithLifecycle()
+    val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val managedProviders by viewModel.managedProviders.collectAsStateWithLifecycle()
+    val apiHubs by viewModel.apiHubs.collectAsStateWithLifecycle()
+    val isSyncingHubs by viewModel.isSyncingHubs.collectAsStateWithLifecycle()
+    val isProbingServers by viewModel.isProbingServers.collectAsStateWithLifecycle()
+    val popularSearchTerms by viewModel.popularSearchTerms.collectAsStateWithLifecycle()
+
+    LaunchedEffect(preferences) {
+        prefsHolder.set(preferences)
+    }
+
+    // Automatically refresh new releases & dynamic suggestions whenever user resumes the app after staleness window
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshHomeIfStale()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    var currentTab by remember { mutableStateOf(LumTvTab.HOME) }
+    var libraryTab by remember { mutableStateOf(LibraryTab.WATCHLIST) }
+    var selectedDetailsNav by remember { mutableStateOf<DetailsNavState?>(null) }
+    var activePlayerRequest by remember { mutableStateOf<PlayerLaunchRequest?>(null) }
+    var showProviderSettingsSheet by remember { mutableStateOf(false) }
+
+    val homeListState = rememberLazyListState()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel) {
+        viewModel.snackbarEvents.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(currentTab, libraryTab) {
+        if (currentTab == LumTvTab.LIBRARY && libraryTab == LibraryTab.DOWNLOADS) {
+            viewModel.refreshDownloadStatuses()
+        }
+    }
+
+    // Smooth Back behavior: return to Home tab from secondary tabs
+    BackHandler(enabled = selectedDetailsNav == null && activePlayerRequest == null && currentTab != LumTvTab.HOME) {
+        currentTab = LumTvTab.HOME
+    }
+
+    val copyLinkToClipboard: (String, String) -> Unit = { label, url ->
+        if (url.isNotBlank()) {
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText(label, url))
+            }
+            scope.launch {
+                snackbarHostState.showSnackbar("Download link copied")
+            }
+        }
+    }
+
+    val openDetails: (MediaItem, String) -> Unit = { media, transitionKey ->
+        selectedDetailsNav = DetailsNavState(media = media, transitionKey = transitionKey)
+        viewModel.loadDetails(media)
+    }
+
+    val launchQuickPlay: (MediaItem) -> Unit = { media ->
+        val resume = viewModel.getResumePosition(media.mediaKey)
+        activePlayerRequest = PlayerLaunchRequest(
+            media = media,
+            seasonNumber = resume?.seasonNumber ?: 0,
+            episodeNumber = resume?.episodeNumber ?: 0,
+            episodeTitle = resume?.episodeTitle.orEmpty(),
+            resumePositionMs = if (resume != null && !resume.completed) resume.positionMs else 0L
+        )
+    }
+
+    val genreList = remember(viewModel.categories) {
+        listOf("All") + viewModel.categories.map { it.title }
+    }
+
+    // Root container keeps SharedTransitionLayout safely mounted while PlayerScreen overlays cleanly
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBlack)
+    ) {
+        SharedTransitionLayout(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianBlack)
+        ) {
+            AnimatedContent(
+                targetState = selectedDetailsNav,
+                transitionSpec = {
+                    fadeIn(tween(340)) togetherWith fadeOut(tween(260))
+                },
+                label = "poster_to_details_cinema_transition"
+            ) { detailsNav ->
+                CompositionLocalProvider(
+                    LocalSharedTransitionScope provides this@SharedTransitionLayout,
+                    LocalAnimatedVisibilityScope provides this@AnimatedContent
+                ) {
+                    if (detailsNav != null) {
+                        DetailsScreen(
+                            previewMedia = detailsNav.media,
+                            transitionKey = detailsNav.transitionKey,
+                            detailsState = detailsState,
+                            isSaved = viewModel.isInWatchlist(detailsNav.media.mediaKey),
+                            resumeHistory = viewModel.getResumePosition(detailsNav.media.mediaKey),
+                            downloads = downloads,
+                            defaultAudioLanguage = preferences.preferredAudioLanguage,
+                            defaultStreamQuality = preferences.preferredStreamQuality,
+                            dataSaverEnabled = preferences.dataSaverEnabled,
+                            resolveDownloadOptions = { media, s, e, lang ->
+                                viewModel.resolveDownloadOptions(
+                                    media = media,
+                                    seasonNumber = s,
+                                    episodeNumber = e,
+                                    preferredLang = lang
+                                )
+                            },
+                            resolveDownloadOptionsAsync = { media, s, e, lang ->
+                                viewModel.resolveDownloadOptionsAsync(
+                                    media = media,
+                                    seasonNumber = s,
+                                    episodeNumber = e,
+                                    preferredLang = lang
+                                )
+                            },
+                            onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
+                            onSelectStreamQuality = { viewModel.updatePreferredStreamQuality(it) },
+                            onStartDownload = { media, option, s, e, epTitle ->
+                                if (option.isAuthorizedDirect &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                viewModel.startDownload(
+                                    media = media,
+                                    option = option,
+                                    seasonNumber = s,
+                                    episodeNumber = e,
+                                    episodeTitle = epTitle
+                                )
+                            },
+                            onCopyDownloadLink = { option ->
+                                copyLinkToClipboard(detailsNav.media.title, option.downloadUrl)
+                            },
+                            onPauseDownload = { recordId -> viewModel.pauseDownload(recordId) },
+                            onResumeDownload = { recordId -> viewModel.resumeDownload(recordId) },
+                            onRetryDownload = { recordId -> viewModel.retryDownload(recordId) },
+                            onCancelDownload = { record ->
+                                viewModel.cancelDownload(record.id, record.downloadManagerId)
+                            },
+                            onOpenDownloadsTab = {
+                                selectedDetailsNav = null
+                                libraryTab = LibraryTab.DOWNLOADS
+                                currentTab = LumTvTab.LIBRARY
+                            },
+                            onBack = { selectedDetailsNav = null },
+                            onRetry = { viewModel.loadDetails(detailsNav.media) },
+                            onToggleWatchlist = { viewModel.toggleWatchlist(it) },
+                            onPlayRequest = { req -> activePlayerRequest = req },
+                            onOpenSimilar = openDetails,
+                            preStreamTracks = preStreamTracks,
+                            subtitles = subtitlesState,
+                            subtitleStatusMessage = subtitleStatusMessage
+                        )
+                    } else {
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(ObsidianBlack)
+                        ) {
+                            val useRail = maxWidth >= 720.dp
+
+                            Scaffold(
+                                containerColor = ObsidianBlack,
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                                snackbarHost = {
+                                    SnackbarHost(hostState = snackbarHostState) { data ->
+                                        Snackbar(
+                                            snackbarData = data,
+                                            containerColor = CardSurface,
+                                            contentColor = TextPrimary
+                                        )
+                                    }
+                                },
+                                bottomBar = {
+                                    if (!useRail) {
+                                        Column {
+                                            HorizontalDivider(color = SubtleBorder.copy(alpha = 0.45f))
+                                            NavigationBar(
+                                                containerColor = DeepSurface.copy(alpha = 0.98f),
+                                                contentColor = TextPrimary,
+                                                windowInsets = WindowInsets.navigationBars,
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                LumTvTab.entries.forEach { tab ->
+                                                    val selected = tab == currentTab
+                                                    NavigationBarItem(
+                                                        selected = selected,
+                                                        onClick = { currentTab = tab },
+                                                        icon = {
+                                                            Icon(
+                                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                                contentDescription = tab.label
+                                                            )
+                                                        },
+                                                        label = { Text(tab.label, maxLines = 1, softWrap = false) },
+                                                        colors = NavigationBarItemDefaults.colors(
+                                                            selectedIconColor = Color.White,
+                                                            selectedTextColor = LumGold,
+                                                            indicatorColor = LumGold,
+                                                            unselectedIconColor = TextSecondary,
+                                                            unselectedTextColor = TextSecondary
+                                                        ),
+                                                        modifier = Modifier.testTag("nav_tab_${tab.route}")
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            ) { innerPadding ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding)
+                                ) {
+                                    if (useRail) {
+                                        NavigationRail(
+                                            containerColor = DeepSurface,
+                                            contentColor = TextPrimary,
+                                            modifier = Modifier.fillMaxHeight()
+                                        ) {
+                                            LumTvTab.entries.forEach { tab ->
+                                                val selected = tab == currentTab
+                                                NavigationRailItem(
+                                                    selected = selected,
+                                                    onClick = { currentTab = tab },
+                                                    icon = {
+                                                        Icon(
+                                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                            contentDescription = tab.label
+                                                        )
+                                                    },
+                                                    label = { Text(tab.label, maxLines = 1, softWrap = false) },
+                                                    colors = NavigationRailItemDefaults.colors(
+                                                        selectedIconColor = Color.White,
+                                                        selectedTextColor = LumGold,
+                                                        indicatorColor = LumGold,
+                                                        unselectedIconColor = TextSecondary,
+                                                        unselectedTextColor = TextSecondary
+                                                    ),
+                                                    modifier = Modifier.testTag("rail_tab_${tab.route}")
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                        when (currentTab) {
+                                            LumTvTab.HOME -> {
+                                                HomeScreen(
+                                                    homeState = homeState,
+                                                    dynamicSuggestions = dynamicSuggestions,
+                                                    filmsState = filmsState,
+                                                    filmsGenre = filmsGenre,
+                                                    seriesState = seriesState,
+                                                    seriesGenre = seriesGenre,
+                                                    authSession = authSession,
+                                                    guestAvatarId = preferences.guestAvatarId,
+                                                    categories = viewModel.categories,
+                                                    continueWatching = continueWatching,
+                                                    isSaved = { key -> viewModel.isInWatchlist(key) },
+                                                    onRetry = { viewModel.refreshHome() },
+                                                    onRetryFilms = { viewModel.loadFilms() },
+                                                    onRetrySeries = { viewModel.loadSeries() },
+                                                    onSelectFilmsGenre = { viewModel.selectFilmsGenre(it) },
+                                                    onSelectSeriesGenre = { viewModel.selectSeriesGenre(it) },
+                                                    onWatchNow = launchQuickPlay,
+                                                    onResumeHistory = { history ->
+                                                        val cached = viewModel.getCachedItem(history.id) ?: history.toMediaItem()
+                                                        activePlayerRequest = PlayerLaunchRequest(
+                                                            media = cached,
+                                                            seasonNumber = history.seasonNumber,
+                                                            episodeNumber = history.episodeNumber,
+                                                            episodeTitle = history.episodeTitle,
+                                                            resumePositionMs = if (!history.completed) history.positionMs else 0L
+                                                        )
+                                                    },
+                                                    onRemoveContinueWatching = { viewModel.removeFromWatchHistory(it) },
+                                                    onOpenDetails = openDetails,
+                                                    onToggleWatchlist = { viewModel.toggleWatchlist(it) },
+                                                    onNavigateSearch = { currentTab = LumTvTab.SEARCH },
+                                                    onOpenSettings = { currentTab = LumTvTab.SETTINGS },
+                                                    listState = homeListState
+                                                )
+                                            }
+
+                                            LumTvTab.SEARCH -> {
+                                                SearchScreen(
+                                                    query = searchQuery,
+                                                    searchHints = searchHints,
+                                                    isHintsLoading = isHintsLoading,
+                                                    popularHints = popularSearchTerms,
+                                                    searchState = searchState,
+                                                    recentSearches = preferences.recentSearches,
+                                                    recentSearchedItems = preferences.recentSearchedItems,
+                                                    categories = viewModel.categories,
+                                                    onQueryChange = { viewModel.setSearchQuery(it) },
+                                                    onSubmitQuery = { viewModel.submitSearchQuery(it) },
+                                                    onRemoveRecentSearch = { viewModel.removeRecentSearch(it) },
+                                                    onRemoveRecentItem = { viewModel.removeRecentSearchedMedia(it) },
+                                                    onClearRecentSearches = { viewModel.clearRecentSearches() },
+                                                    onSelectCategory = { cat ->
+                                                        viewModel.submitSearchQuery(cat.searchTerm)
+                                                    },
+                                                    onItemClick = { item, key ->
+                                                        viewModel.recordSearchedMedia(item, searchQuery)
+                                                        openDetails(item, key)
+                                                    },
+                                                    onRecentItemClick = { item, key ->
+                                                        viewModel.recordSearchedMedia(item, "")
+                                                        openDetails(item, key)
+                                                    }
+                                                )
+                                            }
+
+                                            LumTvTab.LIBRARY -> {
+                                                MyListScreen(
+                                                    selectedTab = libraryTab,
+                                                    isCloudSynced = viewModel.isCloudSynced,
+                                                    watchlistState = watchlistState,
+                                                    watchHistoryState = watchHistoryState,
+                                                    continueWatching = continueWatching,
+                                                    downloads = downloads,
+                                                    onSelectTab = { libraryTab = it },
+                                                    onOpenDetails = openDetails,
+                                                    onResumeHistory = { history ->
+                                                        val cached = viewModel.getCachedItem(history.id) ?: history.toMediaItem()
+                                                        activePlayerRequest = PlayerLaunchRequest(
+                                                            media = cached,
+                                                            seasonNumber = history.seasonNumber,
+                                                            episodeNumber = history.episodeNumber,
+                                                            episodeTitle = history.episodeTitle,
+                                                            resumePositionMs = if (!history.completed) history.positionMs else 0L
+                                                        )
+                                                    },
+                                                    onRemoveHistory = { viewModel.removeFromWatchHistory(it) },
+                                                    onClearHistory = { viewModel.clearWatchHistory() },
+                                                    onOpenDownload = { record ->
+                                                        if (record.state == DownloadState.COMPLETED && record.localFilePath.isNotBlank()) {
+                                                            val localFile = java.io.File(record.localFilePath)
+                                                            if (localFile.exists() && localFile.length() > 0L) {
+                                                                val fileUri = Uri.fromFile(localFile)
+                                                                val cached = viewModel.getCachedItem(record.mediaKey)
+                                                                    ?: MediaItem(
+                                                                        id = record.mediaId.ifBlank { record.mediaKey },
+                                                                        mediaType = com.example.model.MediaType.fromWire(record.mediaType),
+                                                                        title = record.title,
+                                                                        overview = "",
+                                                                        posterUrl = record.posterUrl,
+                                                                        backdropUrl = record.backdropUrl,
+                                                                        rating = 0.0,
+                                                                        releaseYear = "",
+                                                                        previewStreamUrl = fileUri.toString()
+                                                                    )
+                                                                activePlayerRequest = PlayerLaunchRequest(
+                                                                    media = cached.copy(previewStreamUrl = fileUri.toString()),
+                                                                    seasonNumber = record.seasonNumber,
+                                                                    episodeNumber = record.episodeNumber,
+                                                                    episodeTitle = record.episodeTitle,
+                                                                    initialResolution = record.resolution.lowercase()
+                                                                )
+                                                            } else {
+                                                                viewModel.retryDownload(record.id)
+                                                            }
+                                                        } else if (record.state == DownloadState.PAUSED) {
+                                                            viewModel.resumeDownload(record.id)
+                                                        } else {
+                                                            viewModel.retryDownload(record.id)
+                                                        }
+                                                    },
+                                                    onCopyDownloadLink = { record ->
+                                                        copyLinkToClipboard(record.title, record.downloadUrl)
+                                                    },
+                                                    onPauseDownload = { record ->
+                                                        viewModel.pauseDownload(record.id)
+                                                    },
+                                                    onResumeDownload = { record ->
+                                                        viewModel.resumeDownload(record.id)
+                                                    },
+                                                    onRetryDownload = { record ->
+                                                        viewModel.retryDownload(record.id)
+                                                    },
+                                                    onCancelDownload = { record ->
+                                                        viewModel.cancelDownload(record.id, record.downloadManagerId)
+                                                    },
+                                                    onRemoveDownload = { record ->
+                                                        viewModel.removeDownload(record.id, record.downloadManagerId)
+                                                    },
+                                                    onClearDownloads = { viewModel.clearAllDownloads() },
+                                                    onOpenProfileForSync = { currentTab = LumTvTab.SETTINGS }
+                                                )
+                                            }
+
+                                            LumTvTab.SETTINGS -> {
+                                                SettingsScreen(
+                                                    authSession = authSession,
+                                                    preferences = preferences,
+                                                    onGoogleSignInSuccess = onGoogleSignInSuccess,
+                                                    onSignOut = onSignOut,
+                                                    onSelectGuestAvatar = { viewModel.updateGuestAvatarId(it) },
+                                                    onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
+                                                    onSelectStreamQuality = { viewModel.updatePreferredStreamQuality(it) },
+                                                    onToggleDataSaver = { viewModel.updateDataSaverEnabled(it) },
+                                                    onSelectMaxQuality = { viewModel.updatePreferredMaxQuality(it) },
+                                                    onToggleAutoSourceSelection = { viewModel.updateAutoSourceSelection(it) },
+                                                    onToggleAutoProviderFallback = { viewModel.updateAutoProviderFallback(it) },
+                                                    onToggleAutoPlayNextEpisode = { viewModel.updateAutoPlayNextEpisode(it) },
+                                                    onTogglePipByDefault = { viewModel.updatePipEnabledByDefault(it) },
+                                                    onSelectDownloadStorageTarget = { viewModel.updateDownloadStorageTarget(it) },
+                                                    onToggleWatchmode = { viewModel.updateWatchmodeEnabled(it) },
+                                                    onOpenProviderSettings = { showProviderSettingsSheet = true },
+                                                    onClearWatchHistory = { viewModel.clearWatchHistory() }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dedicated Direct-to-Landscape Video Player overlaid safely above SharedTransitionLayout
+        val playerReq = activePlayerRequest
+        if (playerReq != null) {
+            PlayerScreen(
+                request = playerReq,
+                defaultAudioLanguage = preferences.preferredAudioLanguage,
+                defaultStreamQuality = preferences.preferredStreamQuality,
+                defaultServerPriority = preferences.preferredServerPriority,
+                dataSaverEnabled = preferences.dataSaverEnabled,
+                preferredMaxQuality = preferences.preferredMaxQuality,
+                autoProviderFallback = preferences.autoProviderFallback,
+                pipEnabledByDefault = preferences.pipEnabledByDefault,
+                isInPipMode = isInPipMode,
+                autoPlayNextEpisode = preferences.autoPlayNextEpisode,
+                onToggleAutoPlayNextEpisode = { viewModel.updateAutoPlayNextEpisode(it) },
+                onTogglePipEnabledByDefault = { viewModel.updatePipEnabledByDefault(it) },
+                onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
+                onSelectStreamQuality = { viewModel.updatePreferredStreamQuality(it) },
+                onSelectServerPriority = { viewModel.updatePreferredServerPriority(it) },
+                onReportServerHealth = { srvId, ok, code ->
+                    viewModel.reportServerHealth(srvId, ok, code)
+                },
+                probeServers = { srvs -> viewModel.probeServersSimultaneously(srvs) },
+                resolveServers = { req, lang, sub, quality, priority ->
+                    viewModel.resolvePlaybackServers(
+                        media = req.media,
+                        seasonNumber = req.seasonNumber,
+                        episodeNumber = req.episodeNumber,
+                        preferredLang = lang,
+                        preferredSub = sub,
+                        preferredQuality = quality,
+                        serverPriority = priority
+                    )
+                },
+                resolveServersAsync = { req, lang, sub, quality, priority ->
+                    viewModel.resolvePlaybackServersAsync(
+                        media = req.media,
+                        seasonNumber = req.seasonNumber,
+                        episodeNumber = req.episodeNumber,
+                        preferredLang = lang,
+                        preferredSub = sub,
+                        preferredQuality = quality,
+                        serverPriority = priority
+                    )
+                },
+                onProgressUpdate = { req, posMs, durMs, serverName ->
+                    viewModel.recordPlaybackProgress(
+                        item = req.media,
+                        seasonNumber = req.seasonNumber,
+                        episodeNumber = req.episodeNumber,
+                        episodeTitle = req.episodeTitle,
+                        positionMs = posMs,
+                        durationMs = durMs,
+                        serverName = serverName
+                    )
+                },
+                onSwitchEpisode = { nextReq ->
+                    activePlayerRequest = nextReq
+                },
+                onClose = {
+                    activePlayerRequest = null
+                },
+                playbackManager = viewModel.playbackManager,
+                preStreamTracks = preStreamTracks,
+                cachedSubtitles = subtitlesState,
+                onLoadSubtitles = { req ->
+                    viewModel.loadSubtitlesForMedia(
+                        context = context,
+                        media = req.media,
+                        seasonNumber = req.seasonNumber,
+                        episodeNumber = req.episodeNumber
+                    )
+                },
+                onSelectSubtitleCandidate = { sub ->
+                    viewModel.playbackManager.updateSelectedSubtitle(sub)
+                },
+                onLiveTracksSynced = { media, season, episode, audioTracks, activeAudioLabel, activeAudioCode, availableHeights, activeHeight, bitrateKbps ->
+                    viewModel.recordLiveNxshaTracks(
+                        media = media,
+                        seasonNumber = season,
+                        episodeNumber = episode,
+                        audioTracks = audioTracks,
+                        activeAudioLabel = activeAudioLabel,
+                        activeAudioCode = activeAudioCode,
+                        availableHeights = availableHeights,
+                        activeHeight = activeHeight,
+                        bitrateKbps = bitrateKbps
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+
+    if (showProviderSettingsSheet) {
+        ProviderSettingsSheet(
+            providers = managedProviders,
+            hubs = apiHubs,
+            isSyncing = isSyncingHubs,
+            isProbing = isProbingServers,
+            onToggleProvider = { id, enabled -> viewModel.toggleManagedProvider(id, enabled) },
+            onToggleHub = { hubId, enabled -> viewModel.toggleApiHub(hubId, enabled) },
+            onSyncAll = { viewModel.syncAllApiHubs() },
+            onProbeAll = { viewModel.probeAllConfiguredHubs(silent = false) },
+            onAddHub = { name, url -> viewModel.addCustomHub(name, url) },
+            onRemoveHub = { hubId -> viewModel.removeCustomHub(hubId) },
+            onDismiss = { showProviderSettingsSheet = false }
+        )
+    }
+}

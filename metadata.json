@@ -1,0 +1,8 @@
+{
+  "name": "ReLUMTV",
+  "description": "Premium OTT streaming platform featuring TMDB movie and series discovery, Google Sign-In and Guest Mode, cloud-synced watchlist, and decoupled video playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,5506 @@
+package com.example.ui.screens
+
+import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.graphics.Rect
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.example.R
+import com.example.data.contentapi.ContentApiMapper
+import com.example.data.firebase.findActivity
+import com.example.data.playback.CapturedStream
+import com.example.data.playback.EmbedStreamExtractor
+import com.example.data.playback.ExtractedStreamCache
+import com.example.data.playback.NetworkQualityAdvisor
+import com.example.data.playback.PlaybackManager
+import com.example.data.playback.PlaybackProvider
+import com.example.data.playback.ResilientOkHttpDataSource
+import com.example.data.playback.StreamDiagnosticsService
+import com.example.model.EpisodeItem
+import com.example.model.MediaItem
+import com.example.model.PlaybackServer
+import com.example.model.PlayerLaunchRequest
+import com.example.model.PreStreamTrackSummary
+import com.example.model.ServerHealthStatus
+import com.example.model.ServerProbeResult
+import com.example.model.StreamProviderType
+import com.example.model.SubtitleCandidate
+import com.example.ui.player.PipHelper
+import com.example.ui.theme.CardSurface
+import com.example.ui.theme.DeepSurface
+import com.example.ui.theme.ErrorCrimson
+import com.example.ui.theme.LumAmber
+import com.example.ui.theme.LumGold
+import com.example.ui.theme.LumYellow
+import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.SubtleBorder
+import com.example.ui.theme.SuccessGreen
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
+
+private data class TrackOption(
+    val id: String,
+    val label: String,
+    val group: TrackGroup? = null,
+    val trackIndex: Int = -1,
+    val isSelected: Boolean = false
+)
+
+private enum class PlayerSheetType {
+    QUALITY,
+    AUDIO,
+    SUBTITLES,
+    SERVERS,
+    DIAGNOSTICS,
+    SPEED,
+    EPISODES,
+    SETTINGS
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+fun PlayerScreen(
+    request: PlayerLaunchRequest,
+    defaultAudioLanguage: String,
+    defaultStreamQuality: String = PlaybackProvider.DEFAULT_QUALITY_PREF,
+    defaultServerPriority: String = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
+    dataSaverEnabled: Boolean = true,
+    preferredMaxQuality: String = "480p",
+    autoProviderFallback: Boolean = true,
+    pipEnabledByDefault: Boolean,
+    isInPipMode: Boolean,
+    autoPlayNextEpisode: Boolean,
+    onToggleAutoPlayNextEpisode: (Boolean) -> Unit,
+    onTogglePipEnabledByDefault: (Boolean) -> Unit = {},
+    onSelectAudioLanguage: (String) -> Unit = {},
+    onSelectStreamQuality: (String) -> Unit = {},
+    onSelectServerPriority: (String) -> Unit = {},
+    onReportServerHealth: (serverId: String, succeeded: Boolean, httpCode: Int) -> Unit = { _, _, _ -> },
+    probeServers: suspend (List<PlaybackServer>) -> List<ServerProbeResult> = { emptyList() },
+    resolveServers: (PlayerLaunchRequest, String, String, String?, String) -> List<PlaybackServer>,
+    resolveServersAsync: (suspend (PlayerLaunchRequest, String, String, String?, String) -> List<PlaybackServer>)? = null,
+    onProgressUpdate: (
+        request: PlayerLaunchRequest,
+        positionMs: Long,
+        durationMs: Long,
+        serverName: String
+    ) -> Unit,
+    onSwitchEpisode: (PlayerLaunchRequest) -> Unit,
+    onClose: () -> Unit,
+    playbackManager: PlaybackManager? = null,
+    cachedSubtitles: List<SubtitleCandidate> = emptyList(),
+    preStreamTracks: PreStreamTrackSummary = PreStreamTrackSummary(),
+    onLoadSubtitles: (PlayerLaunchRequest) -> Unit = {},
+    onSelectSubtitleCandidate: (SubtitleCandidate?) -> Unit = {},
+    onLiveTracksSynced: (
+        media: MediaItem,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        audioTracks: List<Pair<String, String>>,
+        activeAudioLabel: String,
+        activeAudioCode: String,
+        availableHeights: List<Int>,
+        activeHeight: Int,
+        bitrateKbps: Int
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val activity = remember(context) { context.findActivity() }
+    val componentActivity = activity as? ComponentActivity
+    val playbackProvider = remember { PlaybackProvider() }
+
+    // Direct-to-landscape immersive playback + screen lock state
+    var isScreenLocked by remember { mutableStateOf(false) }
+    var showUnlockPill by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var embedControlsExpanded by remember { mutableStateOf(true) }
+    var activeSheet by remember { mutableStateOf<PlayerSheetType?>(null) }
+
+    // Automatic Hindi-first audio (with truthful fallback to English/Original when Hindi isn't available) & intelligent Auto/Data Saver quality
+    var selectedLangCode by remember(request, defaultAudioLanguage) {
+        val rawInitial = request.initialAudioLang?.takeIf { it.isNotBlank() }
+            ?: defaultAudioLanguage.ifBlank { PlaybackProvider.DEFAULT_AUDIO_LANG }
+        mutableStateOf(
+            playbackProvider.resolveAvailableAudioCodeForMedia(
+                media = request.media,
+                preferredLang = rawInitial
+            )
+        )
+    }
+    var selectedQualityCode by remember(request, defaultStreamQuality) {
+        mutableStateOf<String?>(
+            request.initialResolution?.takeIf { it.isNotBlank() }
+                ?: playbackProvider.resolveResolutionCode(defaultStreamQuality)
+        )
+    }
+    val networkSnapshot = remember(context, selectedQualityCode) {
+        NetworkQualityAdvisor.inspectNetwork(context)
+    }
+    val qualityDecision = remember(selectedQualityCode, dataSaverEnabled, preferredMaxQuality, networkSnapshot) {
+        NetworkQualityAdvisor.resolveDecision(
+            requestedQuality = selectedQualityCode,
+            dataSaverEnabled = dataSaverEnabled,
+            preferredMaxQuality = preferredMaxQuality,
+            network = networkSnapshot
+        )
+    }
+    val effectiveResolutionCode = qualityDecision.effectiveResolutionCode
+    var selectedSubCode by remember { mutableStateOf("off") }
+    var activeServerPriority by remember(request, defaultServerPriority) {
+        mutableStateOf(
+            request.preferredRepoId?.takeIf { it.isNotBlank() }
+                ?: defaultServerPriority.ifBlank { PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST }
+        )
+    }
+    var embedReloadNonce by remember { mutableIntStateOf(0) }
+    var webViewRecoveryKey by remember { mutableIntStateOf(0) }
+    var manualAudioSelected by remember(request) { mutableStateOf(false) }
+    var qualityPresetMode by remember(request, effectiveResolutionCode, dataSaverEnabled) {
+        mutableStateOf(if (dataSaverEnabled || effectiveResolutionCode == "360p" || effectiveResolutionCode == "480p") "auto_saver" else "exact")
+    }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var isDisposed by remember { mutableStateOf(false) }
+
+    // Live Stream Diagnostics & Audio Unmute state
+    var isStreamMuted by remember(request) { mutableStateOf(false) }
+    var diagnosedAudioTrack by remember(request) { mutableStateOf("") }
+    var diagnosedAudioTrackCount by remember(request) { mutableIntStateOf(0) }
+    var diagnosedVideoWidth by remember(request) { mutableIntStateOf(0) }
+    var diagnosedVideoHeight by remember(request) { mutableIntStateOf(0) }
+    var diagnosedVideoBitrateKbps by remember(request) { mutableIntStateOf(0) }
+    var embedDetectedHeights by remember(request) { mutableStateOf<List<Int>>(emptyList()) }
+    var embedDetectedAudioTracks by remember(request) { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
+    var embedActiveQualityHeight by remember(request) { mutableIntStateOf(0) }
+    var embedActiveAudioIndex by remember(request) { mutableIntStateOf(-1) }
+    var serverProbes by remember(request) { mutableStateOf<Map<String, ServerProbeResult>>(emptyMap()) }
+    var isProbingServers by remember(request) { mutableStateOf(false) }
+    var probeTriggerNonce by remember { mutableIntStateOf(0) }
+
+    // Advanced PiP state: actual video dimensions, smooth sourceRectHint, DRM/close guards, embed control bridge
+    val isPipSupported = remember(context) { PipHelper.isPipSupported(context) }
+    var videoWidth by remember(request) { mutableIntStateOf(1920) }
+    var videoHeight by remember(request) { mutableIntStateOf(1080) }
+    var videoPixelRatio by remember(request) { mutableFloatStateOf(1f) }
+    var videoSourceRect by remember { mutableStateOf<Rect?>(null) }
+    var isClosingPlayer by remember { mutableStateOf(false) }
+    var isProtectedContentBlocked by remember { mutableStateOf(false) }
+    var embedCommandInvoker by remember { mutableStateOf<((String) -> Unit)?>(null) }
+
+    // Double-tap seek & vertical brightness/volume gesture HUD
+    var seekHudText by remember { mutableStateOf<String?>(null) }
+    var isPortraitMode by remember { mutableStateOf(false) }
+    var gestureHudKind by remember { mutableStateOf<String?>(null) } // "brightness" or "volume"
+    var gestureHudPercent by remember { mutableIntStateOf(50) }
+    var gestureHudTick by remember { mutableIntStateOf(0) }
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    var currentBrightness by remember(activity) {
+        val initial = activity?.window?.attributes?.screenBrightness?.takeIf { it in 0.05f..1f } ?: 0.6f
+        mutableFloatStateOf(initial)
+    }
+
+    val initialDirectFromPreStream = remember(
+        request.media.mediaKey,
+        request.seasonNumber,
+        request.episodeNumber,
+        preStreamTracks
+    ) {
+        if (
+            preStreamTracks.mediaKey == request.media.mediaKey &&
+            preStreamTracks.resolvedDirectServers.isNotEmpty()
+        ) {
+            preStreamTracks.resolvedDirectServers
+        } else {
+            null
+        }
+    }
+
+    var asyncResolvedServers by remember(request.media.mediaKey, request.seasonNumber, request.episodeNumber, selectedLangCode, activeServerPriority) {
+        mutableStateOf<List<PlaybackServer>?>(initialDirectFromPreStream)
+    }
+    var asyncResolutionCompleted by remember(request.media.mediaKey, request.seasonNumber, request.episodeNumber, selectedLangCode, activeServerPriority) {
+        mutableStateOf(initialDirectFromPreStream != null || resolveServersAsync == null)
+    }
+
+    LaunchedEffect(initialDirectFromPreStream) {
+        if (initialDirectFromPreStream != null && asyncResolvedServers.isNullOrEmpty()) {
+            asyncResolvedServers = initialDirectFromPreStream
+            asyncResolutionCompleted = true
+        }
+    }
+
+    var linkRefreshNonce by remember(request) { mutableIntStateOf(0) }
+    var hasRefreshedSignedLinks by remember(request) { mutableStateOf(false) }
+    var retryPlaybackNonce by remember(request) { mutableIntStateOf(0) }
+
+    LaunchedEffect(
+        request.media.mediaKey,
+        request.seasonNumber,
+        request.episodeNumber,
+        selectedLangCode,
+        activeServerPriority,
+        linkRefreshNonce
+    ) {
+        val resolver = resolveServersAsync ?: return@LaunchedEffect
+        val isLocalOffline = request.media.previewStreamUrl?.startsWith("file://") == true
+        if (isLocalOffline) {
+            asyncResolutionCompleted = true
+            return@LaunchedEffect
+        }
+        val effectivePriority = if (linkRefreshNonce > 0) {
+            "refresh:$activeServerPriority"
+        } else {
+            activeServerPriority
+        }
+        val fetched = runCatching {
+            resolver(request, selectedLangCode, selectedSubCode, selectedQualityCode, effectivePriority)
+        }.getOrNull()
+        if (!isDisposed) {
+            if (!fetched.isNullOrEmpty()) {
+                asyncResolvedServers = fetched
+                if (linkRefreshNonce > 0) {
+                    retryPlaybackNonce++
+                }
+            }
+            asyncResolutionCompleted = true
+        }
+    }
+
+    val baseResolvedServers = remember(
+        request,
+        selectedLangCode,
+        selectedSubCode,
+        selectedQualityCode,
+        activeServerPriority,
+        asyncResolvedServers,
+        asyncResolutionCompleted
+    ) {
+        val isLocalOffline = request.media.previewStreamUrl?.startsWith("file://") == true
+        val baseServers = when {
+            !asyncResolvedServers.isNullOrEmpty() -> asyncResolvedServers.orEmpty()
+            isLocalOffline || asyncResolutionCompleted ->
+                resolveServers(request, selectedLangCode, selectedSubCode, selectedQualityCode, activeServerPriority)
+            else -> emptyList()
+        }
+        val localDirect = baseServers.filter { it.streamUrl.startsWith("file://") }
+        if (localDirect.isNotEmpty()) {
+            localDirect
+        } else {
+            val nativeDirect = baseServers.filter {
+                it.providerType == StreamProviderType.DIRECT_MP4 ||
+                    it.providerType == StreamProviderType.ADAPTIVE_HLS
+            }
+            if (nativeDirect.isNotEmpty()) {
+                nativeDirect
+            } else {
+                baseServers
+            }
+        }
+    }
+
+    // Rank servers smoothly using live simultaneous diagnostic probes
+    val servers = remember(baseResolvedServers, serverProbes, activeServerPriority) {
+        StreamDiagnosticsService.rankServersByHealth(
+            servers = baseResolvedServers,
+            probesById = serverProbes,
+            preferredPriority = activeServerPriority
+        )
+    }
+
+    val streamCacheKey = remember(request) {
+        ExtractedStreamCache.buildKey(request.media.mediaKey, request.seasonNumber, request.episodeNumber)
+    }
+    var capturedNativeStream by remember(request) {
+        mutableStateOf(
+            if (request.media.previewStreamUrl?.startsWith("file://") == true) {
+                null
+            } else {
+                ExtractedStreamCache.getFresh(streamCacheKey)
+            }
+        )
+    }
+    var embedVideoDetected by remember(request) { mutableStateOf(false) }
+
+    var activeServerId by remember(request) { mutableStateOf<String?>(null) }
+    var userManuallySelectedServer by remember(request) { mutableStateOf(false) }
+    var failedServerIds by remember(request) { mutableStateOf<Set<String>>(emptySet()) }
+    var autoFailoverAttempts by remember(request) { mutableIntStateOf(0) }
+    var autoSwitchNotice by remember(request) {
+        mutableStateOf(
+            if (request.resumePositionMs > 1500L) {
+                "Resumed from ${formatDurationMs(request.resumePositionMs)}"
+            } else {
+                null
+            }
+        )
+    }
+    val activeServer: PlaybackServer? = remember(servers, activeServerId) {
+        activeServerId?.let { pinnedId -> servers.firstOrNull { it.id == pinnedId } }
+            ?: servers.firstOrNull()
+    }
+    LaunchedEffect(servers, asyncResolvedServers, selectedLangCode, selectedQualityCode, linkRefreshNonce) {
+        if (!userManuallySelectedServer) {
+            val directCandidates = servers.filter {
+                it.id !in failedServerIds &&
+                    it.providerType != StreamProviderType.WEB_EMBED
+            }
+            if (directCandidates.isNotEmpty()) {
+                val targetHeight = selectedQualityCode
+                    ?.filter { it.isDigit() }
+                    ?.toIntOrNull()
+                    ?.takeIf { it > 0 }
+                    ?: 480
+                val bestDirect = directCandidates.minWithOrNull(
+                    compareBy<PlaybackServer> { srv ->
+                        val code = playbackProvider.mapLanguageNameToCode(srv.audioPriorityLabel)
+                        when {
+                            code.equals(selectedLangCode, ignoreCase = true) -> 0
+                            code == "hi" -> 1
+                            code == "en" -> 2
+                            else -> 3
+                        }
+                    }.thenBy { srv ->
+                        val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull() ?: 480
+                        kotlin.math.abs(h - targetHeight)
+                    }
+                )
+                val current = activeServer
+                if (bestDirect != null && (
+                        current == null ||
+                            current.id in failedServerIds ||
+                            current.providerType == StreamProviderType.WEB_EMBED
+                        )
+                ) {
+                    activeServerId = bestDirect.id
+                }
+            }
+        }
+    }
+    LaunchedEffect(activeServer?.id) {
+        if (activeServerId == null && activeServer != null) {
+            activeServerId = activeServer.id
+        }
+        // Reset live-detected track state whenever active server changes
+        embedVideoDetected = false
+        embedDetectedHeights = emptyList()
+        embedDetectedAudioTracks = emptyList()
+        embedActiveQualityHeight = 0
+        embedActiveAudioIndex = -1
+        diagnosedVideoWidth = 0
+        diagnosedVideoHeight = 0
+        diagnosedVideoBitrateKbps = 0
+        diagnosedAudioTrack = ""
+        diagnosedAudioTrackCount = 0
+    }
+    val safeServerIndex = remember(servers, activeServer?.id) {
+        activeServer?.let { srv -> servers.indexOfFirst { it.id == srv.id } }
+            ?.takeIf { it >= 0 }
+            ?: 0
+    }
+    val effectivePlaybackServer: PlaybackServer? = remember(activeServer, capturedNativeStream) {
+        val srv = activeServer ?: return@remember null
+        if (srv.streamUrl.startsWith("file://") || srv.providerType == StreamProviderType.WEB_EMBED) {
+            srv
+        } else {
+            val captured = capturedNativeStream
+            if (captured != null) {
+                srv.copy(
+                    providerType = StreamProviderType.DIRECT_MP4,
+                    streamUrl = captured.mediaUrl,
+                    headers = captured.headers
+                )
+            } else {
+                srv
+            }
+        }
+    }
+    val isEmbedMode = effectivePlaybackServer?.providerType == StreamProviderType.WEB_EMBED
+    val activeServerName = activeServer?.name ?: "Auto Stream"
+    val activeServerProbe = activeServer?.let { serverProbes[it.id] }
+    val activeAudioLabel = remember(
+        selectedLangCode,
+        diagnosedAudioTrack,
+        embedDetectedAudioTracks,
+        embedActiveAudioIndex,
+        activeServer?.audioPriorityLabel,
+        request.media
+    ) {
+        val activeEmbedAudio = if (embedActiveAudioIndex >= 0) {
+            embedDetectedAudioTracks.firstOrNull { it.first == embedActiveAudioIndex }?.second
+        } else {
+            null
+        }
+        val directServerAudio = activeServer
+            ?.takeIf { it.providerType == StreamProviderType.DIRECT_MP4 }
+            ?.audioPriorityLabel
+            ?.takeIf { it.isNotBlank() && !it.contains(">") }
+        activeEmbedAudio?.takeIf { it.isNotBlank() }
+            ?: directServerAudio
+            ?: diagnosedAudioTrack.takeIf { it.isNotBlank() && !it.contains(">") }
+            ?: playbackProvider.resolveTruthfulAudioLabelForMedia(request.media, selectedLangCode)
+    }
+    val activeQualityShort = remember(
+        selectedQualityCode,
+        effectiveResolutionCode,
+        diagnosedVideoWidth,
+        diagnosedVideoHeight,
+        diagnosedVideoBitrateKbps,
+        embedActiveQualityHeight,
+        activeServer?.resolutionLabel
+    ) {
+        val isAutoSelected = playbackProvider.isAutoQuality(selectedQualityCode)
+        val directServerRes = activeServer
+            ?.takeIf { it.providerType == StreamProviderType.DIRECT_MP4 }
+            ?.resolutionLabel
+            ?.takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+        val baseLabel = when {
+            embedActiveQualityHeight > 0 -> {
+                if (embedActiveQualityHeight >= 2160) "4K" else "${embedActiveQualityHeight}p"
+            }
+            !directServerRes.isNullOrBlank() -> {
+                if (directServerRes == "2160p") "4K" else directServerRes
+            }
+            diagnosedVideoHeight > 0 -> {
+                val liveRes = StreamDiagnosticsService.diagnoseResolutionLabel(
+                    width = diagnosedVideoWidth,
+                    height = diagnosedVideoHeight,
+                    requestedResolution = effectiveResolutionCode
+                )
+                if (isAutoSelected && !liveRes.startsWith("Auto", ignoreCase = true)) {
+                    "Auto ($liveRes)"
+                } else {
+                    liveRes
+                }
+            }
+            !isAutoSelected -> {
+                playbackProvider.resolveQualityShortTag(selectedQualityCode)
+            }
+            else -> "Auto"
+        }
+        if (diagnosedVideoBitrateKbps >= 200) {
+            val mbps = String.format(Locale.US, "%.1f Mbps", diagnosedVideoBitrateKbps / 1000.0)
+            "$baseLabel · $mbps"
+        } else {
+            baseLabel
+        }
+    }
+
+    val emitLiveTracksSync: (
+        overrideAudioTracks: List<Pair<String, String>>?,
+        overrideActiveAudioLabel: String?,
+        overrideActiveAudioCode: String?,
+        overrideHeights: List<Int>?,
+        overrideActiveHeight: Int?,
+        overrideBitrateKbps: Int?
+    ) -> Unit = { overrideAudio, overrideAudioLabel, overrideAudioCode, overrideHeights, overrideActiveH, overrideBitrate ->
+        val syncedAudioList = overrideAudio
+            ?: if (embedDetectedAudioTracks.isNotEmpty()) {
+                embedDetectedAudioTracks.map { (_, lbl) ->
+                    playbackProvider.mapLanguageNameToCode(lbl) to lbl
+                }.distinctBy { "${it.first.lowercase()}|${it.second.lowercase()}" }
+            } else {
+                emptyList()
+            }
+        val syncedHeights = (overrideHeights ?: embedDetectedHeights)
+            .filter { it > 0 }
+            .distinct()
+            .sorted()
+            .ifEmpty {
+                val h = overrideActiveH ?: embedActiveQualityHeight.takeIf { it > 0 } ?: diagnosedVideoHeight
+                if (h > 0) listOf(h) else emptyList()
+            }
+        val syncedActiveH = overrideActiveH ?: embedActiveQualityHeight.takeIf { it > 0 } ?: diagnosedVideoHeight
+        val syncedLabel = (overrideAudioLabel ?: activeAudioLabel).trim()
+        val syncedCode = (overrideAudioCode ?: selectedLangCode).trim()
+        val syncedBitrate = overrideBitrate ?: diagnosedVideoBitrateKbps
+        if (syncedAudioList.isNotEmpty() || syncedHeights.isNotEmpty() || syncedLabel.isNotBlank()) {
+            onLiveTracksSynced(
+                request.media,
+                request.seasonNumber,
+                request.episodeNumber,
+                syncedAudioList,
+                syncedLabel,
+                syncedCode,
+                syncedHeights,
+                syncedActiveH,
+                syncedBitrate
+            )
+        }
+    }
+
+    var isPlaying by remember(request) { mutableStateOf(true) }
+    var isBuffering by remember(request) { mutableStateOf(true) }
+    var currentPositionMs by remember(request) { mutableLongStateOf(request.resumePositionMs) }
+    var durationMs by remember(request) {
+        mutableLongStateOf((request.media.runtimeMinutes ?: 90) * 60_000L)
+    }
+    var playbackError by remember(request) { mutableStateOf<String?>(null) }
+    var pendingSeekPositionMs by remember(request) { mutableLongStateOf(request.resumePositionMs) }
+
+    val tryNextAutoServer: (String) -> Boolean = { reason ->
+        val failedId = activeServer?.id
+        if (failedId != null) {
+            onReportServerHealth(failedId, false, 503)
+        }
+        val nextFailed = if (failedId != null) failedServerIds + failedId else failedServerIds
+        failedServerIds = nextFailed
+        val failedGroups = servers.filter { it.id in nextFailed }.map { it.upstreamGroup }.toSet()
+        val remainingAll = servers.filter { it.id !in nextFailed }
+        val remainingDirect = remainingAll.filter { it.providerType != StreamProviderType.WEB_EMBED }
+        val candidatePool = remainingDirect.ifEmpty { remainingAll }
+
+        val targetHeight = effectiveResolutionCode
+            .filter { it.isDigit() }
+            .toIntOrNull()
+            ?.takeIf { it > 0 }
+            ?: 480
+
+        val nextCandidate = candidatePool.minWithOrNull(
+            compareBy<PlaybackServer> {
+                if (it.providerType != StreamProviderType.WEB_EMBED) 0 else 1
+            }.thenBy { srv ->
+                when (serverProbes[srv.id]?.status) {
+                    ServerHealthStatus.ONLINE -> 0
+                    ServerHealthStatus.SLOW -> 1
+                    ServerHealthStatus.PROBING, null -> 2
+                    ServerHealthStatus.OFFLINE -> 3
+                }
+            }.thenBy { srv ->
+                val code = playbackProvider.mapLanguageNameToCode(srv.audioPriorityLabel)
+                when {
+                    code.equals(selectedLangCode, ignoreCase = true) -> 0
+                    code == "hi" -> 1
+                    code == "en" -> 2
+                    else -> 3
+                }
+            }.thenBy { srv ->
+                if (srv.upstreamGroup !in failedGroups) 0 else 1
+            }.thenBy { srv ->
+                val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull()
+                if (h != null && h > 0) kotlin.math.abs(h - targetHeight)
+                else ContentApiMapper.proximityTo480p(srv.resolutionLabel)
+            }
+        )
+
+        val maxAttempts = (servers.size.coerceAtLeast(3) + 4)
+        when {
+            autoProviderFallback && nextCandidate != null && autoFailoverAttempts < maxAttempts -> {
+                autoFailoverAttempts++
+                playbackError = null
+                isBuffering = true
+                capturedNativeStream = null
+                embedVideoDetected = false
+                embedDetectedHeights = emptyList()
+                embedDetectedAudioTracks = emptyList()
+                embedActiveQualityHeight = 0
+                embedActiveAudioIndex = -1
+                diagnosedVideoWidth = 0
+                diagnosedVideoHeight = 0
+                diagnosedVideoBitrateKbps = 0
+                diagnosedAudioTrack = ""
+                diagnosedAudioTrackCount = 0
+                val resTag = nextCandidate.resolutionLabel.takeIf { it.isNotBlank() && it != "auto" } ?: "stream"
+                autoSwitchNotice = "Switching to $resTag (${nextCandidate.audioPriorityLabel})..."
+                activeServerId = nextCandidate.id
+                true
+            }
+            autoProviderFallback &&
+                !hasRefreshedSignedLinks &&
+                resolveServersAsync != null &&
+                request.media.previewStreamUrl?.startsWith("file://") != true -> {
+                hasRefreshedSignedLinks = true
+                failedServerIds = emptySet()
+                autoFailoverAttempts = 0
+                asyncResolutionCompleted = false
+                playbackError = null
+                isBuffering = true
+                capturedNativeStream = null
+                embedVideoDetected = false
+                autoSwitchNotice = "Refreshing stream link..."
+                linkRefreshNonce++
+                true
+            }
+            else -> {
+                playbackError = reason
+                false
+            }
+        }
+    }
+
+    LaunchedEffect(request.media.mediaKey, request.seasonNumber, request.episodeNumber) {
+        onLoadSubtitles(request)
+    }
+
+    LaunchedEffect(request.media.mediaKey, activeServerName, isPlaying, isBuffering) {
+        playbackManager?.updatePlaybackSession(
+            mediaKey = request.media.mediaKey,
+            serverName = activeServerName,
+            playing = isPlaying,
+            buffering = isBuffering
+        )
+    }
+
+    // Automatic simultaneous parallel probe across all background streams so fastest buffer-free stream wins
+    LaunchedEffect(baseResolvedServers, probeTriggerNonce) {
+        if (baseResolvedServers.isEmpty()) return@LaunchedEffect
+        isProbingServers = true
+        val results = runCatching { probeServers(baseResolvedServers) }.getOrDefault(emptyList())
+        if (!isDisposed && results.isNotEmpty()) {
+            val map = results.associateBy { it.serverId }
+            serverProbes = map
+            val currentSrv = activeServer
+            val currentStatus = currentSrv?.let { map[it.id]?.status }
+            // Never interrupt an active playing stream; only auto-switch if still buffering on a verified OFFLINE host
+            if (isBuffering && currentSrv != null && currentStatus == ServerHealthStatus.OFFLINE) {
+                val ranked = StreamDiagnosticsService.rankServersByHealth(
+                    servers = baseResolvedServers,
+                    probesById = map,
+                    preferredPriority = activeServerPriority
+                )
+                val best = ranked.firstOrNull { srv ->
+                    srv.id != currentSrv.id &&
+                        srv.id !in failedServerIds &&
+                        map[srv.id]?.status in setOf(ServerHealthStatus.ONLINE, ServerHealthStatus.SLOW)
+                }
+                if (best != null) {
+                    failedServerIds = failedServerIds + currentSrv.id
+                    activeServerId = best.id
+                    autoFailoverAttempts++
+                    autoSwitchNotice = "Connected to fastest stream"
+                }
+            }
+        }
+        isProbingServers = false
+    }
+
+    // Ensure audible media volume / unmuted state when player starts (never silent by default)
+    DisposableEffect(audioManager) {
+        runCatching {
+            if (audioManager != null) {
+                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                // If media volume is completely 0 on start, bump gently to ~45% so playback is never unexpectedly silent
+                if (curVol == 0) {
+                    val safeAudibleVol = (maxVol * 0.45f).roundToInt().coerceIn(1, maxVol)
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, safeAudibleVol, 0)
+                }
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        }
+        onDispose {
+            runCatching {
+                @Suppress("DEPRECATION")
+                audioManager?.abandonAudioFocus(null)
+            }
+        }
+    }
+
+    val runtimeMins = request.media.runtimeMinutes ?: 120
+    var qualityOptions by remember(request, activeServer?.id) {
+        mutableStateOf<List<TrackOption>>(emptyList())
+    }
+    var exoAudioTracks by remember(request, activeServer?.id) {
+        mutableStateOf<List<ExoAudioTrackItem>>(emptyList())
+    }
+    var subtitleOptions by remember(request, activeServer?.id) {
+        mutableStateOf(listOf(TrackOption("off", "Off", isSelected = true)))
+    }
+
+    val previousEpisode: EpisodeItem? = remember(request) {
+        if (request.episodesInSeason.isEmpty() || request.episodeNumber <= 0) null
+        else {
+            val idx = request.episodesInSeason.indexOfFirst {
+                it.seasonNumber == request.seasonNumber && it.episodeNumber == request.episodeNumber
+            }
+            if (idx > 0) request.episodesInSeason[idx - 1] else null
+        }
+    }
+
+    val nextEpisode: EpisodeItem? = remember(request) {
+        if (request.episodesInSeason.isEmpty() || request.episodeNumber <= 0) null
+        else {
+            val idx = request.episodesInSeason.indexOfFirst {
+                it.seasonNumber == request.seasonNumber && it.episodeNumber == request.episodeNumber
+            }
+            if (idx >= 0 && idx + 1 < request.episodesInSeason.size) request.episodesInSeason[idx + 1] else null
+        }
+    }
+    var showNextEpisodeOverlay by remember(request) { mutableStateOf(false) }
+    var nextEpisodeCountdown by remember(request) { mutableIntStateOf(10) }
+
+    val trackSelector = remember(context) {
+        DefaultTrackSelector(context)
+    }
+
+    // Fast-start, buffer-free ExoPlayer with DefaultTrackSelector & optimal adaptive load control
+    val exoPlayer = remember(context, trackSelector) {
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        val fastLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                1_000,  // bufferForPlaybackMs (fast 1s start)
+                2_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        trackSelector.setParameters(
+            buildDataSaverHindiParameters(
+                base = trackSelector.parameters,
+                preferredLang = selectedLangCode,
+                targetResolutionCode = effectiveResolutionCode,
+                dataSaverMode = dataSaverEnabled,
+                subtitlesOff = selectedSubCode == "off"
+            )
+        )
+        ExoPlayer.Builder(context)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(fastLoadControl)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                volume = 1f
+                playWhenReady = true
+            }
+    }
+
+    // Fullscreen Landscape / Portrait orientation + Lock layout orientation control + Keep Screen On
+    LaunchedEffect(isScreenLocked, isInPipMode, isPortraitMode) {
+        activity?.let { act ->
+            if (!isInPipMode) {
+                runCatching {
+                    act.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    act.requestedOrientation = when {
+                        isScreenLocked -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                        isPortraitMode -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }
+                    val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+    }
+
+    val latestRequest by rememberUpdatedState(request)
+    val latestIsEmbedMode by rememberUpdatedState(isEmbedMode)
+    val latestCurrentPos by rememberUpdatedState(currentPositionMs)
+    val latestDuration by rememberUpdatedState(durationMs)
+    val latestServerName by rememberUpdatedState(activeServerName)
+    val latestOnProgressUpdate by rememberUpdatedState(onProgressUpdate)
+    val latestOnClose by rememberUpdatedState(onClose)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestVideoWidth by rememberUpdatedState(videoWidth)
+    val latestVideoHeight by rememberUpdatedState(videoHeight)
+    val latestVideoPixelRatio by rememberUpdatedState(videoPixelRatio)
+    val latestVideoSourceRect by rememberUpdatedState(videoSourceRect)
+    val latestEmbedCommandInvoker by rememberUpdatedState(embedCommandInvoker)
+
+    val shouldAutoEnterPip = PipHelper.shouldAutoEnterPip(
+        autoPipEnabled = pipEnabledByDefault,
+        isPlaying = isPlaying,
+        hasPlaybackError = playbackError != null,
+        isClosing = isClosingPlayer,
+        isProtectedContentBlocked = isProtectedContentBlocked
+    )
+    val latestShouldAutoEnterPip by rememberUpdatedState(shouldAutoEnterPip)
+
+    // Unified helper: pauses playback, persists exact resume position, disables PiP auto-enter, and exits player
+    val pauseAndExitPlayer: () -> Unit = {
+        isClosingPlayer = true
+        isPlaying = false
+        if (latestIsEmbedMode) {
+            latestEmbedCommandInvoker?.invoke("pause")
+        }
+        val exoDurSafe = if (!isDisposed) runCatching { exoPlayer.duration }.getOrDefault(-1L) else -1L
+        val exoPosSafe = if (!isDisposed) runCatching { exoPlayer.currentPosition }.getOrDefault(0L) else 0L
+        if (!isDisposed) runCatching { exoPlayer.pause() }
+        val rawPos = if (latestIsEmbedMode) {
+            latestCurrentPos
+        } else {
+            exoPosSafe.coerceAtLeast(latestCurrentPos)
+        }
+        val finalPos = rawPos.coerceAtLeast(2_500L)
+        val finalDur = (if (latestIsEmbedMode || exoDurSafe < 30_000L) {
+            latestDuration
+        } else {
+            exoDurSafe.coerceAtLeast(latestDuration)
+        }).coerceAtLeast(60_000L)
+
+        latestOnProgressUpdate(latestRequest, finalPos, finalDur, latestServerName)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupported && activity != null) {
+            runCatching {
+                activity.setPictureInPictureParams(
+                    PipHelper.buildPipParams(
+                        context = context,
+                        isPlaying = false,
+                        autoEnterEnabled = false,
+                        videoWidth = latestVideoWidth,
+                        videoHeight = latestVideoHeight,
+                        pixelWidthHeightRatio = latestVideoPixelRatio,
+                        sourceRectHint = latestVideoSourceRect
+                    )
+                )
+            }
+        }
+        latestOnClose()
+    }
+
+    var wasInPipMode by remember { mutableStateOf(isInPipMode) }
+
+    // Smooth PiP <-> Fullscreen transition: preserve playback position, speed, audio, and subtitles without restarting
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            wasInPipMode = true
+            activeSheet = null
+            controlsVisible = false
+            embedControlsExpanded = false
+        } else if (wasInPipMode) {
+            wasInPipMode = false
+            // If PiP ended while activity is not RESUMED (user dismissed PiP window via X/drag), pause and exit cleanly
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                pauseAndExitPlayer()
+            }
+        }
+    }
+
+    // Observe Lifecycle ON_STOP:
+    // - If dismissed while in PiP -> save resume and close player cleanly
+    // - If backgrounded without entering PiP (Auto PiP disabled or paused) -> pause playback to avoid background audio leaks
+    DisposableEffect(lifecycleOwner, isInPipMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (isInPipMode || activity?.isInPictureInPictureMode == true) {
+                    pauseAndExitPlayer()
+                } else if (!latestShouldAutoEnterPip) {
+                    if (latestIsEmbedMode) {
+                        latestEmbedCommandInvoker?.invoke("pause")
+                    } else if (!isDisposed) {
+                        runCatching { exoPlayer.pause() }
+                    }
+                    isPlaying = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Register BroadcastReceiver for native Android PiP RemoteActions: Rewind 10s, Play/Pause, Forward 10s
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (isDisposed) return
+                when (intent?.action) {
+                    PipHelper.ACTION_PIP_REWIND_10 -> {
+                        if (latestIsEmbedMode) {
+                            latestEmbedCommandInvoker?.invoke("rewind10")
+                            currentPositionMs = (latestCurrentPos - 10_000L).coerceAtLeast(0L)
+                        } else {
+                            runCatching {
+                                val exoDur = exoPlayer.duration
+                                val basePos = if (exoDur >= 30_000L) {
+                                    exoPlayer.currentPosition.coerceAtLeast(latestCurrentPos)
+                                } else {
+                                    latestCurrentPos
+                                }
+                                val target = (basePos - 10_000L).coerceAtLeast(0L)
+                                currentPositionMs = target
+                                if (exoDur in 1..29_999L) {
+                                    exoPlayer.seekTo(target % exoDur)
+                                } else {
+                                    exoPlayer.seekTo(target)
+                                }
+                            }
+                        }
+                    }
+
+                    PipHelper.ACTION_PIP_PLAY_PAUSE -> {
+                        val nextPlaying = !latestIsPlaying
+                        isPlaying = nextPlaying
+                        if (latestIsEmbedMode) {
+                            if (nextPlaying) {
+                                latestEmbedCommandInvoker?.invoke("play")
+                            } else {
+                                latestEmbedCommandInvoker?.invoke("pause")
+                            }
+                        } else {
+                            runCatching {
+                                if (nextPlaying) {
+                                    exoPlayer.play()
+                                } else {
+                                    exoPlayer.pause()
+                                }
+                            }
+                        }
+                    }
+
+                    PipHelper.ACTION_PIP_FORWARD_10 -> {
+                        if (latestIsEmbedMode) {
+                            latestEmbedCommandInvoker?.invoke("forward10")
+                            currentPositionMs = (latestCurrentPos + 10_000L).coerceAtMost(latestDuration)
+                        } else {
+                            runCatching {
+                                val exoDur = exoPlayer.duration
+                                val basePos = if (exoDur >= 30_000L) {
+                                    exoPlayer.currentPosition.coerceAtLeast(latestCurrentPos)
+                                } else {
+                                    latestCurrentPos
+                                }
+                                val maxDur = exoDur.takeIf { it >= 30_000L } ?: latestDuration
+                                val target = (basePos + 10_000L).coerceAtMost(maxDur)
+                                currentPositionMs = target
+                                if (exoDur in 1..29_999L) {
+                                    exoPlayer.seekTo(target % exoDur)
+                                } else {
+                                    exoPlayer.seekTo(target)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(PipHelper.ACTION_PIP_REWIND_10)
+            addAction(PipHelper.ACTION_PIP_PLAY_PAUSE)
+            addAction(PipHelper.ACTION_PIP_FORWARD_10)
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    // Keep Android PiP params synced with dynamic video aspect ratio, sourceRectHint, Play/Pause state, & Android 12+ auto-enter
+    LaunchedEffect(
+        isPipSupported,
+        shouldAutoEnterPip,
+        isPlaying,
+        videoWidth,
+        videoHeight,
+        videoPixelRatio,
+        videoSourceRect
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupported && activity != null) {
+            runCatching {
+                activity.setPictureInPictureParams(
+                    PipHelper.buildPipParams(
+                        context = context,
+                        isPlaying = isPlaying,
+                        autoEnterEnabled = shouldAutoEnterPip,
+                        videoWidth = videoWidth,
+                        videoHeight = videoHeight,
+                        pixelWidthHeightRatio = videoPixelRatio,
+                        sourceRectHint = videoSourceRect
+                    )
+                )
+            }
+        }
+    }
+
+    // Android 8.0–11 (API 26–30) automatic PiP entry fallback via onUserLeaveHint (Android 12+ uses native setAutoEnterEnabled)
+    if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S &&
+        isPipSupported &&
+        componentActivity != null
+    ) {
+        DisposableEffect(componentActivity) {
+            val leaveHintListener = Runnable {
+                if (latestShouldAutoEnterPip && !componentActivity.isInPictureInPictureMode) {
+                    runCatching {
+                        componentActivity.enterPictureInPictureMode(
+                            PipHelper.buildPipParams(
+                                context = context,
+                                isPlaying = latestIsPlaying,
+                                autoEnterEnabled = false,
+                                videoWidth = latestVideoWidth,
+                                videoHeight = latestVideoHeight,
+                                pixelWidthHeightRatio = latestVideoPixelRatio,
+                                sourceRectHint = latestVideoSourceRect
+                            )
+                        )
+                    }
+                }
+            }
+            componentActivity.addOnUserLeaveHintListener(leaveHintListener)
+            onDispose {
+                componentActivity.removeOnUserLeaveHintListener(leaveHintListener)
+            }
+        }
+    }
+
+    val enterPipManually: () -> Boolean = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            isPipSupported &&
+            !isProtectedContentBlocked &&
+            activity != null &&
+            !activity.isInPictureInPictureMode
+        ) {
+            runCatching {
+                activity.enterPictureInPictureMode(
+                    PipHelper.buildPipParams(
+                        context = context,
+                        isPlaying = latestIsPlaying,
+                        autoEnterEnabled = latestShouldAutoEnterPip,
+                        videoWidth = latestVideoWidth,
+                        videoHeight = latestVideoHeight,
+                        pixelWidthHeightRatio = latestVideoPixelRatio,
+                        sourceRectHint = latestVideoSourceRect
+                    )
+                )
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+    }
+
+    val handleBackOrExit: () -> Unit = {
+        if (isScreenLocked) {
+            showUnlockPill = true
+        } else {
+            pauseAndExitPlayer()
+        }
+    }
+
+    // Clean disposal: save progress, restore orientation & bars, disable PiP auto-enter, release ExoPlayer
+    DisposableEffect(Unit) {
+        onDispose {
+            isDisposed = true
+            playbackManager?.clearSession()
+            val exoDurSafe = runCatching { exoPlayer.duration }.getOrDefault(-1L)
+            val exoPosSafe = runCatching { exoPlayer.currentPosition }.getOrDefault(0L)
+            val rawPos = if (latestIsEmbedMode) {
+                latestCurrentPos
+            } else {
+                exoPosSafe.coerceAtLeast(latestCurrentPos)
+            }
+            val finalPos = rawPos.coerceAtLeast(2_500L)
+            val finalDur = (if (latestIsEmbedMode || exoDurSafe < 30_000L) {
+                latestDuration
+            } else {
+                exoDurSafe.coerceAtLeast(latestDuration)
+            }).coerceAtLeast(60_000L)
+            latestOnProgressUpdate(latestRequest, finalPos, finalDur, latestServerName)
+            activity?.let { act ->
+                runCatching {
+                    act.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    act.window.attributes = act.window.attributes.apply {
+                        screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    }
+                    act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    WindowCompat.getInsetsController(act.window, act.window.decorView)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupported) {
+                    runCatching {
+                        act.setPictureInPictureParams(
+                            PipHelper.buildPipParams(
+                                context = context,
+                                isPlaying = false,
+                                autoEnterEnabled = false,
+                                videoWidth = latestVideoWidth,
+                                videoHeight = latestVideoHeight,
+                                pixelWidthHeightRatio = latestVideoPixelRatio,
+                                sourceRectHint = latestVideoSourceRect
+                            )
+                        )
+                    }
+                }
+            }
+            runCatching { exoPlayer.release() }
+        }
+    }
+
+    BackHandler {
+        handleBackOrExit()
+    }
+
+    // Auto-hide unlock pill after 3 seconds
+    LaunchedEffect(showUnlockPill) {
+        if (showUnlockPill) {
+            delay(3000L)
+            showUnlockPill = false
+        }
+    }
+
+    // Auto-hide seek gesture HUD
+    LaunchedEffect(seekHudText) {
+        if (seekHudText != null) {
+            delay(900L)
+            seekHudText = null
+        }
+    }
+
+    // Auto-hide brightness / volume gesture HUD
+    LaunchedEffect(gestureHudTick) {
+        if (gestureHudKind != null) {
+            delay(950L)
+            gestureHudKind = null
+        }
+    }
+
+    LaunchedEffect(autoSwitchNotice) {
+        if (autoSwitchNotice != null) {
+            delay(2600L)
+            autoSwitchNotice = null
+        }
+    }
+
+    // Smart Failover Watchdog: gives mobile connections 15s to connect or start playing before auto-switching
+    LaunchedEffect(activeServer?.id, isEmbedMode, isBuffering, embedVideoDetected, playbackError, embedReloadNonce, asyncResolutionCompleted) {
+        val srv = activeServer
+        val waitingForPlay = isBuffering || (isEmbedMode && !embedVideoDetected)
+        if (srv != null && asyncResolutionCompleted && waitingForPlay && playbackError == null) {
+            delay(15_000L)
+            val stillWaiting = isBuffering || (isEmbedMode && !embedVideoDetected)
+            if (stillWaiting && playbackError == null && !isDisposed && !isClosingPlayer) {
+                tryNextAutoServer("${srv.name} unavailable · Switching stream...")
+            }
+        }
+    }
+
+    // Auto-collapse embed overlay bar after 5s so fullscreen cinema stays clean
+    LaunchedEffect(embedControlsExpanded, isEmbedMode, activeSheet, isScreenLocked) {
+        if (isEmbedMode && embedControlsExpanded && activeSheet == null && !isScreenLocked) {
+            delay(5000L)
+            embedControlsExpanded = false
+        }
+    }
+
+    // Sync track selector preferences cleanly in-place without re-preparing active ExoPlayer source
+    LaunchedEffect(selectedLangCode, effectiveResolutionCode, dataSaverEnabled, selectedSubCode) {
+        if (!isDisposed) {
+            trackSelector.setParameters(
+                buildDataSaverHindiParameters(
+                    base = trackSelector.parameters,
+                    preferredLang = selectedLangCode,
+                    targetResolutionCode = effectiveResolutionCode,
+                    dataSaverMode = dataSaverEnabled,
+                    subtitlesOff = selectedSubCode == "off"
+                )
+            )
+        }
+    }
+
+    // Bind effective server (offline file, live captured native HLS/MP4/DASH, or direct URL) into ExoPlayer
+    LaunchedEffect(effectivePlaybackServer?.id, effectivePlaybackServer?.streamUrl, retryPlaybackNonce) {
+        val server = effectivePlaybackServer ?: return@LaunchedEffect
+        if (isDisposed) return@LaunchedEffect
+        playbackError = null
+        if (server.providerType == StreamProviderType.WEB_EMBED) {
+            runCatching { exoPlayer.stop() }
+            isBuffering = true
+            return@LaunchedEffect
+        }
+        val resolvedUri = server.streamUrl
+        val resolvedHeaders: Map<String, String> = server.headers
+
+        if (isDisposed) return@LaunchedEffect
+        runCatching {
+            exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
+            exoPlayer.volume = 1f
+            isStreamMuted = false
+            isBuffering = true
+            val mediaItemBuilder = ExoMediaItem.Builder().setUri(resolvedUri)
+            val cleanLowerUri = resolvedUri.lowercase().substringBefore("?").substringBefore("#")
+            if (cleanLowerUri.endsWith(".m3u8") ||
+                cleanLowerUri.contains(".m3u8") ||
+                (server.providerType == StreamProviderType.ADAPTIVE_HLS && !cleanLowerUri.contains(".mpd")) ||
+                capturedNativeStream?.isHls == true
+            ) {
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            } else if (cleanLowerUri.endsWith(".mpd") || cleanLowerUri.contains(".mpd")) {
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+            }
+            // Only attach verified local subtitle files so failed remote caption URLs never abort video playback
+            val subConfigs = buildList {
+                cachedSubtitles.forEach { sub ->
+                    val path = sub.localFilePath?.takeIf { it.isNotBlank() } ?: return@forEach
+                    val localFile = File(path).takeIf { it.exists() && it.length() > 0L } ?: return@forEach
+                    val mimeType = if (sub.format.equals("vtt", ignoreCase = true)) {
+                        MimeTypes.TEXT_VTT
+                    } else {
+                        MimeTypes.APPLICATION_SUBRIP
+                    }
+                    add(
+                        ExoMediaItem.SubtitleConfiguration.Builder(Uri.fromFile(localFile))
+                            .setMimeType(mimeType)
+                            .setLanguage(sub.languageCode)
+                            .setLabel("${sub.languageLabel} (Sub)")
+                            .build()
+                    )
+                }
+            }
+            if (subConfigs.isNotEmpty()) {
+                mediaItemBuilder.setSubtitleConfigurations(subConfigs)
+            }
+            trackSelector.setParameters(
+                buildDataSaverHindiParameters(
+                    base = trackSelector.parameters,
+                    preferredLang = selectedLangCode,
+                    targetResolutionCode = effectiveResolutionCode,
+                    dataSaverMode = dataSaverEnabled,
+                    subtitlesOff = selectedSubCode == "off"
+                )
+            )
+            exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+
+            val effectiveHeaders = when {
+                resolvedHeaders.isNotEmpty() -> resolvedHeaders
+                com.example.data.contentapi.ContentApiConfig.isContentApiHost(resolvedUri) ->
+                    com.example.data.contentapi.ContentApiConfig.playbackHeaders()
+                else -> mapOf("User-Agent" to EmbedStreamExtractor.DEFAULT_MOBILE_USER_AGENT)
+            }
+
+            if (!resolvedUri.startsWith("file://")) {
+                val httpFactory = ResilientOkHttpDataSource.Factory(initialHeaders = effectiveHeaders)
+                val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+                val mediaSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItemBuilder.build())
+                exoPlayer.setMediaSource(mediaSource)
+            } else {
+                exoPlayer.setMediaItem(mediaItemBuilder.build())
+            }
+            if (pendingSeekPositionMs > 0L) {
+                exoPlayer.seekTo(pendingSeekPositionMs)
+            }
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        }.onFailure { err ->
+            isBuffering = false
+            if (capturedNativeStream != null) {
+                ExtractedStreamCache.invalidate(streamCacheKey)
+                capturedNativeStream = null
+            }
+            tryNextAutoServer(err.localizedMessage ?: "Stream failed to initialize")
+        }
+    }
+
+    // ExoPlayer listener: enforces Hindi-first audio with English fallback, updates tracks & next episode
+    DisposableEffect(exoPlayer, request, autoPlayNextEpisode, nextEpisode, isEmbedMode) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (isEmbedMode) return
+                val bufferingNow = playbackState == Player.STATE_BUFFERING
+                isBuffering = bufferingNow
+                playbackManager?.updateBufferingState(bufferingNow)
+                if (playbackState == Player.STATE_READY) {
+                    activeServer?.let { onReportServerHealth(it.id, true, 200) }
+                    val actualDur = exoPlayer.duration
+                    if (actualDur >= 30_000L) {
+                        durationMs = actualDur
+                        if (pendingSeekPositionMs > 0L) {
+                            val targetSeek = pendingSeekPositionMs.coerceIn(0L, (actualDur - 1000L).coerceAtLeast(0L))
+                            exoPlayer.seekTo(targetSeek)
+                            currentPositionMs = targetSeek
+                            pendingSeekPositionMs = 0L
+                        }
+                    } else if (actualDur > 0L) {
+                        durationMs = actualDur
+                    }
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    val dur = exoPlayer.duration.takeIf { it >= 30_000L } ?: durationMs
+                    onProgressUpdate(request, dur, dur, activeServerName)
+                    if (autoPlayNextEpisode && nextEpisode != null) {
+                        nextEpisodeCountdown = 8
+                        showNextEpisodeOverlay = true
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                if (!isEmbedMode) {
+                    isPlaying = playing
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (!isEmbedMode) {
+                    if (!manualAudioSelected) {
+                        applyPreferredAudioCascade(tracks, trackSelector, selectedLangCode)
+                    }
+                    val actualDurMs = runCatching { exoPlayer.duration }.getOrDefault(durationMs)
+                        .takeIf { it >= 30_000L } ?: durationMs
+                    val fallbackAudioLabel = playbackProvider.resolveTruthfulAudioLabelForMedia(
+                        request.media,
+                        selectedLangCode
+                    )
+                    qualityOptions = extractVideoQualityOptions(
+                        tracks = tracks,
+                        player = exoPlayer,
+                        presetMode = qualityPresetMode,
+                        durationMs = actualDurMs,
+                        runtimeMinutes = runtimeMins
+                    )
+                    exoAudioTracks = enumerateAudioTracksWithTrackSelector(
+                        trackSelector = trackSelector,
+                        currentTracks = tracks,
+                        playbackProvider = playbackProvider,
+                        fallbackLabel = fallbackAudioLabel,
+                        preferredLangCode = selectedLangCode
+                    )
+                    val concreteAudioTracks = exoAudioTracks.filterNot { it.isAutoOption }
+                    subtitleOptions = extractSubtitleOptions(tracks, exoPlayer)
+                    val activeAudio = concreteAudioTracks.firstOrNull { it.isSelected }?.languageLabel
+                        ?: exoAudioTracks.firstOrNull { it.isSelected }?.languageLabel.orEmpty()
+                    if (activeAudio.isNotBlank()) {
+                        diagnosedAudioTrack = activeAudio
+                        diagnosedAudioTrackCount = concreteAudioTracks.size.coerceAtLeast(1)
+                    }
+                    playbackManager?.updateDecodedAudioTracks(
+                        tracks = concreteAudioTracks.map { it.languageLabel },
+                        activeLanguageLabel = activeAudio.ifBlank { fallbackAudioLabel }
+                    )
+                    val selectedVideoFormat = tracks.groups
+                        .filter { it.type == C.TRACK_TYPE_VIDEO }
+                        .flatMap { group ->
+                            (0 until group.length)
+                                .filter { group.isTrackSelected(it) }
+                                .map { group.getTrackFormat(it) }
+                        }
+                        .firstOrNull()
+                    if (selectedVideoFormat != null && selectedVideoFormat.bitrate > 0) {
+                        diagnosedVideoBitrateKbps = selectedVideoFormat.bitrate / 1000
+                    }
+                    val nativeHeights = qualityOptions
+                        .mapNotNull { it.id.removePrefix("v_").toIntOrNull() }
+                        .filter { it > 0 }
+                        .distinct()
+                        .sorted()
+                    val nativeAudioPairs = concreteAudioTracks.map { item ->
+                        item.languageCode to item.languageLabel
+                    }.distinctBy { "${it.first.lowercase()}|${it.second.lowercase()}" }
+                    emitLiveTracksSync(
+                        nativeAudioPairs.takeIf { it.isNotEmpty() },
+                        activeAudio.takeIf { it.isNotBlank() },
+                        concreteAudioTracks.firstOrNull { it.isSelected }?.languageCode
+                            ?: activeAudio.takeIf { it.isNotBlank() }?.let { playbackProvider.mapLanguageNameToCode(it) },
+                        nativeHeights.takeIf { it.isNotEmpty() },
+                        selectedVideoFormat?.height?.takeIf { it > 0 } ?: diagnosedVideoHeight,
+                        diagnosedVideoBitrateKbps
+                    )
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (!isEmbedMode && videoSize.width > 0 && videoSize.height > 0) {
+                    videoWidth = videoSize.width
+                    videoHeight = videoSize.height
+                    diagnosedVideoWidth = videoSize.width
+                    diagnosedVideoHeight = videoSize.height
+                    videoPixelRatio = videoSize.pixelWidthHeightRatio
+                    emitLiveTracksSync(
+                        null,
+                        null,
+                        null,
+                        null,
+                        videoSize.height,
+                        null
+                    )
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (error.errorCode in 6000..6008) {
+                    isProtectedContentBlocked = true
+                }
+                if (!isEmbedMode) {
+                    isBuffering = false
+                    if (capturedNativeStream != null) {
+                        ExtractedStreamCache.invalidate(streamCacheKey)
+                        capturedNativeStream = null
+                    }
+                    tryNextAutoServer(error.localizedMessage ?: "Stream interrupted. Switching server...")
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener) }
+    }
+
+    // Record watch history / continue watching
+    LaunchedEffect(request, activeServerName, isEmbedMode, isPlaying, playbackSpeed) {
+        var ticks = 0
+        delay(1000L)
+        onProgressUpdate(
+            request,
+            currentPositionMs.coerceAtLeast(5_000L),
+            durationMs.coerceAtLeast(60_000L),
+            activeServerName
+        )
+        while (true) {
+            delay(250L)
+            if (isDisposed) break
+            if (isEmbedMode) {
+                if (playbackError == null && !isBuffering && isPlaying) {
+                    currentPositionMs += 250L
+                }
+            } else {
+                val exoPos = runCatching { exoPlayer.currentPosition }.getOrDefault(currentPositionMs)
+                val exoDur = runCatching { exoPlayer.duration }.getOrDefault(-1L)
+                if (exoDur > 0L) {
+                    durationMs = exoDur
+                    currentPositionMs = exoPos.coerceIn(0L, exoDur)
+                }
+            }
+            ticks++
+            if (ticks % 20 == 0 && currentPositionMs > 1500L) {
+                onProgressUpdate(request, currentPositionMs, durationMs, activeServerName)
+            }
+        }
+    }
+
+    // Auto-hide controls in native player mode
+    LaunchedEffect(controlsVisible, isPlaying, activeSheet, isEmbedMode, isScreenLocked) {
+        if (!isEmbedMode && controlsVisible && isPlaying && activeSheet == null && !isScreenLocked) {
+            delay(3800L)
+            controlsVisible = false
+        }
+    }
+
+    // Auto-play next episode countdown
+    LaunchedEffect(showNextEpisodeOverlay, nextEpisode) {
+        if (showNextEpisodeOverlay && nextEpisode != null) {
+            while (nextEpisodeCountdown > 0) {
+                delay(1000L)
+                nextEpisodeCountdown--
+            }
+            showNextEpisodeOverlay = false
+            onSwitchEpisode(
+                request.copy(
+                    seasonNumber = nextEpisode.seasonNumber,
+                    episodeNumber = nextEpisode.episodeNumber,
+                    episodeTitle = nextEpisode.title,
+                    resumePositionMs = 0L
+                )
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        if (isEmbedMode && activeServer != null) {
+            key(webViewRecoveryKey) {
+                EmbedStreamWebView(
+                    embedUrl = activeServer.streamUrl,
+                    serverId = activeServer.id,
+                    reloadNonce = embedReloadNonce,
+                    preferredAudioLang = selectedLangCode,
+                    preferredResolutionCode = effectiveResolutionCode,
+                    resumePositionMs = request.resumePositionMs,
+                    isInPipMode = isInPipMode,
+                    onLoadingChanged = { loading -> isBuffering = loading },
+                    onPlayingChanged = { playing ->
+                        isPlaying = playing
+                        if (playing) {
+                            embedVideoDetected = true
+                            isBuffering = false
+                            onReportServerHealth(activeServer.id, true, 200)
+                        }
+                    },
+                    onVideoDetected = {
+                        embedVideoDetected = true
+                        isBuffering = false
+                    },
+                    onStreamCaptured = { captured ->
+                        ExtractedStreamCache.put(streamCacheKey, captured)
+                        val existing = capturedNativeStream
+                        val shouldUpgrade = existing == null ||
+                            (captured.hasHindiTrack && !existing.hasHindiTrack) ||
+                            (captured.isMasterPlaylist && !existing.isMasterPlaylist)
+                        if (shouldUpgrade && !isDisposed) {
+                            pendingSeekPositionMs = currentPositionMs.coerceAtLeast(request.resumePositionMs)
+                            capturedNativeStream = captured
+                            embedVideoDetected = true
+                            isStreamMuted = false
+                            val audioSummary = if (captured.hasHindiTrack) {
+                                "Hindi Ready"
+                            } else {
+                                activeAudioLabel
+                            }
+                            autoSwitchNotice = "Native Player · $audioSummary"
+                        }
+                    },
+                    onTimeUpdate = { posMs, durMs ->
+                        embedVideoDetected = true
+                        if (posMs > 1000L) {
+                            currentPositionMs = posMs
+                        }
+                        if (durMs >= 30_000L) {
+                            durationMs = durMs
+                        }
+                    },
+                    onVideoSizeChanged = { w, h ->
+                        if (w > 0 && h > 0) {
+                            embedVideoDetected = true
+                            videoWidth = w
+                            videoHeight = h
+                            diagnosedVideoWidth = w
+                            diagnosedVideoHeight = h
+                            videoPixelRatio = 1f
+                            emitLiveTracksSync(
+                                null,
+                                null,
+                                null,
+                                embedDetectedHeights.takeIf { it.isNotEmpty() } ?: listOf(h),
+                                embedActiveQualityHeight.takeIf { it > 0 } ?: h,
+                                null
+                            )
+                        }
+                    },
+                    onAudioDiagnostics = { muted, trackName, trackCount ->
+                        isStreamMuted = muted
+                        if (trackName.isNotBlank()) {
+                            diagnosedAudioTrack = trackName
+                            emitLiveTracksSync(
+                                null,
+                                trackName,
+                                playbackProvider.mapLanguageNameToCode(trackName),
+                                null,
+                                null,
+                                null
+                            )
+                        }
+                        if (trackCount > 0) {
+                            diagnosedAudioTrackCount = trackCount
+                        }
+                    },
+                    onDetectedQualityLevels = { heights, activeH, bitrateKbps ->
+                        if (heights.isNotEmpty()) {
+                            embedDetectedHeights = heights.distinct().sorted()
+                        }
+                        embedActiveQualityHeight = activeH
+                        if (bitrateKbps > 0) {
+                            diagnosedVideoBitrateKbps = bitrateKbps
+                        }
+                        emitLiveTracksSync(
+                            null,
+                            null,
+                            null,
+                            heights.distinct().sorted().takeIf { it.isNotEmpty() },
+                            activeH.takeIf { it > 0 } ?: diagnosedVideoHeight,
+                            bitrateKbps.takeIf { it > 0 }
+                        )
+                    },
+                    onDetectedAudioTracks = { tracksList, activeIdx ->
+                        if (tracksList.isNotEmpty()) {
+                            embedDetectedAudioTracks = tracksList
+                            diagnosedAudioTrackCount = tracksList.size
+                        }
+                        embedActiveAudioIndex = activeIdx
+                        val activeLbl = tracksList.firstOrNull { it.first == activeIdx }?.second
+                            ?: tracksList.firstOrNull()?.second
+                        if (!activeLbl.isNullOrBlank()) {
+                            diagnosedAudioTrack = activeLbl
+                            val mappedCode = playbackProvider.mapLanguageNameToCode(activeLbl)
+                            selectedLangCode = mappedCode
+                            val mappedPairs = tracksList.map { (_, lbl) ->
+                                playbackProvider.mapLanguageNameToCode(lbl) to lbl
+                            }
+                            emitLiveTracksSync(
+                                mappedPairs,
+                                activeLbl,
+                                mappedCode,
+                                null,
+                                null,
+                                null
+                            )
+                        }
+                    },
+                    onRegisterCommandHandler = { handler ->
+                        embedCommandInvoker = handler
+                    },
+                    onRenderProcessCrash = { msg ->
+                        isBuffering = false
+                        webViewRecoveryKey++
+                        tryNextAutoServer(msg)
+                    },
+                    onError = { errMsg ->
+                        isBuffering = false
+                        tryNextAutoServer(errMsg)
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            val bounds = coords.boundsInWindow()
+                            if (bounds.width > 0f && bounds.height > 0f) {
+                                videoSourceRect = Rect(
+                                    bounds.left.roundToInt(),
+                                    bounds.top.roundToInt(),
+                                    bounds.right.roundToInt(),
+                                    bounds.bottom.roundToInt()
+                                )
+                            }
+                        }
+                )
+            }
+
+            // Prominent One-Tap Unmute Pill if any embed player starts muted
+            if (!isInPipMode && isStreamMuted && playbackError == null) {
+                Surface(
+                    onClick = {
+                        isStreamMuted = false
+                        runCatching {
+                            audioManager?.let { am ->
+                                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
+                                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 0.6f).roundToInt().coerceIn(1, maxVol), 0)
+                                }
+                            }
+                        }
+                        embedCommandInvoker?.invoke("unmute")
+                        autoSwitchNotice = "Audio Unmuted · ${playbackProvider.resolveAudioPriorityLabel(selectedLangCode)}"
+                    },
+                    shape = CircleShape,
+                    color = LumGold,
+                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .testTag("player_unmute_audio_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = "Tap to unmute audio",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Tap to Unmute Audio",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+
+            // Clean minimal floating top & bottom bars in fullscreen player (hidden in PiP or when locked)
+            if (!isInPipMode && !isScreenLocked) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = embedControlsExpanded,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.TopCenter)
+                ) {
+                    PlayerTopBar(
+                        request = request,
+                        activeAudioLabel = activeAudioLabel,
+                        activeQualityLabel = activeQualityShort,
+                        showPipButton = isPipSupported && !isProtectedContentBlocked,
+                        onBack = handleBackOrExit,
+                        onClose = pauseAndExitPlayer,
+                        onEnterPip = { enterPipManually() },
+                        onToggleOrientation = { isPortraitMode = !isPortraitMode },
+                        onToggleLock = {
+                            isScreenLocked = true
+                            showUnlockPill = true
+                        },
+                        onOpenSettings = { activeSheet = PlayerSheetType.SETTINGS },
+                        onOpenAudioQuality = { activeSheet = PlayerSheetType.AUDIO }
+                    )
+                }
+
+                // Compact floating controls toggle button when HUD is collapsed
+                if (!embedControlsExpanded) {
+                    Surface(
+                        onClick = { embedControlsExpanded = true },
+                        shape = CircleShape,
+                        color = ObsidianBlack.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(14.dp)
+                            .testTag("embed_expand_controls_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Show controls",
+                                tint = LumGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "$activeAudioLabel · $activeQualityShort",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = embedControlsExpanded,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    Surface(
+                        color = ObsidianBlack.copy(alpha = 0.80f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            LazyRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                item {
+                                    PlayerActionChip(
+                                        icon = Icons.Rounded.Audiotrack,
+                                        label = activeAudioLabel,
+                                        highlighted = true,
+                                        onClick = { activeSheet = PlayerSheetType.AUDIO },
+                                        testTag = "embed_audio_button"
+                                    )
+                                }
+                                item {
+                                    PlayerActionChip(
+                                        icon = Icons.Rounded.HighQuality,
+                                        label = activeQualityShort,
+                                        highlighted = true,
+                                        onClick = { activeSheet = PlayerSheetType.QUALITY },
+                                        testTag = "embed_quality_button"
+                                    )
+                                }
+                                item {
+                                    PlayerActionChip(
+                                        icon = if (isStreamMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        label = if (isStreamMuted) "Unmute" else "Sound",
+                                        onClick = {
+                                            isStreamMuted = false
+                                            embedCommandInvoker?.invoke("unmute")
+                                            autoSwitchNotice = "Sound On · $activeAudioLabel"
+                                        },
+                                        testTag = "embed_unmute_button"
+                                    )
+                                }
+                                item {
+                                    PlayerActionChip(
+                                        icon = Icons.Rounded.ClosedCaption,
+                                        label = if (selectedSubCode == "off") "Sub: Off" else "Sub: ${selectedSubCode.uppercase()}",
+                                        onClick = { activeSheet = PlayerSheetType.SUBTITLES },
+                                        testTag = "embed_subtitles_button"
+                                    )
+                                }
+                                item {
+                                    PlayerActionChip(
+                                        icon = Icons.Rounded.Speed,
+                                        label = "${playbackSpeed}x",
+                                        onClick = { activeSheet = PlayerSheetType.SPEED },
+                                        testTag = "embed_speed_button"
+                                    )
+                                }
+                                item {
+                                    PlayerActionChip(
+                                        icon = Icons.Rounded.Dns,
+                                        label = "Streams",
+                                        onClick = { activeSheet = PlayerSheetType.SERVERS },
+                                        testTag = "embed_server_priority_button"
+                                    )
+                                }
+                                if (request.episodesInSeason.isNotEmpty()) {
+                                    item {
+                                        PlayerActionChip(
+                                            icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                            label = "Episodes",
+                                            onClick = { activeSheet = PlayerSheetType.EPISODES },
+                                            testTag = "embed_episodes_button"
+                                        )
+                                    }
+                                }
+                                if (previousEpisode != null) {
+                                    item {
+                                        PlayerActionChip(
+                                            icon = Icons.Rounded.SkipPrevious,
+                                            label = "Prev",
+                                            onClick = {
+                                                onSwitchEpisode(
+                                                    request.copy(
+                                                        seasonNumber = previousEpisode.seasonNumber,
+                                                        episodeNumber = previousEpisode.episodeNumber,
+                                                        episodeTitle = previousEpisode.title,
+                                                        resumePositionMs = 0L
+                                                    )
+                                                )
+                                            },
+                                            testTag = "embed_prev_episode_button"
+                                        )
+                                    }
+                                }
+                                if (nextEpisode != null) {
+                                    item {
+                                        PlayerActionChip(
+                                            icon = Icons.Rounded.SkipNext,
+                                            label = "Next",
+                                            onClick = {
+                                                onSwitchEpisode(
+                                                    request.copy(
+                                                        seasonNumber = nextEpisode.seasonNumber,
+                                                        episodeNumber = nextEpisode.episodeNumber,
+                                                        episodeTitle = nextEpisode.title,
+                                                        resumePositionMs = 0L
+                                                    )
+                                                )
+                                            },
+                                            testTag = "embed_next_episode_button"
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            PlayerActionChip(
+                                icon = Icons.Rounded.LockOpen,
+                                label = "Lock",
+                                onClick = {
+                                    isScreenLocked = true
+                                    showUnlockPill = true
+                                },
+                                testTag = "embed_lock_button"
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // Native Media3 ExoPlayer View backed by TextureView (prevents SurfaceView black screens in Compose & PiP)
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        player = exoPlayer
+                        this.resizeMode = resizeMode
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) view.player = exoPlayer
+                    if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        val bounds = coords.boundsInWindow()
+                        if (bounds.width > 0f && bounds.height > 0f) {
+                            videoSourceRect = Rect(
+                                bounds.left.roundToInt(),
+                                bounds.top.roundToInt(),
+                                bounds.right.roundToInt(),
+                                bounds.bottom.roundToInt()
+                            )
+                        }
+                    }
+                    .pointerInput(isScreenLocked, isInPipMode) {
+                        if (isScreenLocked || isInPipMode) return@pointerInput
+                        detectTapGestures(
+                            onTap = { controlsVisible = !controlsVisible },
+                            onDoubleTap = { offset ->
+                                val isLeft = offset.x < size.width / 2f
+                                val exoDur = exoPlayer.duration
+                                val basePos = if (exoDur >= 30_000L) {
+                                    exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+                                } else {
+                                    currentPositionMs
+                                }
+                                val maxDur = exoDur.takeIf { it >= 30_000L } ?: durationMs
+                                val target = if (isLeft) {
+                                    (basePos - 10_000L).coerceAtLeast(0L)
+                                } else {
+                                    (basePos + 10_000L).coerceAtMost(maxDur)
+                                }
+                                currentPositionMs = target
+                                if (exoDur in 1..29_999L) {
+                                    exoPlayer.seekTo(target % exoDur)
+                                } else {
+                                    exoPlayer.seekTo(target)
+                                }
+                                seekHudText = if (isLeft) "-10s" else "+10s"
+                            }
+                        )
+                    }
+                    .pointerInput(isScreenLocked, isInPipMode, activity, audioManager) {
+                        if (isScreenLocked || isInPipMode) return@pointerInput
+                        var dragIsLeft = true
+                        var dragStartVolume = 0f
+                        var dragMaxVolume = 15
+                        var dragAccumulatedDelta = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { startOffset ->
+                                dragIsLeft = startOffset.x < size.width / 2f
+                                dragAccumulatedDelta = 0f
+                                if (!dragIsLeft && audioManager != null) {
+                                    dragMaxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    dragStartVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                                }
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                val heightPx = size.height.coerceAtLeast(1).toFloat()
+                                val deltaFraction = -dragAmount / (heightPx * 0.65f)
+                                if (dragIsLeft) {
+                                    val nextBrightness = (currentBrightness + deltaFraction).coerceIn(0.05f, 1.0f)
+                                    currentBrightness = nextBrightness
+                                    activity?.window?.let { win ->
+                                        runCatching {
+                                            win.attributes = win.attributes.apply {
+                                                screenBrightness = nextBrightness
+                                            }
+                                        }
+                                    }
+                                    gestureHudKind = "brightness"
+                                    gestureHudPercent = (nextBrightness * 100f).roundToInt().coerceIn(5, 100)
+                                    gestureHudTick++
+                                } else if (audioManager != null) {
+                                    dragAccumulatedDelta += deltaFraction * dragMaxVolume
+                                    val nextVol = (dragStartVolume + dragAccumulatedDelta).roundToInt().coerceIn(0, dragMaxVolume)
+                                    runCatching {
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                    }
+                                    gestureHudKind = "volume"
+                                    gestureHudPercent = ((nextVol * 100f) / dragMaxVolume).roundToInt().coerceIn(0, 100)
+                                    gestureHudTick++
+                                }
+                            }
+                        )
+                    }
+            )
+
+            // Native ExoPlayer Controls Overlay (hidden in PiP or when locked)
+            if (!isInPipMode && !isScreenLocked) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = controlsVisible || playbackError != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Black.copy(alpha = 0.78f),
+                                        0.35f to Color.Black.copy(alpha = 0.18f),
+                                        0.65f to Color.Black.copy(alpha = 0.18f),
+                                        1.0f to Color.Black.copy(alpha = 0.86f)
+                                    )
+                                )
+                            )
+                    ) {
+                        PlayerTopBar(
+                            request = request,
+                            activeAudioLabel = activeAudioLabel,
+                            activeQualityLabel = activeQualityShort,
+                            showPipButton = isPipSupported && !isProtectedContentBlocked,
+                            onBack = handleBackOrExit,
+                            onClose = pauseAndExitPlayer,
+                            onEnterPip = { enterPipManually() },
+                            onToggleOrientation = { isPortraitMode = !isPortraitMode },
+                            onToggleLock = {
+                                isScreenLocked = true
+                                controlsVisible = false
+                                showUnlockPill = true
+                            },
+                            onOpenSettings = { activeSheet = PlayerSheetType.SETTINGS },
+                            onOpenAudioQuality = { activeSheet = PlayerSheetType.AUDIO },
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+
+                        // Clean left-edge "Tap to Lock" pill
+                        Surface(
+                            onClick = {
+                                isScreenLocked = true
+                                controlsVisible = false
+                                showUnlockPill = true
+                            },
+                            shape = CircleShape,
+                            color = ObsidianBlack.copy(alpha = 0.56f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 18.dp)
+                                .testTag("player_left_lock_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LockOpen,
+                                    contentDescription = "Tap to Lock",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Tap to Lock",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        if (playbackError == null) {
+                            Row(
+                                modifier = Modifier.align(Alignment.Center),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(32.dp)
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        val exoDur = exoPlayer.duration
+                                        val basePos = if (exoDur >= 30_000L) {
+                                            exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+                                        } else {
+                                            currentPositionMs
+                                        }
+                                        val target = (basePos - 10_000L).coerceAtLeast(0L)
+                                        currentPositionMs = target
+                                        if (exoDur in 1..29_999L) {
+                                            exoPlayer.seekTo(target % exoDur)
+                                        } else {
+                                            exoPlayer.seekTo(target)
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .testTag("player_rewind_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Replay10,
+                                            contentDescription = "Back 10s",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(30.dp)
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = {
+                                        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                            exoPlayer.seekTo(0L)
+                                            exoPlayer.play()
+                                            isPlaying = true
+                                        } else if (isPlaying) {
+                                            isPlaying = false
+                                            exoPlayer.pause()
+                                        } else {
+                                            isPlaying = true
+                                            exoPlayer.play()
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .size(66.dp)
+                                        .testTag("player_play_pause_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (isPlaying) "Pause" else "Play",
+                                            tint = ObsidianBlack,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = {
+                                        val exoDur = exoPlayer.duration
+                                        val basePos = if (exoDur >= 30_000L) {
+                                            exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+                                        } else {
+                                            currentPositionMs
+                                        }
+                                        val maxDur = exoDur.takeIf { it >= 30_000L } ?: durationMs
+                                        val target = (basePos + 10_000L).coerceAtMost(maxDur)
+                                        currentPositionMs = target
+                                        if (exoDur in 1..29_999L) {
+                                            exoPlayer.seekTo(target % exoDur)
+                                        } else {
+                                            exoPlayer.seekTo(target)
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .testTag("player_forward_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Forward10,
+                                            contentDescription = "Forward 10s",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(30.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = formatDurationMs(currentPositionMs),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White
+                                    )
+                                    Slider(
+                                        value = if (durationMs > 0L) (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                                        onValueChange = { fraction ->
+                                            if (durationMs > 0L) {
+                                                val seekTarget = (fraction * durationMs).toLong()
+                                                currentPositionMs = seekTarget
+                                                val exoDur = exoPlayer.duration
+                                                if (exoDur in 1..29_999L) {
+                                                    exoPlayer.seekTo(seekTarget % exoDur)
+                                                } else {
+                                                    exoPlayer.seekTo(seekTarget)
+                                                }
+                                            }
+                                        },
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = LumGold,
+                                            activeTrackColor = LumGold,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("player_seek_slider")
+                                    )
+                                    Text(
+                                        text = formatDurationMs(durationMs),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextSecondary
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    LazyRow(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        item {
+                                            PlayerActionChip(
+                                                icon = Icons.Rounded.Audiotrack,
+                                                label = activeAudioLabel,
+                                                highlighted = true,
+                                                onClick = { activeSheet = PlayerSheetType.AUDIO },
+                                                testTag = "player_audio_button"
+                                            )
+                                        }
+                                        item {
+                                            PlayerActionChip(
+                                                icon = Icons.Rounded.HighQuality,
+                                                label = activeQualityShort,
+                                                highlighted = true,
+                                                onClick = { activeSheet = PlayerSheetType.QUALITY },
+                                                testTag = "player_quality_button"
+                                            )
+                                        }
+                                        item {
+                                            PlayerActionChip(
+                                                icon = Icons.Rounded.ClosedCaption,
+                                                label = "Sub",
+                                                onClick = { activeSheet = PlayerSheetType.SUBTITLES },
+                                                testTag = "player_subtitles_button"
+                                            )
+                                        }
+                                        item {
+                                            PlayerActionChip(
+                                                icon = Icons.Rounded.Speed,
+                                                label = "${playbackSpeed}x",
+                                                onClick = { activeSheet = PlayerSheetType.SPEED },
+                                                testTag = "player_speed_button"
+                                            )
+                                        }
+                                        item {
+                                            PlayerActionChip(
+                                                icon = Icons.Rounded.Dns,
+                                                label = "Streams",
+                                                onClick = { activeSheet = PlayerSheetType.SERVERS },
+                                                testTag = "player_server_priority_button"
+                                            )
+                                        }
+                                        if (request.episodesInSeason.isNotEmpty()) {
+                                            item {
+                                                PlayerActionChip(
+                                                    icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                                    label = "Episodes",
+                                                    onClick = { activeSheet = PlayerSheetType.EPISODES },
+                                                    testTag = "player_episodes_button"
+                                                )
+                                            }
+                                        }
+                                        if (previousEpisode != null) {
+                                            item {
+                                                PlayerActionChip(
+                                                    icon = Icons.Rounded.SkipPrevious,
+                                                    label = "Prev",
+                                                    onClick = {
+                                                        onSwitchEpisode(
+                                                            request.copy(
+                                                                seasonNumber = previousEpisode.seasonNumber,
+                                                                episodeNumber = previousEpisode.episodeNumber,
+                                                                episodeTitle = previousEpisode.title,
+                                                                resumePositionMs = 0L
+                                                            )
+                                                        )
+                                                    },
+                                                    testTag = "player_prev_episode_button"
+                                                )
+                                            }
+                                        }
+                                        if (nextEpisode != null) {
+                                            item {
+                                                PlayerActionChip(
+                                                    icon = Icons.Rounded.SkipNext,
+                                                    label = "Next",
+                                                    onClick = {
+                                                        onSwitchEpisode(
+                                                            request.copy(
+                                                                seasonNumber = nextEpisode.seasonNumber,
+                                                                episodeNumber = nextEpisode.episodeNumber,
+                                                                episodeTitle = nextEpisode.title,
+                                                                resumePositionMs = 0L
+                                                            )
+                                                        )
+                                                    },
+                                                    testTag = "player_next_episode_button"
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        IconButton(
+                                            onClick = {
+                                                resizeMode = when (resizeMode) {
+                                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("player_aspect_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AspectRatio,
+                                                contentDescription = "Resize video",
+                                                tint = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Double-tap seek feedback HUD
+        if (!isInPipMode && seekHudText != null) {
+            Surface(
+                color = ObsidianBlack.copy(alpha = 0.78f),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, LumGold.copy(alpha = 0.65f)),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Text(
+                    text = seekHudText.orEmpty(),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
+                )
+            }
+        }
+
+        // Brightness / Volume vertical swipe HUD
+        if (!isInPipMode && gestureHudKind != null) {
+            val isBrightness = gestureHudKind == "brightness"
+            Surface(
+                color = ObsidianBlack.copy(alpha = 0.84f),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, LumGold.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(180.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isBrightness -> Icons.Rounded.Brightness6
+                                gestureHudPercent == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+                                else -> Icons.AutoMirrored.Rounded.VolumeUp
+                            },
+                            contentDescription = if (isBrightness) "Brightness" else "Volume",
+                            tint = LumGold,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "${if (isBrightness) "Brightness" else "Volume"} $gestureHudPercent%",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { (gestureHudPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape),
+                        color = LumGold,
+                        trackColor = Color.White.copy(alpha = 0.22f)
+                    )
+                }
+            }
+        }
+
+        // Screen Lock Transparent Touch Shield + Floating Unlock Pill
+        if (isScreenLocked && !isInPipMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        showUnlockPill = !showUnlockPill
+                    }
+                    .testTag("player_lock_shield")
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showUnlockPill,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 28.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            isScreenLocked = false
+                            showUnlockPill = false
+                            controlsVisible = true
+                            embedControlsExpanded = true
+                        },
+                        shape = CircleShape,
+                        color = ObsidianBlack.copy(alpha = 0.84f),
+                        border = BorderStroke(1.dp, LumGold),
+                        modifier = Modifier.testTag("player_unlock_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Unlock screen",
+                                tint = LumGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Screen Locked · Tap to Unlock",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-Server Switch Notice Banner
+        if (!isInPipMode && autoSwitchNotice != null) {
+            Surface(
+                color = ObsidianBlack.copy(alpha = 0.86f),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, LumGold.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp)
+            ) {
+                Text(
+                    text = autoSwitchNotice.orEmpty(),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = LumYellow,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        // Buffering spinner
+        if (isBuffering && playbackError == null) {
+            CircularProgressIndicator(
+                color = LumGold,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // Playback Error Recovery Card
+        if (playbackError != null && !isInPipMode) {
+            Surface(
+                color = DeepSurface.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, ErrorCrimson.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .widthIn(max = 400.dp)
+                    .fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = ErrorCrimson,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Playback Interrupted",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = playbackError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                playbackError = null
+                                val nextCandidate = servers.firstOrNull { it.id !in failedServerIds && it.id != activeServer?.id }
+                                    ?: servers.getOrNull((safeServerIndex + 1) % servers.size.coerceAtLeast(1))
+                                        ?.takeIf { servers.size > 1 && it.id != activeServer?.id }
+                                if (nextCandidate != null) {
+                                    autoFailoverAttempts = 0
+                                    isBuffering = true
+                                    diagnosedVideoWidth = 0
+                                    diagnosedVideoHeight = 0
+                                    capturedNativeStream = null
+                                    embedVideoDetected = false
+                                    activeServerId = nextCandidate.id
+                                    autoSwitchNotice = "Switched to ${nextCandidate.name}"
+                                } else if (isEmbedMode) {
+                                    failedServerIds = emptySet()
+                                    autoFailoverAttempts = 0
+                                    capturedNativeStream = null
+                                    embedVideoDetected = false
+                                    isBuffering = true
+                                    embedReloadNonce++
+                                } else {
+                                    failedServerIds = emptySet()
+                                    autoFailoverAttempts = 0
+                                    hasRefreshedSignedLinks = false
+                                    isBuffering = true
+                                    if (resolveServersAsync != null &&
+                                        request.media.previewStreamUrl?.startsWith("file://") != true
+                                    ) {
+                                        asyncResolutionCompleted = false
+                                        autoSwitchNotice = "Refreshing stream link..."
+                                        linkRefreshNonce++
+                                    } else {
+                                        retryPlaybackNonce++
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = LumGold,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (servers.size > 1) "Next Server" else "Retry",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { activeSheet = PlayerSheetType.SERVERS },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, SubtleBorder)
+                        ) {
+                            Icon(Icons.Rounded.Dns, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("All Servers")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-Play Next Episode Overlay
+        if (showNextEpisodeOverlay && nextEpisode != null && !isInPipMode) {
+            Surface(
+                color = DeepSurface.copy(alpha = 0.95f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, LumGold),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(20.dp)
+                    .widthIn(max = 290.dp)
+                    .fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "UP NEXT IN ${nextEpisodeCountdown}S",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LumYellow
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${nextEpisode.codeLabel} · ${nextEpisode.title}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                showNextEpisodeOverlay = false
+                                onSwitchEpisode(
+                                    request.copy(
+                                        seasonNumber = nextEpisode.seasonNumber,
+                                        episodeNumber = nextEpisode.episodeNumber,
+                                        episodeTitle = nextEpisode.title,
+                                        resumePositionMs = 0L
+                                    )
+                                )
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = LumGold,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Play Now", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { showNextEpisodeOverlay = false },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, SubtleBorder)
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Selection Sheets
+        if (!isInPipMode) {
+            when (activeSheet) {
+                PlayerSheetType.QUALITY -> {
+                    if (isEmbedMode) {
+                        val embedQualRows: List<Triple<String, String, Boolean>> = remember(
+                            embedDetectedHeights,
+                            embedActiveQualityHeight,
+                            diagnosedVideoHeight,
+                            diagnosedVideoWidth,
+                            preStreamTracks,
+                            request.media.mediaKey,
+                            runtimeMins
+                        ) {
+                            when {
+                                embedDetectedHeights.isNotEmpty() -> {
+                                    val sorted = embedDetectedHeights.distinct().sorted()
+                                    buildList {
+                                        if (sorted.size > 1) {
+                                            add(
+                                                Triple(
+                                                    "auto",
+                                                    "Auto (Adaptive · ${sorted.joinToString("/") { if (it >= 2160) "4K" else "${it}p" }})",
+                                                    embedActiveQualityHeight == 0
+                                                )
+                                            )
+                                        }
+                                        sorted.forEach { h ->
+                                            val tag = if (h >= 2160) "4K" else "${h}p"
+                                            val est = PlaybackProvider.estimateMediaFileSizeLabel(
+                                                if (h >= 2160) "2160p" else "${h}p",
+                                                runtimeMins
+                                            )
+                                            add(
+                                                Triple(
+                                                    "h_$h",
+                                                    "$tag · $est",
+                                                    embedActiveQualityHeight == h || (sorted.size == 1)
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                                diagnosedVideoHeight > 0 -> {
+                                    val tag = if (diagnosedVideoHeight >= 2160) "4K" else "${diagnosedVideoHeight}p"
+                                    val dims = if (diagnosedVideoWidth > 0) " (${diagnosedVideoWidth}x$diagnosedVideoHeight)" else ""
+                                    listOf(Triple("fixed_$diagnosedVideoHeight", "$tag Live Stream$dims", true))
+                                }
+                                preStreamTracks.mediaKey == request.media.mediaKey &&
+                                    preStreamTracks.availableQualityOptions.isNotEmpty() -> {
+                                    preStreamTracks.availableQualityOptions.mapIndexed { idx, (code, label) ->
+                                        Triple(
+                                            code,
+                                            label,
+                                            code.equals(selectedQualityCode ?: "auto", ignoreCase = true) ||
+                                                (preStreamTracks.availableQualityOptions.size == 1 && idx == 0)
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    listOf(Triple("auto", "Auto (Adaptive · Detecting live levels)", true))
+                                }
+                            }
+                        }
+                        val qualSubtitle = when {
+                            embedDetectedHeights.size > 1 -> "Active: $activeQualityShort · ${embedDetectedHeights.size} live resolutions"
+                            diagnosedVideoHeight > 0 -> "Active: $activeQualityShort · Live stream"
+                            else -> "Active: $activeQualityShort"
+                        }
+                        PlayerSelectionSheet(
+                            title = "Available Quality",
+                            subtitle = qualSubtitle,
+                            options = embedQualRows.map { it.second to it.third },
+                            onDismiss = { activeSheet = null },
+                            onSelectIndex = { idx ->
+                                embedQualRows.getOrNull(idx)?.let { (key, label, _) ->
+                                    when {
+                                        key == "auto" -> {
+                                            embedActiveQualityHeight = 0
+                                            selectedQualityCode = "auto"
+                                            onSelectStreamQuality("Auto")
+                                            embedCommandInvoker?.invoke("quality_auto")
+                                            emitLiveTracksSync(null, null, null, null, 0, null)
+                                            autoSwitchNotice = "Auto (Adaptive) · $activeAudioLabel"
+                                        }
+                                        key.startsWith("h_") -> {
+                                            val h = key.removePrefix("h_").toIntOrNull() ?: 0
+                                            if (h > 0) {
+                                                embedActiveQualityHeight = h
+                                                diagnosedVideoHeight = h
+                                                val code = if (h >= 2160) "2160p" else "${h}p"
+                                                selectedQualityCode = code
+                                                onSelectStreamQuality(label)
+                                                embedCommandInvoker?.invoke("quality_height:$h")
+                                                emitLiveTracksSync(null, null, null, null, h, null)
+                                                autoSwitchNotice = "${playbackProvider.resolveQualityShortTag(code)} · $activeAudioLabel"
+                                            }
+                                        }
+                                        key.startsWith("fixed_") -> {
+                                            autoSwitchNotice = label
+                                        }
+                                        else -> {
+                                            selectedQualityCode = key
+                                            onSelectStreamQuality(label)
+                                            val h = key.filter { it.isDigit() }.toIntOrNull() ?: 0
+                                            if (h > 0) {
+                                                embedActiveQualityHeight = h
+                                                diagnosedVideoHeight = h
+                                                embedCommandInvoker?.invoke("quality_height:$h")
+                                                emitLiveTracksSync(null, null, null, null, h, null)
+                                            } else {
+                                                embedActiveQualityHeight = 0
+                                                embedCommandInvoker?.invoke("quality_auto")
+                                                emitLiveTracksSync(null, null, null, null, 0, null)
+                                            }
+                                            autoSwitchNotice = "$label · $activeAudioLabel"
+                                        }
+                                    }
+                                }
+                                activeSheet = null
+                            }
+                        )
+                    } else {
+                        val directQualityServers = remember(servers, activeServer?.audioPriorityLabel) {
+                            val activeAudio = activeServer?.audioPriorityLabel.orEmpty()
+                            val matchingAudioDirect = servers.filter {
+                                it.providerType == StreamProviderType.DIRECT_MP4 &&
+                                    !it.streamUrl.startsWith("file://") &&
+                                    it.resolutionLabel.isNotBlank() &&
+                                    it.resolutionLabel != "auto" &&
+                                    (activeAudio.isBlank() || it.audioPriorityLabel.equals(activeAudio, ignoreCase = true))
+                            }.distinctBy { it.resolutionLabel.lowercase(Locale.US) }
+                            matchingAudioDirect.ifEmpty {
+                                servers.filter {
+                                    it.providerType == StreamProviderType.DIRECT_MP4 &&
+                                        !it.streamUrl.startsWith("file://") &&
+                                        it.resolutionLabel.isNotBlank() &&
+                                        it.resolutionLabel != "auto"
+                                }.distinctBy { it.resolutionLabel.lowercase(Locale.US) }
+                            }
+                        }
+
+                        if (directQualityServers.isNotEmpty()) {
+                            val directRows = directQualityServers.map { srv ->
+                                val resTag = if (srv.resolutionLabel == "2160p") "4K" else srv.resolutionLabel
+                                val sizeNote = srv.statusNote?.takeIf { it.isNotBlank() && it != "Direct Stream" }
+                                    ?.let { " · $it" }.orEmpty()
+                                val isSel = srv.id == activeServer?.id ||
+                                    srv.resolutionLabel.equals(selectedQualityCode, ignoreCase = true)
+                                "$resTag$sizeNote" to isSel
+                            }
+                            PlayerSelectionSheet(
+                                title = "Available Quality",
+                                subtitle = "Active: $activeQualityShort · Switch direct resolution",
+                                options = directRows,
+                                onDismiss = { activeSheet = null },
+                                onSelectIndex = { idx ->
+                                    val pickedSrv = directQualityServers.getOrNull(idx)
+                                    if (pickedSrv != null) {
+                                        qualityPresetMode = "manual"
+                                        selectedQualityCode = pickedSrv.resolutionLabel
+                                        onSelectStreamQuality(pickedSrv.resolutionLabel)
+                                        if (pickedSrv.id != activeServer?.id) {
+                                            if (!isDisposed) {
+                                                pendingSeekPositionMs = runCatching { exoPlayer.currentPosition }
+                                                    .getOrDefault(currentPositionMs)
+                                                    .coerceAtLeast(0L)
+                                            }
+                                            userManuallySelectedServer = true
+                                            activeServerId = pickedSrv.id
+                                            isBuffering = true
+                                        }
+                                        val resTag = if (pickedSrv.resolutionLabel == "2160p") "4K" else pickedSrv.resolutionLabel
+                                        autoSwitchNotice = "$resTag · $activeAudioLabel"
+                                    }
+                                    activeSheet = null
+                                }
+                            )
+                        } else {
+                            val nativeQualityRows: List<Pair<String, Boolean>> = remember(
+                                qualityOptions,
+                                diagnosedVideoHeight,
+                                diagnosedVideoWidth
+                            ) {
+                                when {
+                                    qualityOptions.isNotEmpty() -> qualityOptions.map { it.label to it.isSelected }
+                                    diagnosedVideoHeight > 0 -> {
+                                        val tag = if (diagnosedVideoHeight >= 2160) "4K" else "${diagnosedVideoHeight}p"
+                                        val dims = if (diagnosedVideoWidth > 0) " (${diagnosedVideoWidth}x$diagnosedVideoHeight)" else ""
+                                        listOf("$tag · Active Stream$dims" to true)
+                                    }
+                                    else -> listOf("Detecting stream resolution..." to true)
+                                }
+                            }
+                            val nativeSubtitle = if (qualityOptions.size > 1) {
+                                "Active: $activeQualityShort · Switch between available resolutions"
+                            } else {
+                                "Active: $activeQualityShort"
+                            }
+                            PlayerSelectionSheet(
+                                title = "Available Quality",
+                                subtitle = nativeSubtitle,
+                                options = nativeQualityRows,
+                                onDismiss = { activeSheet = null },
+                                onSelectIndex = { idx ->
+                                    val chosen = qualityOptions.getOrNull(idx)
+                                    if (chosen != null) {
+                                        when (chosen.id) {
+                                            "auto_saver" -> {
+                                                qualityPresetMode = "auto_saver"
+                                                selectedQualityCode = "auto"
+                                                onSelectStreamQuality(chosen.label)
+                                                exoPlayer.trackSelectionParameters = buildDataSaverHindiParameters(
+                                                    base = exoPlayer.trackSelectionParameters.buildUpon()
+                                                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                                        .build(),
+                                                    preferredLang = selectedLangCode,
+                                                    targetResolutionCode = "480p",
+                                                    dataSaverMode = dataSaverEnabled,
+                                                    subtitlesOff = selectedSubCode == "off"
+                                                )
+                                                autoSwitchNotice = "Auto (Adaptive) · $activeAudioLabel"
+                                            }
+                                            else -> {
+                                                if (chosen.group != null) {
+                                                    qualityPresetMode = "manual"
+                                                    val h = chosen.id.removePrefix("v_").toIntOrNull()
+                                                    if (h != null && h > 0) {
+                                                        selectedQualityCode = if (h >= 2160) "2160p" else "${h}p"
+                                                        onSelectStreamQuality(chosen.label)
+                                                    }
+                                                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                                                        .clearVideoSizeConstraints()
+                                                        .setMaxVideoBitrate(Int.MAX_VALUE)
+                                                        .setOverrideForType(TrackSelectionOverride(chosen.group, chosen.trackIndex))
+                                                    exoPlayer.trackSelectionParameters = builder.build()
+                                                    autoSwitchNotice = "${chosen.label.substringBefore(" ·")} · $activeAudioLabel"
+                                                }
+                                            }
+                                        }
+                                        qualityOptions = qualityOptions.mapIndexed { i, opt -> opt.copy(isSelected = i == idx) }
+                                    }
+                                    activeSheet = null
+                                }
+                            )
+                        }
+                    }
+                }
+
+                PlayerSheetType.AUDIO -> {
+                    if (isEmbedMode) {
+                        if (embedDetectedAudioTracks.isNotEmpty()) {
+                            val activeIdx = embedActiveAudioIndex.takeIf { it >= 0 }
+                                ?: embedDetectedAudioTracks.first().first
+                            val embedItems = embedDetectedAudioTracks.map { (trackIdx, rawLabel) ->
+                                val code = playbackProvider.mapLanguageNameToCode(rawLabel)
+                                val friendly = playbackProvider.resolveAudioTrackLabel(code)
+                                val displayName = if (rawLabel.equals(code, ignoreCase = true) && friendly.isNotBlank()) {
+                                    friendly
+                                } else {
+                                    rawLabel
+                                }
+                                ExoAudioTrackItem(
+                                    id = "embed_$trackIdx",
+                                    languageCode = code,
+                                    languageLabel = displayName,
+                                    secondaryDetail = "Live embed audio track",
+                                    badgeTag = code.uppercase(Locale.US),
+                                    isSelected = trackIdx == activeIdx,
+                                    trackIndex = trackIdx
+                                )
+                            }
+                            ExoAudioTrackBottomSheet(
+                                title = "Available Audio",
+                                subtitle = "Active: $activeAudioLabel · ${embedItems.size} live track(s)",
+                                tracks = embedItems,
+                                onSelectTrack = { chosen ->
+                                    embedActiveAudioIndex = chosen.trackIndex
+                                    diagnosedAudioTrack = chosen.languageLabel
+                                    selectedLangCode = chosen.languageCode
+                                    onSelectAudioLanguage(chosen.languageCode)
+                                    embedCommandInvoker?.invoke("audio_index:${chosen.trackIndex}")
+                                    val pairs = embedItems.map { it.languageCode to it.languageLabel }
+                                    emitLiveTracksSync(pairs, chosen.languageLabel, chosen.languageCode, null, null, null)
+                                    autoSwitchNotice = "Audio: ${chosen.languageLabel} · $activeQualityShort"
+                                    activeSheet = null
+                                },
+                                onDismiss = { activeSheet = null }
+                            )
+                        } else {
+                            val truthfulEmbedAudio = remember(preStreamTracks, request.media) {
+                                preStreamTracks.takeIf { it.mediaKey == request.media.mediaKey }
+                                    ?.availableAudioOptions
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?: playbackProvider.resolveTruthfulAudioOptionsForMedia(request.media)
+                            }
+                            val embedItems = truthfulEmbedAudio.map { (code, name) ->
+                                ExoAudioTrackItem(
+                                    id = "truth_$code",
+                                    languageCode = code,
+                                    languageLabel = name,
+                                    secondaryDetail = "Title verified audio language",
+                                    badgeTag = code.uppercase(Locale.US),
+                                    isSelected = code.equals(selectedLangCode, ignoreCase = true)
+                                )
+                            }
+                            ExoAudioTrackBottomSheet(
+                                title = "Available Audio",
+                                subtitle = if (embedItems.size <= 1) {
+                                    "Active: $activeAudioLabel · Verified title track"
+                                } else {
+                                    "Active: $activeAudioLabel · Switch available language"
+                                },
+                                tracks = embedItems,
+                                onSelectTrack = { chosen ->
+                                    val changed = !chosen.languageCode.equals(selectedLangCode, ignoreCase = true)
+                                    selectedLangCode = chosen.languageCode
+                                    diagnosedAudioTrack = chosen.languageLabel
+                                    onSelectAudioLanguage(chosen.languageCode)
+                                    embedCommandInvoker?.invoke("audio:${chosen.languageCode}")
+                                    emitLiveTracksSync(truthfulEmbedAudio, chosen.languageLabel, chosen.languageCode, null, null, null)
+                                    if (changed && truthfulEmbedAudio.size > 1) {
+                                        pendingSeekPositionMs = currentPositionMs
+                                        embedReloadNonce++
+                                    }
+                                    autoSwitchNotice = "Audio: ${chosen.languageLabel} · $activeQualityShort"
+                                    activeSheet = null
+                                },
+                                onDismiss = { activeSheet = null }
+                            )
+                        }
+                    } else {
+                        val fallbackAudioLabel = remember(request.media, selectedLangCode) {
+                            playbackProvider.resolveTruthfulAudioLabelForMedia(request.media, selectedLangCode)
+                        }
+                        val baseExoTracks = remember(exoAudioTracks, exoPlayer.currentTracks, fallbackAudioLabel, selectedLangCode) {
+                            exoAudioTracks.ifEmpty {
+                                enumerateAudioTracksWithTrackSelector(
+                                    trackSelector = trackSelector,
+                                    currentTracks = exoPlayer.currentTracks,
+                                    playbackProvider = playbackProvider,
+                                    fallbackLabel = fallbackAudioLabel,
+                                    preferredLangCode = selectedLangCode
+                                )
+                            }
+                        }
+                        val directAudioServersByLang = remember(servers) {
+                            servers.filter {
+                                it.providerType != StreamProviderType.WEB_EMBED &&
+                                    !it.streamUrl.startsWith("file://")
+                            }.groupBy {
+                                playbackProvider.mapLanguageNameToCode(it.audioPriorityLabel)
+                            }
+                        }
+                        val sheetTracks = remember(baseExoTracks, directAudioServersByLang, selectedLangCode, activeServer?.id) {
+                            val existingCodes = baseExoTracks.filterNot { it.isAutoOption }
+                                .map { it.languageCode.lowercase(Locale.US) }
+                                .toSet()
+                            val extraDubTracks = directAudioServersByLang.entries
+                                .filter { (code, _) -> code.lowercase(Locale.US) !in existingCodes }
+                                .map { (code, srvList) ->
+                                    val sample = srvList.first()
+                                    val label = sample.audioPriorityLabel.ifBlank {
+                                        playbackProvider.resolveAudioTrackLabel(code)
+                                    }
+                                    ExoAudioTrackItem(
+                                        id = "dub_srv_$code",
+                                        languageCode = code,
+                                        languageLabel = label,
+                                        secondaryDetail = "Direct stream audio track",
+                                        badgeTag = code.uppercase(Locale.US),
+                                        isSelected = code.equals(selectedLangCode, ignoreCase = true)
+                                    )
+                                }
+                            baseExoTracks + extraDubTracks
+                        }
+                        val concreteTracks = sheetTracks.filterNot { it.isAutoOption }
+                        val hasHindiTrack = concreteTracks.any {
+                            it.languageCode.equals("hi", ignoreCase = true) ||
+                                it.languageLabel.contains("hindi", ignoreCase = true)
+                        }
+                        val canSearchNextForHindi = !hasHindiTrack &&
+                            request.media.isHindiDubbed &&
+                            servers.size > 1 &&
+                            !(activeServer?.streamUrl?.startsWith("file://") == true)
+
+                        ExoAudioTrackBottomSheet(
+                            title = "Available Audio",
+                            subtitle = "Active: $activeAudioLabel · ${concreteTracks.size} audio track(s)",
+                            tracks = sheetTracks,
+                            showSearchHindiNextServer = canSearchNextForHindi,
+                            onSelectTrack = { chosen ->
+                                val isExternalDubServer = chosen.id.startsWith("dub_srv_")
+                                val matchingDirectLangServers = directAudioServersByLang[chosen.languageCode].orEmpty()
+                                val currentIsDifferentLangDirect = activeServer?.providerType != StreamProviderType.WEB_EMBED &&
+                                    matchingDirectLangServers.isNotEmpty() &&
+                                    (isExternalDubServer || !activeServer?.audioPriorityLabel.equals(chosen.languageLabel, ignoreCase = true))
+
+                                if (currentIsDifferentLangDirect) {
+                                    val targetSrv = matchingDirectLangServers.firstOrNull {
+                                        it.resolutionLabel.equals(selectedQualityCode, ignoreCase = true)
+                                    } ?: matchingDirectLangServers.first()
+                                    if (targetSrv.id != activeServer?.id) {
+                                        if (!isDisposed) {
+                                            pendingSeekPositionMs = runCatching { exoPlayer.currentPosition }
+                                                .getOrDefault(currentPositionMs)
+                                                .coerceAtLeast(0L)
+                                        }
+                                        userManuallySelectedServer = true
+                                        activeServerId = targetSrv.id
+                                        isBuffering = true
+                                    }
+                                } else {
+                                    selectAudioTrackWithTrackSelector(trackSelector, chosen)
+                                }
+                                manualAudioSelected = !chosen.isAutoOption
+                                selectedLangCode = chosen.languageCode
+                                onSelectAudioLanguage(chosen.languageCode)
+                                diagnosedAudioTrack = if (chosen.isAutoOption) {
+                                    concreteTracks.firstOrNull {
+                                        it.languageCode.equals(selectedLangCode, ignoreCase = true)
+                                    }?.languageLabel ?: chosen.languageLabel
+                                } else {
+                                    chosen.languageLabel
+                                }
+                                exoAudioTracks = enumerateAudioTracksWithTrackSelector(
+                                    trackSelector = trackSelector,
+                                    currentTracks = exoPlayer.currentTracks,
+                                    playbackProvider = playbackProvider,
+                                    fallbackLabel = fallbackAudioLabel,
+                                    preferredLangCode = chosen.languageCode
+                                )
+                                val pairs = concreteTracks.map { it.languageCode to it.languageLabel }
+                                    .distinctBy { "${it.first.lowercase()}|${it.second.lowercase()}" }
+                                emitLiveTracksSync(
+                                    pairs.takeIf { it.isNotEmpty() },
+                                    diagnosedAudioTrack,
+                                    chosen.languageCode,
+                                    null,
+                                    null,
+                                    null
+                                )
+                                autoSwitchNotice = "Audio: ${chosen.languageLabel} · $activeQualityShort"
+                                activeSheet = null
+                            },
+                            onSearchHindiNextServer = {
+                                ExtractedStreamCache.invalidate(streamCacheKey)
+                                capturedNativeStream = null
+                                embedVideoDetected = false
+                                tryNextAutoServer("Searching next stream for Hindi audio...")
+                                activeSheet = null
+                            },
+                            onDismiss = { activeSheet = null }
+                        )
+                    }
+                }
+
+                PlayerSheetType.SUBTITLES -> {
+                    val subNote = if (cachedSubtitles.isNotEmpty()) {
+                        "${cachedSubtitles.size} subtitle track(s) ready"
+                    } else {
+                        "Select caption language"
+                    }
+                    if (isEmbedMode) {
+                        val embedSubEntries = buildList {
+                            PlaybackProvider.SUPPORTED_SUBTITLES.forEach { (code, name) ->
+                                add(
+                                    Triple(
+                                        code,
+                                        if (code == "off") name else "$name (Stream Caption)",
+                                        null as SubtitleCandidate?
+                                    )
+                                )
+                            }
+                            cachedSubtitles.forEach { cand ->
+                                val subLabel = if (cand.fileId.startsWith("ca_sub_")) {
+                                    "${cand.languageLabel} (${cand.format.uppercase()})"
+                                } else {
+                                    "${cand.languageLabel} · ${cand.format.uppercase()}"
+                                }
+                                add(
+                                    Triple(
+                                        cand.languageCode,
+                                        subLabel,
+                                        cand
+                                    )
+                                )
+                            }
+                        }
+                        PlayerSelectionSheet(
+                            title = "Subtitles",
+                            subtitle = subNote,
+                            options = embedSubEntries.map { (code, label, _) ->
+                                label to (code == selectedSubCode)
+                            },
+                            onDismiss = { activeSheet = null },
+                            onSelectIndex = { idx ->
+                                embedSubEntries.getOrNull(idx)?.let { (code, _, cand) ->
+                                    selectedSubCode = code
+                                    playbackManager?.updateSelectedSubtitle(cand)
+                                    onSelectSubtitleCandidate(cand)
+                                    embedReloadNonce++
+                                }
+                                activeSheet = null
+                            }
+                        )
+                    } else {
+                        PlayerSelectionSheet(
+                            title = "Subtitles",
+                            subtitle = subNote,
+                            options = subtitleOptions.map { it.label to it.isSelected },
+                            onDismiss = { activeSheet = null },
+                            onSelectIndex = { idx ->
+                                val chosen = subtitleOptions.getOrNull(idx)
+                                if (chosen != null) {
+                                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                                    if (chosen.id == "off" || chosen.group == null) {
+                                        selectedSubCode = "off"
+                                        playbackManager?.updateSelectedSubtitle(null)
+                                        onSelectSubtitleCandidate(null)
+                                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                        builder.setIgnoredTextSelectionFlags(
+                                            C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
+                                        )
+                                        builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                    } else {
+                                        selectedSubCode = "en"
+                                        val matchingCand = cachedSubtitles.firstOrNull {
+                                            chosen.label.contains(it.languageLabel, ignoreCase = true)
+                                        }
+                                        playbackManager?.updateSelectedSubtitle(matchingCand)
+                                        onSelectSubtitleCandidate(matchingCand)
+                                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        builder.setIgnoredTextSelectionFlags(0)
+                                        builder.setOverrideForType(TrackSelectionOverride(chosen.group, chosen.trackIndex))
+                                    }
+                                    exoPlayer.trackSelectionParameters = builder.build()
+                                    subtitleOptions = subtitleOptions.mapIndexed { i, opt -> opt.copy(isSelected = i == idx) }
+                                }
+                                activeSheet = null
+                            }
+                        )
+                    }
+                }
+
+                PlayerSheetType.SERVERS -> {
+                    PlayerServerPrioritySheet(
+                        servers = servers,
+                        serverProbes = serverProbes,
+                        isProbing = isProbingServers,
+                        selectedIndex = safeServerIndex,
+                        activeLangLabel = activeAudioLabel,
+                        activeQualityLabel = activeQualityShort,
+                        onReprobeAll = { probeTriggerNonce++ },
+                        onSelectAutoFastest = {
+                            activeServerPriority = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST
+                            onSelectServerPriority(PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST)
+                            failedServerIds = emptySet()
+                            capturedNativeStream = null
+                            embedVideoDetected = false
+                            activeServerId = servers.firstOrNull()?.id
+                            autoFailoverAttempts = 0
+                            playbackError = null
+                            isBuffering = true
+                            probeTriggerNonce++
+                            autoSwitchNotice = "Auto-selected fastest stream"
+                            activeSheet = null
+                        },
+                        onDismiss = { activeSheet = null },
+                        onSelectIndex = { idx ->
+                            val picked = servers.getOrNull(idx)
+                            if (picked != null && picked.id != activeServer?.id) {
+                                if (!isEmbedMode && !isDisposed) {
+                                    pendingSeekPositionMs = runCatching { exoPlayer.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
+                                }
+                                failedServerIds = emptySet()
+                                autoFailoverAttempts = 0
+                                capturedNativeStream = null
+                                embedVideoDetected = false
+                                playbackError = null
+                                isBuffering = true
+                                diagnosedVideoWidth = 0
+                                diagnosedVideoHeight = 0
+                                diagnosedAudioTrack = ""
+                                userManuallySelectedServer = true
+                                activeServerId = picked.id
+                                autoSwitchNotice = "Switched to ${picked.name}"
+                            }
+                            activeSheet = null
+                        }
+                    )
+                }
+
+                PlayerSheetType.DIAGNOSTICS -> {
+                    StreamDiagnosticsSheet(
+                        activeProbe = activeServerProbe,
+                        servers = servers,
+                        serverProbes = serverProbes,
+                        isProbing = isProbingServers,
+                        isStreamMuted = isStreamMuted,
+                        diagnosedAudioLabel = activeAudioLabel,
+                        diagnosedResolutionLabel = activeQualityShort,
+                        onUnmute = {
+                            isStreamMuted = false
+                            embedCommandInvoker?.invoke("unmute")
+                            autoSwitchNotice = "Sound On"
+                        },
+                        onChangeAudio = { activeSheet = PlayerSheetType.AUDIO },
+                        onChangeQuality = { activeSheet = PlayerSheetType.QUALITY },
+                        onReprobeAll = { probeTriggerNonce++ },
+                        onSwitchToFastest = {
+                            val fastest = servers.minByOrNull { srv ->
+                                val probe = serverProbes[srv.id]
+                                when (probe?.status) {
+                                    ServerHealthStatus.ONLINE -> probe.latencyMs.coerceAtLeast(1L)
+                                    ServerHealthStatus.SLOW -> 10_000L + probe.latencyMs.coerceAtLeast(1L)
+                                    else -> Long.MAX_VALUE
+                                }
+                            }
+                            if (fastest != null) {
+                                failedServerIds = emptySet()
+                                capturedNativeStream = null
+                                embedVideoDetected = false
+                                activeServerId = fastest.id
+                                playbackError = null
+                                isBuffering = true
+                                autoSwitchNotice = "Connected to fastest stream"
+                            }
+                            activeSheet = null
+                        },
+                        onDismiss = { activeSheet = null }
+                    )
+                }
+
+                PlayerSheetType.SPEED -> {
+                    val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                    PlayerSelectionSheet(
+                        title = "Playback Speed",
+                        options = speeds.map { spd ->
+                            (if (spd == 1.0f) "1.0x (Normal)" else "${spd}x") to (spd == playbackSpeed)
+                        },
+                        onDismiss = { activeSheet = null },
+                        onSelectIndex = { idx ->
+                            speeds.getOrNull(idx)?.let { spd ->
+                                playbackSpeed = spd
+                                if (isEmbedMode) {
+                                    embedCommandInvoker?.invoke("speed:$spd")
+                                    autoSwitchNotice = "Speed ${spd}x"
+                                } else {
+                                    exoPlayer.playbackParameters = PlaybackParameters(spd)
+                                }
+                            }
+                            activeSheet = null
+                        }
+                    )
+                }
+
+                PlayerSheetType.EPISODES -> {
+                    PlayerSelectionSheet(
+                        title = "Episodes",
+                        options = request.episodesInSeason.map { ep ->
+                            "${ep.codeLabel} · ${ep.title}" to
+                                (ep.seasonNumber == request.seasonNumber && ep.episodeNumber == request.episodeNumber)
+                        },
+                        onDismiss = { activeSheet = null },
+                        onSelectIndex = { idx ->
+                            request.episodesInSeason.getOrNull(idx)?.let { ep ->
+                                activeSheet = null
+                                onSwitchEpisode(
+                                    request.copy(
+                                        seasonNumber = ep.seasonNumber,
+                                        episodeNumber = ep.episodeNumber,
+                                        episodeTitle = ep.title,
+                                        resumePositionMs = 0L
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
+
+                PlayerSheetType.SETTINGS -> {
+                    PlayerSettingsSheet(
+                        autoPlayNextEpisode = autoPlayNextEpisode,
+                        autoPipEnabled = pipEnabledByDefault,
+                        isPipSupported = isPipSupported,
+                        onToggleAutoPlayNextEpisode = onToggleAutoPlayNextEpisode,
+                        onToggleAutoPip = onTogglePipEnabledByDefault,
+                        onOpenServers = { activeSheet = PlayerSheetType.SERVERS },
+                        onOpenAudio = { activeSheet = PlayerSheetType.AUDIO },
+                        onOpenDiagnostics = { activeSheet = PlayerSheetType.DIAGNOSTICS },
+                        onDismiss = { activeSheet = null }
+                    )
+                }
+
+                null -> Unit
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun buildDataSaverHindiParameters(
+    base: androidx.media3.common.TrackSelectionParameters,
+    preferredLang: String,
+    targetResolutionCode: String = PlaybackProvider.DEFAULT_QUALITY_CODE,
+    dataSaverMode: Boolean,
+    subtitlesOff: Boolean = true
+): androidx.media3.common.TrackSelectionParameters {
+    val priorityLangs = buildList {
+        if (preferredLang.isNotBlank() && preferredLang != "auto" && preferredLang != "orig") add(preferredLang)
+        add("hi")
+        add("hin")
+        add("en")
+        add("eng")
+    }.distinct().toTypedArray()
+
+    val builder = base.buildUpon()
+        .setPreferredAudioLanguages(*priorityLangs)
+        .clearVideoSizeConstraints()
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitlesOff)
+        .setIgnoredTextSelectionFlags(
+            if (subtitlesOff) {
+                C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
+            } else {
+                0
+            }
+        )
+
+    val cleanRes = targetResolutionCode.lowercase()
+    when {
+        cleanRes.contains("360") -> {
+            builder
+                .setMaxVideoSize(640, 360)
+                .setMaxVideoBitrate(850_000)
+        }
+        cleanRes.contains("480") -> {
+            builder
+                .setMaxVideoSize(854, 480)
+                .setMaxVideoBitrate(1_500_000)
+        }
+        cleanRes.contains("720") -> {
+            builder
+                .setMaxVideoSize(1280, 720)
+                .setMaxVideoBitrate(3_200_000)
+        }
+        cleanRes.contains("1080") -> {
+            builder
+                .setMaxVideoSize(1920, 1080)
+                .setMaxVideoBitrate(7_500_000)
+        }
+        cleanRes.contains("2160") || cleanRes.contains("4k") -> {
+            builder
+                .setMaxVideoSize(3840, 2160)
+                .setMaxVideoBitrate(20_000_000)
+        }
+        dataSaverMode -> {
+            builder
+                .setMaxVideoSize(854, 480)
+                .setMaxVideoBitrate(1_500_000)
+        }
+        else -> {
+            builder
+                .setMaxVideoSize(1280, 720)
+                .setMaxVideoBitrate(3_200_000)
+        }
+    }
+    return builder.build()
+}
+
+@OptIn(UnstableApi::class)
+private fun applyPreferredAudioCascade(
+    tracks: Tracks,
+    trackSelector: DefaultTrackSelector,
+    preferredLang: String
+) {
+    val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+    if (audioGroups.isEmpty()) return
+
+    val candidates = mutableListOf<Triple<TrackGroup, Int, Int>>() // group, index, priority (lower = better)
+    audioGroups.forEach { group ->
+        for (i in 0 until group.length) {
+            if (!group.isTrackSupported(i)) continue
+            val fmt = group.getTrackFormat(i)
+            val lang = fmt.language.orEmpty().lowercase(Locale.US)
+            val label = fmt.label.orEmpty().lowercase(Locale.US)
+            val isHindi = lang == "hi" || lang == "hin" || lang.startsWith("hi-") || label.contains("hindi")
+            val isEnglish = lang == "en" || lang == "eng" || lang.startsWith("en-") || label.contains("english")
+            val matchesPreferred = preferredLang.isNotBlank() &&
+                (lang == preferredLang.lowercase(Locale.US) || lang.startsWith("${preferredLang.lowercase(Locale.US)}-"))
+
+            val priority = when {
+                preferredLang == "hi" && isHindi -> 0
+                matchesPreferred -> 1
+                isHindi -> 2
+                isEnglish -> 3
+                else -> 4
+            }
+            candidates.add(Triple(group.mediaTrackGroup, i, priority))
+        }
+    }
+
+    val best = candidates.minByOrNull { it.third } ?: return
+    val currentOverride = trackSelector.parameters.overrides[best.first]
+    if (currentOverride?.trackIndices?.contains(best.second) == true) return
+
+    trackSelector.setParameters(
+        trackSelector.buildUponParameters()
+            .setOverrideForType(TrackSelectionOverride(best.first, best.second))
+    )
+}
+
+@Composable
+private fun PlayerTopBar(
+    request: PlayerLaunchRequest,
+    activeAudioLabel: String,
+    activeQualityLabel: String,
+    showPipButton: Boolean = true,
+    onBack: () -> Unit,
+    onClose: () -> Unit,
+    onEnterPip: () -> Unit,
+    onToggleOrientation: () -> Unit = {},
+    onToggleLock: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenAudioQuality: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = ObsidianBlack.copy(alpha = 0.72f),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("player_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Exit player",
+                    tint = Color.White
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = request.media.title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (request.seasonNumber > 0 && request.episodeNumber > 0) {
+                        Text(
+                            text = "S${request.seasonNumber} E${request.episodeNumber}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    Surface(
+                        onClick = onOpenAudioQuality,
+                        shape = CircleShape,
+                        color = LumGold.copy(alpha = 0.20f),
+                        border = BorderStroke(0.8.dp, LumGold.copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("player_live_audio_quality_pill")
+                    ) {
+                        Text(
+                            text = "Playing: $activeAudioLabel · $activeQualityLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = LumYellow,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IconButton(
+                    onClick = onToggleOrientation,
+                    modifier = Modifier.testTag("player_rotate_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ScreenRotation,
+                        contentDescription = "Rotate orientation",
+                        tint = Color.White
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleLock,
+                    modifier = Modifier.testTag("player_lock_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LockOpen,
+                        contentDescription = "Lock screen",
+                        tint = Color.White
+                    )
+                }
+
+                if (showPipButton) {
+                    IconButton(
+                        onClick = onEnterPip,
+                        modifier = Modifier.testTag("player_pip_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = "Picture in Picture",
+                            tint = Color.White
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("player_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Player settings",
+                        tint = LumGold
+                    )
+                }
+
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("player_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close player",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerSettingsSheet(
+    autoPlayNextEpisode: Boolean,
+    autoPipEnabled: Boolean,
+    isPipSupported: Boolean,
+    onToggleAutoPlayNextEpisode: (Boolean) -> Unit,
+    onToggleAutoPip: (Boolean) -> Unit,
+    onOpenServers: () -> Unit,
+    onOpenAudio: () -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = DeepSurface,
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Playback Settings",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary
+            )
+            if (isPipSupported) {
+                Surface(
+                    color = CardSurface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = null,
+                            tint = if (autoPipEnabled) LumGold else TextSecondary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Picture-in-Picture",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Continue watching in a mini window",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = autoPipEnabled,
+                            onCheckedChange = onToggleAutoPip,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = LumGold
+                            ),
+                            modifier = Modifier.testTag("player_auto_pip_switch")
+                        )
+                    }
+                }
+            }
+            Surface(
+                color = CardSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = null,
+                        tint = if (autoPlayNextEpisode) LumGold else TextSecondary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-Play Next Episode",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Start the next episode automatically",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = autoPlayNextEpisode,
+                        onCheckedChange = onToggleAutoPlayNextEpisode,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = LumGold
+                        ),
+                        modifier = Modifier.testTag("player_autoplay_next_switch")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    onClick = onOpenAudio,
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardSurface,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Rounded.Audiotrack, contentDescription = null, tint = LumGold, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Audio Track", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                    }
+                }
+                Surface(
+                    onClick = onOpenServers,
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardSurface,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Rounded.Dns, contentDescription = null, tint = LumGold, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Switch Stream", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                    }
+                }
+            }
+            Surface(
+                onClick = onOpenDiagnostics,
+                shape = RoundedCornerShape(12.dp),
+                color = CardSurface,
+                border = BorderStroke(1.dp, LumGold.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = LumGold, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Stream Info & Speed", style = MaterialTheme.typography.labelLarge, color = LumYellow)
+                }
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun PlayerActionChip(
+    icon: ImageVector,
+    label: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (highlighted) LumGold.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.14f),
+        border = BorderStroke(
+            1.dp,
+            if (highlighted) LumGold.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.2f)
+        ),
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (highlighted) LumGold else Color.White,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = if (highlighted) LumYellow else Color.White,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerSelectionSheet(
+    title: String,
+    subtitle: String? = null,
+    options: List<Pair<String, Boolean>>,
+    onDismiss: () -> Unit,
+    onSelectIndex: (Int) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = DeepSurface,
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LumYellow
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                itemsIndexed(options) { index, (label, selected) ->
+                    Surface(
+                        onClick = { onSelectIndex(index) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) LumGold.copy(alpha = 0.20f) else CardSurface,
+                        border = BorderStroke(1.dp, if (selected) LumGold else SubtleBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) LumYellow else TextPrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = SuccessGreen
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(22.dp))
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerServerPrioritySheet(
+    servers: List<PlaybackServer>,
+    serverProbes: Map<String, ServerProbeResult> = emptyMap(),
+    isProbing: Boolean = false,
+    selectedIndex: Int,
+    activeLangLabel: String,
+    activeQualityLabel: String,
+    onReprobeAll: () -> Unit = {},
+    onSelectAutoFastest: () -> Unit,
+    onDismiss: () -> Unit,
+    onSelectIndex: (Int) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = DeepSurface,
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Switch Stream",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "$activeLangLabel · $activeQualityLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LumYellow
+                    )
+                }
+                IconButton(
+                    onClick = onReprobeAll,
+                    modifier = Modifier.testTag("player_reprobe_servers_button")
+                ) {
+                    if (isProbing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = LumGold,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh streams",
+                            tint = LumGold
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Button(
+                onClick = onSelectAutoFastest,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("server_auto_fastest_button")
+            ) {
+                Text(
+                    text = "Auto · Fastest Buffer-Free Stream",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                itemsIndexed(servers) { index, srv ->
+                    val selected = index == selectedIndex
+                    val probe = serverProbes[srv.id]
+                    val (statusText, statusColor) = when (probe?.status) {
+                        ServerHealthStatus.ONLINE -> "Fast · ${probe.latencyMs}ms" to SuccessGreen
+                        ServerHealthStatus.SLOW -> "Normal · ${probe.latencyMs}ms" to LumAmber
+                        ServerHealthStatus.OFFLINE -> "Busy" to ErrorCrimson
+                        else -> "Ready" to LumYellow
+                    }
+                    Surface(
+                        onClick = { onSelectIndex(index) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) LumGold.copy(alpha = 0.20f) else CardSurface,
+                        border = BorderStroke(1.dp, if (selected) LumGold else SubtleBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "Stream ${index + 1}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TextPrimary,
+                                    maxLines = 1
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = statusColor.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = statusColor,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = SuccessGreen
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(22.dp))
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StreamDiagnosticsSheet(
+    activeProbe: ServerProbeResult?,
+    servers: List<PlaybackServer>,
+    serverProbes: Map<String, ServerProbeResult>,
+    isProbing: Boolean,
+    isStreamMuted: Boolean,
+    diagnosedAudioLabel: String,
+    diagnosedResolutionLabel: String,
+    onUnmute: () -> Unit,
+    onChangeAudio: () -> Unit,
+    onChangeQuality: () -> Unit,
+    onReprobeAll: () -> Unit,
+    onSwitchToFastest: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val onlineCount = remember(servers, serverProbes) {
+        servers.count { srv ->
+            val st = serverProbes[srv.id]?.status
+            st == ServerHealthStatus.ONLINE || st == ServerHealthStatus.SLOW
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = DeepSurface,
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Stream Info",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = activeProbe?.latencyMs?.takeIf { it > 0L }?.let { "Speed: ${it}ms" }
+                            ?: "Auto-optimized streaming",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LumYellow
+                    )
+                }
+                OutlinedButton(
+                    onClick = onReprobeAll,
+                    enabled = !isProbing,
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("diagnostics_reprobe_button")
+                ) {
+                    Text(
+                        text = if (isProbing) "Checking..." else "Optimize",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LumGold
+                    )
+                }
+            }
+
+            Surface(
+                color = CardSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Audio Track", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                text = diagnosedAudioLabel,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isStreamMuted) ErrorCrimson else SuccessGreen,
+                                maxLines = 1
+                            )
+                        }
+                        if (isStreamMuted) {
+                            Button(
+                                onClick = onUnmute,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White)
+                            ) {
+                                Text("Unmute", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                            }
+                        } else {
+                            OutlinedButton(onClick = onChangeAudio, shape = CircleShape) {
+                                Text("Change", style = MaterialTheme.typography.labelSmall, color = LumGold)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Video Quality", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                text = diagnosedResolutionLabel,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = LumYellow,
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(onClick = onChangeQuality, shape = CircleShape) {
+                            Text("Change", style = MaterialTheme.typography.labelSmall, color = LumGold)
+                        }
+                    }
+                }
+            }
+
+            if (onlineCount > 0) {
+                Button(
+                    onClick = onSwitchToFastest,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diagnostics_switch_fastest_button")
+                ) {
+                    Text(
+                        text = "Boost Stream Speed Now",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun EmbedStreamWebView(
+    embedUrl: String,
+    serverId: String = "",
+    reloadNonce: Int,
+    preferredAudioLang: String,
+    preferredResolutionCode: String = "480p",
+    isInPipMode: Boolean = false,
+    resumePositionMs: Long = 0L,
+    onLoadingChanged: (Boolean) -> Unit,
+    onPlayingChanged: (Boolean) -> Unit = {},
+    onVideoDetected: () -> Unit = {},
+    onStreamCaptured: (CapturedStream) -> Unit = {},
+    onTimeUpdate: (Long, Long) -> Unit = { _, _ -> },
+    onVideoSizeChanged: (Int, Int) -> Unit = { _, _ -> },
+    onAudioDiagnostics: (Boolean, String, Int) -> Unit = { _, _, _ -> },
+    onDetectedQualityLevels: (List<Int>, Int, Int) -> Unit = { _, _, _ -> },
+    onDetectedAudioTracks: (List<Pair<Int, String>>, Int) -> Unit = { _, _ -> },
+    onRegisterCommandHandler: (((String) -> Unit)?) -> Unit = {},
+    onRenderProcessCrash: (String) -> Unit = {},
+    onError: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val isDestroyed = remember { AtomicBoolean(false) }
+    val captureScope = rememberCoroutineScope()
+    val verifyHttpClient = remember {
+        OkHttpClient.Builder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+    val inspectedMediaUrls = remember(embedUrl, reloadNonce) { ConcurrentHashMap.newKeySet<String>() }
+    val latestOnLoadingChanged by rememberUpdatedState(onLoadingChanged)
+    val latestOnPlayingChanged by rememberUpdatedState(onPlayingChanged)
+    val latestOnVideoDetected by rememberUpdatedState(onVideoDetected)
+    val latestOnStreamCaptured by rememberUpdatedState(onStreamCaptured)
+    val latestOnTimeUpdate by rememberUpdatedState(onTimeUpdate)
+    val latestOnVideoSizeChanged by rememberUpdatedState(onVideoSizeChanged)
+    val latestOnAudioDiagnostics by rememberUpdatedState(onAudioDiagnostics)
+    val latestOnDetectedQualityLevels by rememberUpdatedState(onDetectedQualityLevels)
+    val latestOnDetectedAudioTracks by rememberUpdatedState(onDetectedAudioTracks)
+    val latestOnRenderProcessCrash by rememberUpdatedState(onRenderProcessCrash)
+    val latestOnError by rememberUpdatedState(onError)
+    val latestEmbedUrl by rememberUpdatedState(embedUrl)
+    val latestServerId by rememberUpdatedState(serverId)
+    val latestResumeSeconds by rememberUpdatedState((resumePositionMs / 1000L).coerceAtLeast(0L))
+    val latestAudioLang by rememberUpdatedState(preferredAudioLang)
+    val latestResHeight by rememberUpdatedState(
+        preferredResolutionCode.filter { it.isDigit() }.toIntOrNull() ?: 480
+    )
+    val activeHost = remember(embedUrl) { runCatching { Uri.parse(embedUrl).host.orEmpty() }.getOrDefault("") }
+
+    // Register PiP RemoteAction + Unmute + Live Audio/Quality enforcement command bridge
+    DisposableEffect(Unit) {
+        onRegisterCommandHandler { command ->
+            if (isDestroyed.get()) return@onRegisterCommandHandler
+            val safeCmd = command.replace("'", "")
+            val js = """
+                (function(){
+                  var cmd = '$safeCmd';
+                  function applyCmd(doc, win) {
+                    if (!doc) return false;
+                    var handled = false;
+                    var vids = doc.querySelectorAll('video');
+                    for (var i = 0; i < vids.length; i++) {
+                      var v = vids[i];
+                      handled = true;
+                      try {
+                        if (cmd === 'toggle') {
+                          if (v.paused) { v.muted = false; v.volume = 1.0; v.play(); } else { v.pause(); }
+                        } else if (cmd === 'play') {
+                          v.muted = false; v.volume = 1.0; v.play();
+                        } else if (cmd === 'pause') {
+                          v.pause();
+                        } else if (cmd === 'unmute') {
+                          v.muted = false;
+                          v.volume = 1.0;
+                          if (v.paused) { v.play().catch(function(){}); }
+                        } else if (cmd === 'rewind10') {
+                          v.currentTime = Math.max(0, (v.currentTime || 0) - 10);
+                        } else if (cmd === 'forward10') {
+                          var dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 999999;
+                          v.currentTime = Math.min(dur, (v.currentTime || 0) + 10);
+                        } else if (cmd.indexOf('speed:') === 0) {
+                          var spd = parseFloat(cmd.substring(6));
+                          if (isFinite(spd) && spd >= 0.25 && spd <= 4.0) {
+                            v.playbackRate = spd;
+                          }
+                        } else if (cmd.indexOf('audio_index:') === 0) {
+                          window.__lumManualAudio = true;
+                          var targetIdx = parseInt(cmd.substring(12), 10);
+                          if (!isNaN(targetIdx) && targetIdx >= 0 && v.audioTracks && targetIdx < v.audioTracks.length) {
+                            for (var k = 0; k < v.audioTracks.length; k++) {
+                              v.audioTracks[k].enabled = (k === targetIdx);
+                            }
+                          }
+                          v.muted = false; v.volume = 1.0;
+                        } else if (cmd.indexOf('audio:') === 0) {
+                          window.__lumManualAudio = true;
+                          var targetLang = cmd.substring(6).toLowerCase();
+                          if (v.audioTracks && v.audioTracks.length > 0) {
+                            var matched = -1;
+                            for (var t = 0; t < v.audioTracks.length; t++) {
+                              var tl = ((v.audioTracks[t].language || '') + ' ' + (v.audioTracks[t].label || '')).toLowerCase();
+                              if (tl.indexOf(targetLang) !== -1 || (targetLang === 'hi' && tl.indexOf('hindi') !== -1)) {
+                                matched = t; break;
+                              }
+                            }
+                            if (matched >= 0) {
+                              for (var k = 0; k < v.audioTracks.length; k++) {
+                                v.audioTracks[k].enabled = (k === matched);
+                              }
+                            }
+                          }
+                          v.muted = false; v.volume = 1.0;
+                        }
+                      } catch(e) {}
+                    }
+                    if (cmd.indexOf('audio_index:') === 0 || cmd.indexOf('audio:') === 0) {
+                      window.__lumManualAudio = true;
+                      var idxArg = cmd.indexOf('audio_index:') === 0 ? parseInt(cmd.substring(12), 10) : -1;
+                      var langArg = cmd.indexOf('audio:') === 0 ? cmd.substring(6).toLowerCase() : '';
+                      try {
+                        if (win && typeof win.jwplayer === 'function') {
+                          var jwa = win.jwplayer();
+                          if (jwa && jwa.getAudioTracks && jwa.setCurrentAudioTrack) {
+                            var jl = jwa.getAudioTracks();
+                            var pick = idxArg;
+                            if (pick < 0 && langArg) {
+                              for (var jt = 0; jt < jl.length; jt++) {
+                                var jh = ((jl[jt].language || '') + ' ' + (jl[jt].name || '') + ' ' + (jl[jt].label || '')).toLowerCase();
+                                if (jh.indexOf(langArg) !== -1 || (langArg === 'hi' && jh.indexOf('hindi') !== -1)) { pick = jt; break; }
+                              }
+                            }
+                            if (pick >= 0 && pick < jl.length) { jwa.setCurrentAudioTrack(pick); handled = true; }
+                          }
+                        }
+                      } catch(e) {}
+                      try {
+                        var hlsList = [];
+                        if (win && win.__lumHlsInstances && win.__lumHlsInstances.length) {
+                          for (var hi = 0; hi < win.__lumHlsInstances.length; hi++) hlsList.push(win.__lumHlsInstances[hi]);
+                        }
+                        var singleHls = win && (win.hls || win.HlsPlayer || win._hls);
+                        if (singleHls && hlsList.indexOf(singleHls) === -1) hlsList.push(singleHls);
+                        for (var hIdx = 0; hIdx < hlsList.length; hIdx++) {
+                          var ha = hlsList[hIdx];
+                          if (ha && ha.audioTracks && ha.audioTracks.length > 0) {
+                            var hPick = idxArg;
+                            if (hPick < 0 && langArg) {
+                              for (var ht = 0; ht < ha.audioTracks.length; ht++) {
+                                var hh = ((ha.audioTracks[ht].lang || '') + ' ' + (ha.audioTracks[ht].name || '')).toLowerCase();
+                                if (hh.indexOf(langArg) !== -1 || (langArg === 'hi' && hh.indexOf('hindi') !== -1)) { hPick = ht; break; }
+                              }
+                            }
+                            if (hPick >= 0 && hPick < ha.audioTracks.length) {
+                              ha.audioTrack = hPick;
+                              handled = true;
+                              if (window.LumTvBridge) {
+                                var aParts = [];
+                                for (var ap = 0; ap < ha.audioTracks.length; ap++) {
+                                  var al = (ha.audioTracks[ap].name || ha.audioTracks[ap].lang || ('Track ' + (ap + 1))).trim();
+                                  aParts.push(ap + '::' + al.replace(/\|\|/g, ' ').replace(/::/g, ' '));
+                                }
+                                window.LumTvBridge.onDetectedAudioTracks(aParts.join('||'), hPick);
+                              }
+                            }
+                          }
+                        }
+                      } catch(e) {}
+                      try {
+                        if (win && typeof win.videojs === 'function' && win.videojs.getAllPlayers) {
+                          var vjsPlayers = win.videojs.getAllPlayers();
+                          for (var vp = 0; vp < vjsPlayers.length; vp++) {
+                            var vjsA = vjsPlayers[vp].audioTracks && vjsPlayers[vp].audioTracks();
+                            if (vjsA && vjsA.length > 0) {
+                              var vPick = idxArg;
+                              if (vPick < 0 && langArg) {
+                                for (var vt = 0; vt < vjsA.length; vt++) {
+                                  var vh = ((vjsA[vt].language || '') + ' ' + (vjsA[vt].label || '')).toLowerCase();
+                                  if (vh.indexOf(langArg) !== -1 || (langArg === 'hi' && vh.indexOf('hindi') !== -1)) { vPick = vt; break; }
+                                }
+                              }
+                              if (vPick >= 0 && vPick < vjsA.length) {
+                                for (var vk = 0; vk < vjsA.length; vk++) vjsA[vk].enabled = (vk === vPick);
+                                handled = true;
+                              }
+                            }
+                          }
+                        }
+                      } catch(e) {}
+                    }
+                    if (cmd === 'quality_auto') {
+                      window.__lumManualQuality = true;
+                      try {
+                        if (win && typeof win.jwplayer === 'function') {
+                          var jwaq = win.jwplayer();
+                          if (jwaq && jwaq.setCurrentQuality) jwaq.setCurrentQuality(0);
+                        }
+                      } catch(e) {}
+                      try {
+                        var hlsAutoList = [];
+                        if (win && win.__lumHlsInstances && win.__lumHlsInstances.length) {
+                          for (var hai = 0; hai < win.__lumHlsInstances.length; hai++) hlsAutoList.push(win.__lumHlsInstances[hai]);
+                        }
+                        var singleAuto = win && (win.hls || win.HlsPlayer || win._hls);
+                        if (singleAuto && hlsAutoList.indexOf(singleAuto) === -1) hlsAutoList.push(singleAuto);
+                        for (var hAutoIdx = 0; hAutoIdx < hlsAutoList.length; hAutoIdx++) {
+                          var hqAuto = hlsAutoList[hAutoIdx];
+                          if (hqAuto) {
+                            hqAuto.currentLevel = -1;
+                            hqAuto.nextLevel = -1;
+                            hqAuto.loadLevel = -1;
+                          }
+                        }
+                      } catch(e) {}
+                    }
+                    if (cmd.indexOf('quality:') === 0 || cmd.indexOf('quality_height:') === 0) {
+                      window.__lumManualQuality = true;
+                      var qTarget = parseInt(cmd.replace(/[^0-9]/g, ''), 10) || 0;
+                      if (qTarget > 0) {
+                        try {
+                          if (win && typeof win.jwplayer === 'function') {
+                            var jwq = win.jwplayer();
+                            if (jwq && jwq.getQualityLevels && jwq.setCurrentQuality) {
+                              var qList = jwq.getQualityLevels();
+                              var qBest = -1, qDiff = 99999;
+                              for (var qi = 0; qi < qList.length; qi++) {
+                                var qh = parseInt(qList[qi].height || (qList[qi].label || '').replace(/[^0-9]/g, ''), 10) || 0;
+                                if (qh > 0 && Math.abs(qh - qTarget) < qDiff) { qDiff = Math.abs(qh - qTarget); qBest = qi; }
+                              }
+                              if (qBest >= 0) jwq.setCurrentQuality(qBest);
+                            }
+                          }
+                        } catch(e) {}
+                        try {
+                          var hlsQList = [];
+                          if (win && win.__lumHlsInstances && win.__lumHlsInstances.length) {
+                            for (var hqi = 0; hqi < win.__lumHlsInstances.length; hqi++) hlsQList.push(win.__lumHlsInstances[hqi]);
+                          }
+                          var singleQ = win && (win.hls || win.HlsPlayer || win._hls);
+                          if (singleQ && hlsQList.indexOf(singleQ) === -1) hlsQList.push(singleQ);
+                          for (var hQIdx = 0; hQIdx < hlsQList.length; hQIdx++) {
+                            var hInst = hlsQList[hQIdx];
+                            if (hInst && hInst.levels && hInst.levels.length > 0) {
+                              var lBest = -1, lDiff = 99999, lHeights = [];
+                              for (var li = 0; li < hInst.levels.length; li++) {
+                                var lh = hInst.levels[li].height || 0;
+                                if (lh > 0) {
+                                  lHeights.push(lh);
+                                  if (Math.abs(lh - qTarget) < lDiff) { lDiff = Math.abs(lh - qTarget); lBest = li; }
+                                }
+                              }
+                              if (lBest >= 0) {
+                                hInst.currentLevel = lBest;
+                                hInst.nextLevel = lBest;
+                                hInst.loadLevel = lBest;
+                                var lockedH = hInst.levels[lBest].height || qTarget;
+                                var lockedKbps = hInst.levels[lBest].bitrate ? Math.floor(hInst.levels[lBest].bitrate / 1000) : 0;
+                                if (window.LumTvBridge && lHeights.length > 0) {
+                                  window.LumTvBridge.onDetectedQualityLevels(lHeights.join(','), lockedH, lockedKbps);
+                                }
+                              }
+                            }
+                          }
+                        } catch(e) {}
+                        try {
+                          if (win && typeof win.videojs === 'function' && win.videojs.getAllPlayers) {
+                            var vjsQs = win.videojs.getAllPlayers();
+                            for (var vq = 0; vq < vjsQs.length; vq++) {
+                              var qLevelsVjs = vjsQs[vq].qualityLevels && vjsQs[vq].qualityLevels();
+                              if (qLevelsVjs && qLevelsVjs.length > 0) {
+                                var bestVjs = -1, diffVjs = 99999;
+                                for (var vi = 0; vi < qLevelsVjs.length; vi++) {
+                                  var vh2 = qLevelsVjs[vi].height || 0;
+                                  if (vh2 > 0 && Math.abs(vh2 - qTarget) < diffVjs) { diffVjs = Math.abs(vh2 - qTarget); bestVjs = vi; }
+                                }
+                                if (bestVjs >= 0) {
+                                  for (var vi2 = 0; vi2 < qLevelsVjs.length; vi2++) qLevelsVjs[vi2].enabled = (vi2 === bestVjs);
+                                }
+                              }
+                            }
+                          }
+                        } catch(e) {}
+                      }
+                    }
+                    if (cmd === 'unmute') {
+                      try {
+                        if (win && typeof win.jwplayer === 'function') {
+                          var jw = win.jwplayer();
+                          if (jw && jw.setMute) { jw.setMute(false); jw.setVolume(100); }
+                        }
+                      } catch(e) {}
+                      try {
+                        var btns = doc.querySelectorAll('button,[role="button"],.vjs-mute-control,.jw-icon-volume,.plyr__control');
+                        for (var b = 0; b < btns.length; b++) {
+                          var txt = ((btns[b].getAttribute('aria-label') || '') + ' ' + (btns[b].title || '') + ' ' + (btns[b].innerText || '')).toLowerCase();
+                          if (txt.indexOf('unmute') !== -1 || txt.indexOf('sound on') !== -1) {
+                            btns[b].click();
+                          }
+                        }
+                      } catch(e) {}
+                    }
+                    var frames = doc.querySelectorAll('iframe');
+                    for (var j = 0; j < frames.length; j++) {
+                      try {
+                        var fw = frames[j].contentWindow;
+                        var fd = frames[j].contentDocument || (fw && fw.document);
+                        if (fd && applyCmd(fd, fw)) handled = true;
+                      } catch(e) {}
+                    }
+                    return handled;
+                  }
+                  applyCmd(document, window);
+                })();
+            """.trimIndent()
+            runCatching {
+                webViewRef?.post {
+                    if (!isDestroyed.get()) {
+                        runCatching { webViewRef?.evaluateJavascript(js, null) }
+                    }
+                }
+            }
+        }
+        onDispose {
+            onRegisterCommandHandler(null)
+            isDestroyed.set(true)
+            runCatching {
+                webViewRef?.apply {
+                    stopLoading()
+                    removeJavascriptInterface("LumTvBridge")
+                    loadUrl("about:blank")
+                    onPause()
+                    removeAllViews()
+                    destroy()
+                }
+                webViewRef = null
+            }
+        }
+    }
+
+    // Release any lingering gesture touch-hold when entering PiP without resetting user playback speed
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode && !isDestroyed.get()) {
+            runCatching {
+                webViewRef?.evaluateJavascript(
+                    """
+                    (function(){
+                      window.dispatchEvent(new Event('touchend'));
+                      window.dispatchEvent(new Event('pointerup'));
+                      window.dispatchEvent(new Event('mouseup'));
+                    })();
+                    """.trimIndent(),
+                    null
+                )
+            }
+        }
+    }
+
+    Box(modifier = modifier.background(Color.Black)) {
+        AndroidView(
+            factory = { ctx ->
+                runCatching {
+                    WebView(ctx).apply {
+                        webViewRef = this
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        isLongClickable = false
+                        setOnLongClickListener { true }
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            mediaPlaybackRequiresUserGesture = false
+                            javaScriptCanOpenWindowsAutomatically = false
+                            setSupportMultipleWindows(false)
+                            loadWithOverviewMode = true
+                            useWideViewPort = true
+                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        }
+                        addJavascriptInterface(
+                            object {
+                                @android.webkit.JavascriptInterface
+                                fun onMediaPlayState(playing: Boolean) {
+                                    if (!isDestroyed.get()) {
+                                        post { latestOnPlayingChanged(playing) }
+                                    }
+                                }
+
+                                @android.webkit.JavascriptInterface
+                                fun onMediaTimeUpdate(posMs: Long, durMs: Long) {
+                                    if (!isDestroyed.get()) {
+                                        post { latestOnTimeUpdate(posMs, durMs) }
+                                    }
+                                }
+
+                                @android.webkit.JavascriptInterface
+                                fun onVideoSizeChanged(width: Int, height: Int) {
+                                    if (!isDestroyed.get() && width > 0 && height > 0) {
+                                        post { latestOnVideoSizeChanged(width, height) }
+                                    }
+                                }
+
+                                @android.webkit.JavascriptInterface
+                                fun onAudioState(muted: Boolean, activeTrack: String, trackCount: Int) {
+                                    if (!isDestroyed.get()) {
+                                        post { latestOnAudioDiagnostics(muted, activeTrack, trackCount) }
+                                    }
+                                }
+
+                                @android.webkit.JavascriptInterface
+                                fun onDetectedQualityLevels(heightsCsv: String, activeHeight: Int, bitrateKbps: Int) {
+                                    if (!isDestroyed.get()) {
+                                        val parsed = heightsCsv.split(',')
+                                            .mapNotNull { it.trim().toIntOrNull() }
+                                            .filter { it > 0 }
+                                            .distinct()
+                                            .sorted()
+                                        post {
+                                            latestOnDetectedQualityLevels(parsed, activeHeight.coerceAtLeast(0), bitrateKbps.coerceAtLeast(0))
+                                        }
+                                    }
+                                }
+
+                                @android.webkit.JavascriptInterface
+                                fun onDetectedAudioTracks(payload: String, activeIndex: Int) {
+                                    if (!isDestroyed.get()) {
+                                        val parsed = payload.split("||")
+                                            .mapNotNull { entry ->
+                                                val idx = entry.substringBefore("::", "").toIntOrNull() ?: return@mapNotNull null
+                                                val lbl = entry.substringAfter("::", "").trim()
+                                                if (lbl.isNotBlank()) idx to lbl else null
+                                            }
+                                        if (parsed.isNotEmpty()) {
+                                            post { latestOnDetectedAudioTracks(parsed, activeIndex) }
+                                        }
+                                    }
+                                }
+
+                                @android.webkit.JavascriptInterface
+                                fun onVideoDetected() {
+                                    if (!isDestroyed.get()) {
+                                        post {
+                                            latestOnVideoDetected()
+                                            latestOnLoadingChanged(false)
+                                        }
+                                    }
+                                }
+
+                                @android.webkit.JavascriptInterface
+                                fun onMediaError(message: String) {
+                                    if (!isDestroyed.get()) {
+                                        post { latestOnError(message.ifBlank { "Stream failed · Switching server..." }) }
+                                    }
+                                }
+                            },
+                            "LumTvBridge"
+                        )
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                customFullscreenView = view
+                                customViewCallback = callback
+                            }
+
+                            override fun onHideCustomView() {
+                                customFullscreenView = null
+                                customViewCallback?.onCustomViewHidden()
+                                customViewCallback = null
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                if (isDestroyed.get()) return null
+                                val reqUrl = request?.url?.toString().orEmpty()
+                                if (reqUrl.isBlank()) return null
+                                val lowerReq = reqUrl.lowercase()
+                                // Block third-party ad scripts (such as ouijarapper.com on embed pages)
+                                if (lowerReq.contains("ouijarapper.com") ||
+                                    lowerReq.contains("disable-devtool") ||
+                                    lowerReq.contains("histats.com") ||
+                                    lowerReq.contains("popads.") ||
+                                    lowerReq.contains("acscdn.com")
+                                ) {
+                                    return WebResourceResponse(
+                                        "text/javascript",
+                                        "UTF-8",
+                                        java.io.ByteArrayInputStream(ByteArray(0))
+                                    )
+                                }
+                                // Strict Nxsha compliance: never scrape or extract direct media URLs from Nxsha / ScreenScape embeds
+                                val lowerCurrentEmbed = latestEmbedUrl.lowercase()
+                                if (lowerCurrentEmbed.contains("nxsha.space") ||
+                                    lowerCurrentEmbed.contains("screenscape.me")
+                                ) {
+                                    return null
+                                }
+                                if (!EmbedStreamExtractor.isLikelyMediaUrl(reqUrl)) return null
+                                post {
+                                    if (!isDestroyed.get()) {
+                                        latestOnVideoDetected()
+                                        latestOnLoadingChanged(false)
+                                    }
+                                }
+                                if (!inspectedMediaUrls.add(reqUrl)) return null
+
+                                val currentEmbed = latestEmbedUrl
+                                val currentSrvId = latestServerId
+                                val hdrs = EmbedStreamExtractor.buildCaptureHeaders(
+                                    mediaUrl = reqUrl,
+                                    embedUrl = currentEmbed,
+                                    requestHeaders = request?.requestHeaders.orEmpty()
+                                )
+                                captureScope.launch(Dispatchers.IO) {
+                                    if (isDestroyed.get()) return@launch
+                                    val verified = EmbedStreamExtractor.verifyStreamCandidate(
+                                        client = verifyHttpClient,
+                                        url = reqUrl,
+                                        headers = hdrs,
+                                        sourceEmbedUrl = currentEmbed,
+                                        sourceServerId = currentSrvId
+                                    )
+                                    if (verified != null && !isDestroyed.get()) {
+                                        post {
+                                            if (!isDestroyed.get()) {
+                                                latestOnStreamCaptured(verified)
+                                            }
+                                        }
+                                    }
+                                }
+                                return null
+                            }
+
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                if (isDestroyed.get()) return
+                                // Early hook captures closure-scoped Hls.js instances so Nxsha live audio tracks & quality levels sync reliably
+                                runCatching {
+                                    view?.evaluateJavascript(
+                                        """
+                                        (function(){
+                                          if (window.__lumEarlyHooksInstalled) return;
+                                          window.__lumEarlyHooksInstalled = true;
+                                          window.__lumHlsInstances = window.__lumHlsInstances || [];
+                                          function wrapHlsCtor(orig) {
+                                            if (!orig || orig.__lumWrapped) return orig;
+                                            var Wrapped = function() {
+                                              var inst = new (Function.prototype.bind.apply(orig, [null].concat(Array.prototype.slice.call(arguments))))();
+                                              try {
+                                                if (window.__lumHlsInstances.indexOf(inst) === -1) window.__lumHlsInstances.push(inst);
+                                                window.__lumLastHls = inst;
+                                              } catch(e) {}
+                                              return inst;
+                                            };
+                                            Wrapped.prototype = orig.prototype;
+                                            try { Object.keys(orig).forEach(function(k){ Wrapped[k] = orig[k]; }); } catch(e) {}
+                                            Wrapped.__lumWrapped = true;
+                                            return Wrapped;
+                                          }
+                                          var _hlsVal = window.Hls ? wrapHlsCtor(window.Hls) : undefined;
+                                          try {
+                                            Object.defineProperty(window, 'Hls', {
+                                              configurable: true,
+                                              get: function() { return _hlsVal; },
+                                              set: function(v) { _hlsVal = wrapHlsCtor(v); }
+                                            });
+                                          } catch(e) {}
+                                        })();
+                                        """.trimIndent(),
+                                        null
+                                    )
+                                }
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (isDestroyed.get()) return
+                                val finishedUrl = url.orEmpty().lowercase()
+                                val isTrustedEmbedHost = finishedUrl.contains("nxsha.space") ||
+                                    finishedUrl.contains("ollyembed.pages.dev") ||
+                                    finishedUrl.contains("screenscape.me") ||
+                                    finishedUrl.contains("youtube.com/embed") ||
+                                    finishedUrl.contains("player.vimeo.com/video") ||
+                                    finishedUrl.contains("archive.org") ||
+                                    finishedUrl.contains("peertube")
+                                post {
+                                    if (!isDestroyed.get()) {
+                                        latestOnLoadingChanged(false)
+                                        if (isTrustedEmbedHost) {
+                                            latestOnVideoDetected()
+                                        }
+                                    }
+                                }
+                                val resumeSec = latestResumeSeconds
+                                val targetLangJs = latestAudioLang.replace("'", "")
+                                val targetHeightJs = latestResHeight
+                                runCatching {
+                                    view?.evaluateJavascript(
+                                        """
+                                        (function(){
+                                          var appliedResume = false;
+                                          var softErrorReported = false;
+                                          var clickedPlayOverlay = false;
+                                          var targetResumeSec = $resumeSec;
+                                          var preferredLang = '$targetLangJs'.toLowerCase();
+                                          var targetHeight = $targetHeightJs;
+
+                                          function checkSoftError(doc) {
+                                            if (!doc || softErrorReported) return false;
+                                            try {
+                                              if (doc.querySelectorAll('video').length > 0) return false;
+                                              var txt = (doc.body && doc.body.innerText ? doc.body.innerText : '').toLowerCase();
+                                              var phrases = [
+                                                "couldn't find this content",
+                                                "could not find this content",
+                                                "we couldn't find",
+                                                "content not found",
+                                                "media not found",
+                                                "video not found",
+                                                "file not found",
+                                                "check back another time",
+                                                "this media is unavailable",
+                                                "no sources found",
+                                                "error 404",
+                                                "404 not found",
+                                                "sorry, you have been blocked",
+                                                "you have been blocked",
+                                                "unable to access",
+                                                "attention required! | cloudflare",
+                                                "cloudflare ray id",
+                                                "access denied",
+                                                "403 forbidden"
+                                              ];
+                                              for (var p = 0; p < phrases.length; p++) {
+                                                if (txt.indexOf(phrases[p]) !== -1) {
+                                                  softErrorReported = true;
+                                                  if (window.LumTvBridge) {
+                                                    window.LumTvBridge.onMediaError('Content not found on this mirror · Switching server...');
+                                                  }
+                                                  return true;
+                                                }
+                                              }
+                                            } catch(e) {}
+                                            return false;
+                                          }
+
+                                          function pickAudioFromList(tracks, pref) {
+                                            if (!tracks || tracks.length === 0) return -1;
+                                            var order = pref === 'hi' ? ['hi', 'hindi', 'hin', 'dual', 'en', 'eng'] : [pref, 'hi', 'hindi', 'en', 'eng'];
+                                            for (var o = 0; o < order.length; o++) {
+                                              var needle = order[o];
+                                              for (var t = 0; t < tracks.length; t++) {
+                                                var tr = tracks[t];
+                                                var hay = ((tr.language || tr.lang || '') + ' ' + (tr.label || tr.name || '')).toLowerCase();
+                                                if (hay.indexOf(needle) !== -1) return t;
+                                              }
+                                            }
+                                            return -1;
+                                          }
+
+                                          function emitAudioTrackPayload(tracks, activeIdx) {
+                                            if (!window.LumTvBridge || !tracks || tracks.length === 0) return;
+                                            var parts = [];
+                                            for (var ti = 0; ti < tracks.length; ti++) {
+                                              var lbl = (tracks[ti].name || tracks[ti].label || tracks[ti].language || tracks[ti].lang || ('Track ' + (ti + 1))).trim();
+                                              lbl = lbl.replace(/\|\|/g, ' ').replace(/::/g, ' ');
+                                              parts.push(ti + '::' + lbl);
+                                            }
+                                            if (parts.length > 0) {
+                                              try { window.LumTvBridge.onDetectedAudioTracks(parts.join('||'), activeIdx); } catch(e) {}
+                                            }
+                                          }
+
+                                          function enforcePlayerApis(win) {
+                                            try {
+                                              if (win && typeof win.jwplayer === 'function') {
+                                                var jw = win.jwplayer();
+                                                if (jw) {
+                                                  if (jw.setMute) jw.setMute(false);
+                                                  if (jw.setVolume && (!jw.getVolume || jw.getVolume() === 0)) jw.setVolume(100);
+                                                  if (jw.getAudioTracks) {
+                                                    var jwTracks = jw.getAudioTracks();
+                                                    if (jwTracks && jwTracks.length > 0) {
+                                                      if (!window.__lumManualAudio && jw.setCurrentAudioTrack) {
+                                                        var bestA = pickAudioFromList(jwTracks, preferredLang);
+                                                        if (bestA >= 0 && jw.getCurrentAudioTrack() !== bestA) jw.setCurrentAudioTrack(bestA);
+                                                      }
+                                                      var curJwA = jw.getCurrentAudioTrack ? jw.getCurrentAudioTrack() : 0;
+                                                      emitAudioTrackPayload(jwTracks, curJwA);
+                                                    }
+                                                  }
+                                                  if (jw.getQualityLevels) {
+                                                    var qLevels = jw.getQualityLevels();
+                                                    if (qLevels && qLevels.length > 0) {
+                                                      var heightsArr = [];
+                                                      var bestQ = -1, bestDiff = 99999;
+                                                      for (var q = 0; q < qLevels.length; q++) {
+                                                        var h = parseInt(qLevels[q].height || (qLevels[q].label || '').replace(/[^0-9]/g, ''), 10) || 0;
+                                                        if (h > 0) {
+                                                          heightsArr.push(h);
+                                                          if (Math.abs(h - targetHeight) < bestDiff) { bestDiff = Math.abs(h - targetHeight); bestQ = q; }
+                                                        }
+                                                      }
+                                                      if (!window.__lumManualQuality && jw.setCurrentQuality && bestQ >= 0 && jw.getCurrentQuality() !== bestQ) {
+                                                        jw.setCurrentQuality(bestQ);
+                                                      }
+                                                      var curQ = jw.getCurrentQuality ? jw.getCurrentQuality() : -1;
+                                                      var curH = (curQ >= 0 && curQ < qLevels.length) ? (parseInt(qLevels[curQ].height || (qLevels[curQ].label || '').replace(/[^0-9]/g, ''), 10) || 0) : 0;
+                                                      var curKbps = (curQ >= 0 && curQ < qLevels.length && qLevels[curQ].bitrate) ? Math.floor(qLevels[curQ].bitrate / 1000) : 0;
+                                                      if (window.LumTvBridge && heightsArr.length > 0) {
+                                                        window.LumTvBridge.onDetectedQualityLevels(heightsArr.join(','), curH, curKbps);
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            } catch(e) {}
+                                            try {
+                                              var allHls = [];
+                                              if (win && win.__lumHlsInstances && win.__lumHlsInstances.length) {
+                                                for (var ai = 0; ai < win.__lumHlsInstances.length; ai++) allHls.push(win.__lumHlsInstances[ai]);
+                                              }
+                                              var directHls = win && (win.hls || win.HlsPlayer || win._hls || win.__lumLastHls);
+                                              if (directHls && allHls.indexOf(directHls) === -1) allHls.push(directHls);
+                                              for (var hi = 0; hi < allHls.length; hi++) {
+                                                var hlsInst = allHls[hi];
+                                                if (!hlsInst) continue;
+                                                if (hlsInst.audioTracks && hlsInst.audioTracks.length > 0) {
+                                                  if (!window.__lumManualAudio) {
+                                                    var bestHlsA = pickAudioFromList(hlsInst.audioTracks, preferredLang);
+                                                    if (bestHlsA >= 0 && hlsInst.audioTrack !== bestHlsA) hlsInst.audioTrack = bestHlsA;
+                                                  }
+                                                  emitAudioTrackPayload(hlsInst.audioTracks, hlsInst.audioTrack);
+                                                }
+                                                if (hlsInst.levels && hlsInst.levels.length > 0) {
+                                                  var hArr = [];
+                                                  var bestL = -1, bestLDiff = 99999;
+                                                  for (var l = 0; l < hlsInst.levels.length; l++) {
+                                                    var lh = hlsInst.levels[l].height || 0;
+                                                    if (lh > 0) {
+                                                      hArr.push(lh);
+                                                      if (Math.abs(lh - targetHeight) < bestLDiff) { bestLDiff = Math.abs(lh - targetHeight); bestL = l; }
+                                                    }
+                                                  }
+                                                  if (!window.__lumManualQuality && bestL >= 0 && hlsInst.currentLevel !== bestL && targetHeight > 0) {
+                                                    hlsInst.currentLevel = bestL;
+                                                    hlsInst.nextLevel = bestL;
+                                                  }
+                                                  var activeLvl = hlsInst.currentLevel >= 0 ? hlsInst.currentLevel : hlsInst.loadLevel;
+                                                  var activeH = (activeLvl >= 0 && activeLvl < hlsInst.levels.length) ? (hlsInst.levels[activeLvl].height || 0) : 0;
+                                                  var activeKbps = (activeLvl >= 0 && activeLvl < hlsInst.levels.length && hlsInst.levels[activeLvl].bitrate) ? Math.floor(hlsInst.levels[activeLvl].bitrate / 1000) : 0;
+                                                  if (window.LumTvBridge && hArr.length > 0) {
+                                                    window.LumTvBridge.onDetectedQualityLevels(hArr.join(','), hlsInst.autoLevelEnabled ? 0 : activeH, activeKbps);
+                                                  }
+                                                }
+                                              }
+                                            } catch(e) {}
+                                            try {
+                                              if (win && typeof win.videojs === 'function' && win.videojs.getAllPlayers) {
+                                                var vjsList = win.videojs.getAllPlayers();
+                                                for (var vj = 0; vj < vjsList.length; vj++) {
+                                                  var vpA = vjsList[vj].audioTracks && vjsList[vj].audioTracks();
+                                                  if (vpA && vpA.length > 0) {
+                                                    var vAct = 0;
+                                                    for (var va = 0; va < vpA.length; va++) { if (vpA[va].enabled) { vAct = va; break; } }
+                                                    emitAudioTrackPayload(vpA, vAct);
+                                                  }
+                                                  var vpQ = vjsList[vj].qualityLevels && vjsList[vj].qualityLevels();
+                                                  if (vpQ && vpQ.length > 0) {
+                                                    var vHeights = [];
+                                                    var vSelH = 0;
+                                                    for (var vqi = 0; vqi < vpQ.length; vqi++) {
+                                                      var vh = vpQ[vqi].height || 0;
+                                                      if (vh > 0) {
+                                                        vHeights.push(vh);
+                                                        if (vpQ[vqi].enabled) vSelH = vh;
+                                                      }
+                                                    }
+                                                    if (window.LumTvBridge && vHeights.length > 0) {
+                                                      window.LumTvBridge.onDetectedQualityLevels(vHeights.join(','), vSelH, 0);
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            } catch(e) {}
+                                          }
+
+                                          function seekAndHookVideos(doc, win) {
+                                            if (!doc) return;
+                                            if (checkSoftError(doc)) return;
+                                            enforcePlayerApis(win);
+                                            var vids = doc.querySelectorAll('video');
+                                            if (vids.length === 0 && !clickedPlayOverlay) {
+                                              try {
+                                                var playBtns = doc.querySelectorAll('button[aria-label*="Play"],button[title*="Play"],.jw-display-icon-container,.vjs-big-play-button,.plyr__control--overlaid,.play-btn,#play');
+                                                for (var pb = 0; pb < Math.min(playBtns.length, 2); pb++) {
+                                                  clickedPlayOverlay = true;
+                                                  playBtns[pb].click();
+                                                }
+                                              } catch(e) {}
+                                            }
+                                            for (var i = 0; i < vids.length; i++) {
+                                              var v = vids[i];
+                                              // ALWAYS unmute video & ensure full volume so playback is NEVER silent by default
+                                              try {
+                                                if (v.muted) v.muted = false;
+                                                if (v.volume < 0.9) v.volume = 1.0;
+                                                if (v.paused && v.readyState >= 2) { v.play().catch(function(){}); }
+                                              } catch(e) {}
+
+                                              if (!appliedResume && targetResumeSec > 3 && v.readyState >= 1) {
+                                                try { v.currentTime = targetResumeSec; appliedResume = true; } catch(e) {}
+                                              }
+
+                                              var activeTrackLabel = '';
+                                              var trackCount = 0;
+                                              var activeTrackIdx = -1;
+                                              try {
+                                                if (v.audioTracks && v.audioTracks.length > 0) {
+                                                  trackCount = v.audioTracks.length;
+                                                  if (!window.__lumManualAudio) {
+                                                    var bestIdx = pickAudioFromList(v.audioTracks, preferredLang);
+                                                    if (bestIdx >= 0) {
+                                                      for (var t = 0; t < v.audioTracks.length; t++) {
+                                                        v.audioTracks[t].enabled = (t === bestIdx);
+                                                      }
+                                                      activeTrackIdx = bestIdx;
+                                                      activeTrackLabel = (v.audioTracks[bestIdx].label || v.audioTracks[bestIdx].language || '').trim();
+                                                    }
+                                                  }
+                                                  if (activeTrackIdx < 0) {
+                                                    for (var t2 = 0; t2 < v.audioTracks.length; t2++) {
+                                                      if (v.audioTracks[t2].enabled) {
+                                                        activeTrackIdx = t2;
+                                                        activeTrackLabel = (v.audioTracks[t2].label || v.audioTracks[t2].language || '').trim();
+                                                        break;
+                                                      }
+                                                    }
+                                                  }
+                                                  emitAudioTrackPayload(v.audioTracks, activeTrackIdx);
+                                                }
+                                              } catch(e) {}
+
+                                              if (window.LumTvBridge) {
+                                                try {
+                                                  window.LumTvBridge.onAudioState(Boolean(v.muted || v.volume < 0.05), activeTrackLabel, trackCount);
+                                                } catch(e) {}
+                                              }
+
+                                              if (!v.__lumHooked) {
+                                                v.__lumHooked = true;
+                                                var reportSize = function(el) {
+                                                  if (window.LumTvBridge && el && el.videoWidth > 0 && el.videoHeight > 0) {
+                                                    window.LumTvBridge.onVideoSizeChanged(el.videoWidth, el.videoHeight);
+                                                  }
+                                                };
+                                                reportSize(v);
+                                                v.addEventListener('loadedmetadata', function(ev) {
+                                                  try { ev.target.muted = false; ev.target.volume = 1.0; } catch(e) {}
+                                                  reportSize(ev.target);
+                                                  if (!appliedResume && targetResumeSec > 3) {
+                                                    try { ev.target.currentTime = targetResumeSec; appliedResume = true; } catch(e) {}
+                                                  }
+                                                });
+                                                v.addEventListener('playing', function(ev) {
+                                                  try { ev.target.muted = false; ev.target.volume = 1.0; } catch(e) {}
+                                                  reportSize(ev.target);
+                                                  if (window.LumTvBridge) {
+                                                    window.LumTvBridge.onAudioState(Boolean(ev.target.muted || ev.target.volume < 0.05), activeTrackLabel, trackCount);
+                                                  }
+                                                });
+                                                v.addEventListener('resize', function(ev) {
+                                                  reportSize(ev.target);
+                                                });
+                                                v.addEventListener('volumechange', function(ev) {
+                                                  if (window.LumTvBridge) {
+                                                    window.LumTvBridge.onAudioState(Boolean(ev.target.muted || ev.target.volume < 0.05), activeTrackLabel, trackCount);
+                                                  }
+                                                });
+                                                v.addEventListener('error', function() {
+                                                  if (window.LumTvBridge) {
+                                                    window.LumTvBridge.onMediaError('Stream source error · Auto-switching server...');
+                                                  }
+                                                });
+                                                v.addEventListener('timeupdate', function(ev) {
+                                                  if (window.LumTvBridge) {
+                                                    var cur = Math.floor((ev.target.currentTime || 0) * 1000);
+                                                    var dur = Math.floor((ev.target.duration || 5400) * 1000);
+                                                    if (!isFinite(dur) || dur <= 0) dur = 5400000;
+                                                    window.LumTvBridge.onMediaTimeUpdate(cur, dur);
+                                                  }
+                                                });
+                                              }
+                                            }
+                                            var frames = doc.querySelectorAll('iframe');
+                                            for (var f = 0; f < frames.length; f++) {
+                                              try {
+                                                var fw = frames[f].contentWindow;
+                                                var fd = frames[f].contentDocument || (fw && fw.document);
+                                                if (fd) seekAndHookVideos(fd, fw);
+                                              } catch(e) {}
+                                            }
+                                          }
+                                          seekAndHookVideos(document, window);
+                                          if (window.__lumInterval) { clearInterval(window.__lumInterval); }
+                                          window.__lumInterval = setInterval(function(){ seekAndHookVideos(document, window); }, 1400);
+                                          if (!document.__lumEventsBound) {
+                                            document.__lumEventsBound = true;
+                                            document.addEventListener('play', function(){ if(window.LumTvBridge) window.LumTvBridge.onMediaPlayState(true); }, true);
+                                            document.addEventListener('playing', function(){ if(window.LumTvBridge) window.LumTvBridge.onMediaPlayState(true); }, true);
+                                            document.addEventListener('pause', function(){ if(window.LumTvBridge) window.LumTvBridge.onMediaPlayState(false); }, true);
+                                            document.addEventListener('ended', function(){ if(window.LumTvBridge) window.LumTvBridge.onMediaPlayState(false); }, true);
+                                            document.addEventListener('contextmenu', function(e){ e.preventDefault(); }, true);
+                                          }
+                                        })();
+                                        """.trimIndent(),
+                                        null
+                                    )
+                                }
+                            }
+
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val host = request?.url?.host.orEmpty()
+                                if (request?.isForMainFrame == false) return false
+                                val currentEmbedHost = runCatching {
+                                    Uri.parse(view?.url ?: embedUrl).host.orEmpty()
+                                }.getOrDefault(activeHost)
+                                return !PlaybackProvider.isTrustedMainFrameNavigation(host, currentEmbedHost)
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                if (!isDestroyed.get() && request?.isForMainFrame == true) {
+                                    post {
+                                        if (!isDestroyed.get()) {
+                                            latestOnError(error?.description?.toString() ?: "Unable to connect to stream")
+                                        }
+                                    }
+                                }
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?
+                            ) {
+                                val status = errorResponse?.statusCode ?: 0
+                                if (!isDestroyed.get() && request?.isForMainFrame == true && status >= 400) {
+                                    post {
+                                        if (!isDestroyed.get()) {
+                                            latestOnError("Server returned HTTP $status · Auto-switching...")
+                                        }
+                                    }
+                                }
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                isDestroyed.set(true)
+                                runCatching {
+                                    (view?.parent as? ViewGroup)?.removeView(view)
+                                    view?.destroy()
+                                }
+                                webViewRef = null
+                                latestOnRenderProcessCrash("Player engine recovered · Switching server...")
+                                return true
+                            }
+                        }
+                        tag = "$embedUrl#$reloadNonce"
+                        loadUrl(embedUrl)
+                    }
+                }.getOrElse { err ->
+                    latestOnError("WebView unavailable (${err.localizedMessage ?: "system update"})")
+                    FrameLayout(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        addView(
+                            TextView(ctx).apply {
+                                text = "Initializing fallback stream..."
+                                setTextColor(android.graphics.Color.WHITE)
+                            }
+                        )
+                    }
+                }
+            },
+            update = { view ->
+                val webView = view as? WebView ?: return@AndroidView
+                if (!isDestroyed.get()) {
+                    val expectedTag = "$embedUrl#$reloadNonce"
+                    if (webView.tag != expectedTag) {
+                        webView.tag = expectedTag
+                        latestOnLoadingChanged(true)
+                        runCatching { webView.loadUrl(embedUrl) }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        val fsView = customFullscreenView
+        if (fsView != null) {
+            AndroidView(
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        (fsView.parent as? ViewGroup)?.removeView(fsView)
+                        addView(
+                            fsView,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun extractVideoQualityOptions(
+    tracks: Tracks,
+    player: ExoPlayer,
+    presetMode: String,
+    durationMs: Long = 0L,
+    runtimeMinutes: Int = 120
+): List<TrackOption> {
+    val hasManualOverride = player.trackSelectionParameters.overrides.values
+        .any { it.type == C.TRACK_TYPE_VIDEO }
+    val heightOptions = mutableListOf<TrackOption>()
+    val seenHeights = mutableSetOf<Int>()
+    val durationSec = if (durationMs >= 60_000L) durationMs / 1000.0 else runtimeMinutes * 60.0
+    tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.forEach { group ->
+        for (i in 0 until group.length) {
+            if (!group.isTrackSupported(i)) continue
+            val format = group.getTrackFormat(i)
+            val height = format.height
+            if (height > 0 && seenHeights.add(height)) {
+                val resCode = if (height >= 2160) "4K" else "${height}p"
+                val sizeLabel = if (format.bitrate > 50_000 && durationSec >= 60.0) {
+                    val estBytes = ((format.bitrate.toDouble() / 8.0) * durationSec).toLong()
+                    val mb = estBytes / (1024.0 * 1024.0)
+                    if (mb >= 1024.0) {
+                        String.format(Locale.US, "~%.1f GB", mb / 1024.0)
+                    } else {
+                        "~${mb.toInt().coerceAtLeast(15)} MB"
+                    }
+                } else {
+                    PlaybackProvider.estimateMediaFileSizeLabel("${height}p", runtimeMinutes)
+                }
+                heightOptions.add(
+                    TrackOption(
+                        id = "v_$height",
+                        label = "$resCode · $sizeLabel",
+                        group = group.mediaTrackGroup,
+                        trackIndex = i,
+                        isSelected = hasManualOverride && group.isTrackSelected(i)
+                    )
+                )
+            }
+        }
+    }
+    val sortedHeights = heightOptions.sortedBy {
+        it.id.removePrefix("v_").toIntOrNull() ?: Int.MAX_VALUE
+    }
+    if (sortedHeights.size <= 1) {
+        return sortedHeights.map { it.copy(isSelected = true) }
+    }
+    val summaryTags = sortedHeights.joinToString("/") { opt ->
+        opt.label.substringBefore(" ·")
+    }
+    return listOf(
+        TrackOption(
+            id = "auto_saver",
+            label = "Auto ($summaryTags)",
+            isSelected = !hasManualOverride
+        )
+    ) + sortedHeights
+}
+
+@OptIn(UnstableApi::class)
+private fun extractSubtitleOptions(tracks: Tracks, player: ExoPlayer): List<TrackOption> {
+    val disabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+    val result = mutableListOf(
+        TrackOption(id = "off", label = "Off", isSelected = disabled)
+    )
+    var anySelected = false
+    tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.forEachIndexed { gIdx, group ->
+        for (i in 0 until group.length) {
+            if (!group.isTrackSupported(i)) continue
+            val format = group.getTrackFormat(i)
+            val langName = format.language?.let { code ->
+                Locale.forLanguageTag(code).getDisplayLanguage(Locale.ENGLISH).ifBlank { code.uppercase() }
+            }
+            val label = listOfNotNull(format.label, langName)
+                .distinct()
+                .joinToString(" · ")
+                .ifBlank { "Subtitle ${result.size}" }
+            val selected = !disabled && group.isTrackSelected(i)
+            if (selected) anySelected = true
+            result.add(
+                TrackOption(
+                    id = "s_${gIdx}_$i",
+                    label = label,
+                    group = group.mediaTrackGroup,
+                    trackIndex = i,
+                    isSelected = selected
+                )
+            )
+        }
+    }
+    if (!anySelected && result.isNotEmpty()) {
+        result[0] = result[0].copy(isSelected = true)
+    }
+    return result
+}
+
+private fun formatDurationMs(ms: Long): String {
+    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
