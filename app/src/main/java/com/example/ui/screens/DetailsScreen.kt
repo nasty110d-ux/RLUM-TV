@@ -92,7 +92,10 @@ import androidx.compose.ui.unit.dp
 import androidx.work.WorkManager
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.data.playback.NxshaAudioPolicy
+import com.example.data.playback.NxshaResolutionPolicy
 import com.example.data.playback.PlaybackProvider
+import com.example.model.AudioLanguageResolver
 import com.example.model.CastMember
 import com.example.model.DownloadOption
 import com.example.model.DownloadRecord
@@ -170,51 +173,77 @@ fun DetailsScreen(
     }
     val isPlayableStreamResolved = remember(media, activePreStream) {
         media.hasNxshaPlayableId ||
-            media.hasContentApiPlayable ||
             activePreStream?.resolvedDirectServers?.isNotEmpty() == true ||
-            !media.youtubeId.isNullOrBlank() ||
-            !media.vimeoId.isNullOrBlank() ||
             !media.previewStreamUrl.isNullOrBlank()
     }
-    val genuineAudioOptions = remember(activePreStream, media) {
-        activePreStream?.availableAudioOptions?.takeIf { it.isNotEmpty() }
-            ?: qualityHelper.resolveTruthfulAudioOptionsForMedia(media)
+    val liveVerifiedAudioOptions = remember(activePreStream) {
+        activePreStream?.takeIf { it.isLiveSynced || it.isVerifiedManifest }
+            ?.availableAudioOptions
+            ?.filterNot { (_, label) -> NxshaAudioPolicy.isSubtitleOrCaptionLabel(label) }
+            .orEmpty()
+    }
+    val genuineAudioOptions = remember(liveVerifiedAudioOptions, media) {
+        if (liveVerifiedAudioOptions.isNotEmpty()) {
+            liveVerifiedAudioOptions
+        } else {
+            val merged = linkedMapOf<String, String>()
+            PlaybackProvider.SUPPORTED_LANGUAGES.forEach { (c, l) -> merged[c] = l }
+            qualityHelper.resolveTruthfulAudioOptionsForMedia(media).forEach { (c, l) ->
+                if (!NxshaAudioPolicy.isSubtitleOrCaptionLabel(l)) {
+                    merged.putIfAbsent(NxshaAudioPolicy.normalizeCode(c), l)
+                }
+            }
+            merged.entries.map { it.key to it.value }
+        }
     }
     val effectiveHasHindi = remember(
         media.isHindiDubbed,
         media.spokenLanguages,
-        genuineAudioOptions
+        liveVerifiedAudioOptions
     ) {
         media.isHindiDubbed ||
             media.spokenLanguages.any {
-                it.contains("hindi", ignoreCase = true) ||
-                    it.equals("hi", ignoreCase = true) ||
-                    it.equals("hin", ignoreCase = true)
+                !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) && (
+                    it.contains("hindi", ignoreCase = true) ||
+                        it.equals("hi", ignoreCase = true) ||
+                        it.equals("hin", ignoreCase = true)
+                    )
             } ||
-            genuineAudioOptions.any { (code, label) ->
+            liveVerifiedAudioOptions.any { (code, label) ->
                 code.equals("hi", ignoreCase = true) ||
                     code.equals("hin", ignoreCase = true) ||
                     label.contains("hindi", ignoreCase = true)
             }
     }
-    val effectiveAudioBadge = remember(media.audioBadge, effectiveHasHindi, genuineAudioOptions) {
-        when {
-            effectiveHasHindi && !media.audioBadge.contains("HINDI", ignoreCase = true) -> {
-                when {
-                    media.audioBadge.isBlank() || media.audioBadge.equals("ENG", ignoreCase = true) ->
-                        if (genuineAudioOptions.size > 1) "HINDI · DUAL" else "HINDI"
-                    else -> "HINDI · ${media.audioBadge}"
-                }
+    val effectiveHasEnglish = remember(
+        media.originalLanguage,
+        media.spokenLanguages,
+        liveVerifiedAudioOptions
+    ) {
+        media.originalLanguage.equals("English", ignoreCase = true) ||
+            media.spokenLanguages.any {
+                !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) && (
+                    it.equals("English", ignoreCase = true) ||
+                        it.equals("en", ignoreCase = true) ||
+                        it.equals("eng", ignoreCase = true)
+                    )
+            } ||
+            liveVerifiedAudioOptions.any { (code, label) ->
+                code.equals("en", ignoreCase = true) ||
+                    code.equals("eng", ignoreCase = true) ||
+                    label.contains("eng", ignoreCase = true)
             }
-            media.audioBadge.isBlank() ->
-                genuineAudioOptions.firstOrNull()?.second?.uppercase() ?: "AUDIO"
-            else -> media.audioBadge
-        }
+    }
+    val effectiveAudioBadge = remember(effectiveHasHindi, effectiveHasEnglish) {
+        AudioLanguageResolver.resolveStrictAudioBadge(
+            hasHindi = effectiveHasHindi,
+            hasEnglish = effectiveHasEnglish
+        )
     }
     val genuineQualityOptions = remember(activePreStream, isPlayableStreamResolved) {
         activePreStream?.availableQualityOptions?.takeIf { it.isNotEmpty() }
             ?: if (isPlayableStreamResolved) {
-                listOf("auto" to "Auto (Adaptive · Syncs Live)")
+                NxshaResolutionPolicy.defaultQualityOptions()
             } else {
                 emptyList()
             }
@@ -223,11 +252,10 @@ fun DetailsScreen(
     var selectedSeasonIndex by remember(media.mediaKey, seasons.size) { mutableIntStateOf(0) }
     var userManuallyPickedAudio by remember(media.mediaKey) { mutableStateOf(false) }
     var userManuallyPickedQuality by remember(media.mediaKey) { mutableStateOf(false) }
-    var selectedAudioLang by remember(media.mediaKey, media.isHindiDubbed, media.originalLanguage, defaultAudioLanguage) {
+    var selectedAudioLang by remember(media.mediaKey, defaultAudioLanguage) {
         mutableStateOf(
-            qualityHelper.resolveAvailableAudioCodeForMedia(
-                media = media,
-                preferredLang = defaultAudioLanguage.ifBlank { PlaybackProvider.DEFAULT_AUDIO_LANG }
+            NxshaAudioPolicy.normalizeCode(
+                defaultAudioLanguage.ifBlank { PlaybackProvider.DEFAULT_AUDIO_LANG }
             )
         )
     }
@@ -235,31 +263,16 @@ fun DetailsScreen(
         mutableStateOf(qualityHelper.resolveResolutionCode(defaultStreamQuality))
     }
 
-    LaunchedEffect(genuineAudioOptions, activePreStream?.isLiveSynced, activePreStream?.activeAudioLabel) {
-        if (genuineAudioOptions.isNotEmpty()) {
+    LaunchedEffect(liveVerifiedAudioOptions, activePreStream?.isLiveSynced, activePreStream?.activeAudioLabel) {
+        if (liveVerifiedAudioOptions.isNotEmpty()) {
             val liveLabel = activePreStream?.takeIf { it.isLiveSynced }?.activeAudioLabel.orEmpty()
             val liveMatch = if (liveLabel.isNotBlank()) {
-                genuineAudioOptions.firstOrNull { it.second.equals(liveLabel, ignoreCase = true) }
+                liveVerifiedAudioOptions.firstOrNull { it.second.equals(liveLabel, ignoreCase = true) }
             } else {
                 null
             }
-            if (liveMatch != null) {
+            if (liveMatch != null && !userManuallyPickedAudio) {
                 selectedAudioLang = liveMatch.first
-            } else if (!userManuallyPickedAudio) {
-                // Automatic priority: Hindi > English > Default/Original
-                val hindiOpt = genuineAudioOptions.firstOrNull { (code, label) ->
-                    code.equals("hi", ignoreCase = true) ||
-                        code.equals("hin", ignoreCase = true) ||
-                        label.contains("hindi", ignoreCase = true)
-                }
-                val englishOpt = genuineAudioOptions.firstOrNull { (code, label) ->
-                    code.equals("en", ignoreCase = true) ||
-                        code.equals("eng", ignoreCase = true) ||
-                        label.contains("english", ignoreCase = true)
-                }
-                selectedAudioLang = (hindiOpt ?: englishOpt ?: genuineAudioOptions.first()).first
-            } else if (genuineAudioOptions.none { it.first.equals(selectedAudioLang, ignoreCase = true) }) {
-                selectedAudioLang = genuineAudioOptions.first().first
             }
         }
     }
@@ -276,27 +289,13 @@ fun DetailsScreen(
             } else {
                 null
             }
-            if (liveMatch != null) {
+            if (liveMatch != null && !userManuallyPickedQuality) {
                 selectedResolutionCode = liveMatch.first
-            } else if (!userManuallyPickedQuality) {
-                // Automatic priority: 480p or nearest concrete resolution to 480p (480p -> 360p -> 720p -> 1080p)
-                val concreteNearest480 = genuineQualityOptions
+            } else if (!userManuallyPickedQuality && genuineQualityOptions.none { it.first.equals(selectedResolutionCode, ignoreCase = true) }) {
+                val concreteNearest480Plus = genuineQualityOptions
                     .filter { (code, _) -> !code.equals("auto", ignoreCase = true) }
-                    .minByOrNull { (code, _) ->
-                        val h = when (code.lowercase()) {
-                            "360p" -> 360
-                            "480p" -> 480
-                            "720p" -> 720
-                            "1080p" -> 1080
-                            "2160p", "4k" -> 2160
-                            else -> 480
-                        }
-                        val dist = kotlin.math.abs(h - 480)
-                        if (h <= 480) dist else dist + 1
-                    }
-                selectedResolutionCode = (concreteNearest480 ?: genuineQualityOptions.first()).first
-            } else if (genuineQualityOptions.none { it.first.equals(selectedResolutionCode, ignoreCase = true) }) {
-                selectedResolutionCode = genuineQualityOptions.first().first
+                    .minByOrNull { (code, _) -> NxshaResolutionPolicy.rankNear480pOrMore(code) }
+                selectedResolutionCode = (concreteNearest480Plus ?: genuineQualityOptions.first()).first
             }
         }
     }
@@ -311,28 +310,11 @@ fun DetailsScreen(
         genuineAudioOptions.firstOrNull { it.first.equals(selectedAudioLang, ignoreCase = true) }?.second
             ?: qualityHelper.resolveAudioTrackLabel(selectedAudioLang)
     }
-    val activeQualityShort = remember(selectedResolutionCode, genuineQualityOptions) {
+    val activeQualityShort = remember(selectedResolutionCode) {
         when (selectedResolutionCode.lowercase()) {
             "direct" -> "Direct"
             "auto" -> "Auto"
             else -> qualityHelper.resolveQualityShortTag(selectedResolutionCode)
-        }
-    }
-    val activeQualitySub = remember(selectedResolutionCode, genuineQualityOptions, activePreStream, dataSaverEnabled) {
-        val matchedLabel = genuineQualityOptions
-            .firstOrNull { it.first.equals(selectedResolutionCode, ignoreCase = true) }
-            ?.second
-        val concreteResCount = genuineQualityOptions.count { !it.first.equals("auto", ignoreCase = true) }
-        when {
-            activePreStream?.isInspecting == true -> "Checking..."
-            matchedLabel != null && matchedLabel.contains("·") ->
-                matchedLabel.substringAfter("·").trim()
-            selectedResolutionCode.equals("auto", ignoreCase = true) ->
-                if (activePreStream?.isVerifiedManifest == true) "Adaptive"
-                else if (dataSaverEnabled) "Data Saver"
-                else "Live Sync"
-            concreteResCount > 1 -> "$concreteResCount Qualities"
-            else -> "Verified"
         }
     }
 
@@ -441,60 +423,36 @@ fun DetailsScreen(
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Surface(
-                                onClick = {
-                                    val shareText = buildString {
-                                        append("Watch ${media.title}")
-                                        if (media.releaseYear.isNotBlank()) append(" (${media.releaseYear})")
-                                        append(" on LUMTV")
-                                    }
-                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, media.title)
-                                        putExtra(Intent.EXTRA_TEXT, shareText)
-                                    }
-                                    runCatching {
-                                        context.startActivity(Intent.createChooser(intent, "Share ${media.title}"))
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = ObsidianBlack.copy(alpha = 0.68f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("details_share_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Share,
-                                        contentDescription = "Share",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                        Surface(
+                            onClick = {
+                                val shareText = buildString {
+                                    append("Watch ${media.title}")
+                                    if (media.releaseYear.isNotBlank()) append(" (${media.releaseYear})")
+                                    append(" on LUMTV")
                                 }
-                            }
-
-                            Surface(
-                                onClick = { onToggleWatchlist(media) },
-                                shape = CircleShape,
-                                color = if (isSaved) LumGold.copy(alpha = 0.24f) else ObsidianBlack.copy(alpha = 0.68f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSaved) LumGold else Color.White.copy(alpha = 0.16f)
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .scale(saveScale)
-                                    .testTag("details_watchlist_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkAdd,
-                                        contentDescription = if (isSaved) "Remove from My List" else "Add to My List",
-                                        tint = if (isSaved) LumGold else Color.White
-                                    )
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, media.title)
+                                    putExtra(Intent.EXTRA_TEXT, shareText)
                                 }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(intent, "Share ${media.title}"))
+                                }
+                            },
+                            shape = CircleShape,
+                            color = ObsidianBlack.copy(alpha = 0.68f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("details_share_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = "Share",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
@@ -601,43 +559,6 @@ fun DetailsScreen(
                         .padding(horizontal = 20.dp, vertical = 8.dp)
                 ) {
                     val canResume = resumeHistory != null && !resumeHistory.completed && resumeHistory.positionMs > 1500L
-                    if (activePreStream?.isInspecting == true || activePreStream?.isLiveSynced == true) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 10.dp)
-                                .testTag("details_verified_tracks_banner"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (activePreStream.isInspecting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(13.dp),
-                                    color = LumGold,
-                                    strokeWidth = 2.dp
-                                )
-                                Text(
-                                    text = "Checking available streams...",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(SuccessGreen)
-                                )
-                                Text(
-                                    text = "Stream ready · ${genuineAudioOptions.joinToString(", ") { it.second }}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = SuccessGreen,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
 
                     // Sleek 2-card Audio & Quality quick selectors
                     Row(
@@ -714,7 +635,7 @@ fun DetailsScreen(
                                         color = TextSecondary
                                     )
                                     Text(
-                                        text = "$activeQualityShort · $activeQualitySub",
+                                        text = activeQualityShort,
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                         color = TextPrimary,
                                         maxLines = 1,
@@ -731,145 +652,97 @@ fun DetailsScreen(
                         }
                     }
 
-                    if (genuineAudioOptions.size > 1) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Audio",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.testTag("details_preplay_audio_chips")
-                        ) {
-                            items(genuineAudioOptions, key = { it.first }) { (code, label) ->
-                                val isSelectedChip = code.equals(selectedAudioLang, ignoreCase = true)
-                                Surface(
-                                    onClick = {
-                                        selectedAudioLang = code
-                                        onSelectAudioLanguage(code)
-                                    },
-                                    shape = CircleShape,
-                                    color = if (isSelectedChip) LumGold else CardSurface,
-                                    border = if (isSelectedChip) null else BorderStroke(1.dp, SubtleBorder),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("details_preplay_audio_chip_$code")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isSelectedChip) Icons.Rounded.Check else Icons.Rounded.GraphicEq,
-                                            contentDescription = null,
-                                            tint = if (isSelectedChip) Color.White else LumGold,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = if (isSelectedChip) FontWeight.ExtraBold else FontWeight.SemiBold
-                                            ),
-                                            color = if (isSelectedChip) Color.White else TextPrimary,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Side-by-side Play & Download Buttons
+                    // Primary Watch / Resume button
+                    Button(
+                        onClick = {
+                            if (!isPlayableStreamResolved) {
+                                Toast.makeText(
+                                    context,
+                                    "No playable stream ID matched for this title",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else if (media.mediaType == MediaType.SERIES && activeHeroEpisode != null) {
+                                val seasonEps = seasons
+                                    .firstOrNull { it.seasonNumber == activeHeroEpisode.seasonNumber }
+                                    ?.episodes.orEmpty()
+                                onPlayRequest(
+                                    PlayerLaunchRequest(
+                                        media = media,
+                                        seasonNumber = activeHeroEpisode.seasonNumber,
+                                        episodeNumber = activeHeroEpisode.episodeNumber,
+                                        episodeTitle = activeHeroEpisode.title,
+                                        resumePositionMs = if (canResume) resumeHistory.positionMs else 0L,
+                                        episodesInSeason = seasonEps,
+                                        initialAudioLang = selectedAudioLang,
+                                        initialResolution = selectedResolutionCode
+                                    )
+                                )
+                            } else {
+                                onPlayRequest(
+                                    PlayerLaunchRequest(
+                                        media = media,
+                                        resumePositionMs = if (canResume) resumeHistory.positionMs else 0L,
+                                        initialAudioLang = selectedAudioLang,
+                                        initialResolution = selectedResolutionCode
+                                    )
+                                )
+                            }
+                        },
+                        enabled = isPlayableStreamResolved || detailsState !is UiState.Loading,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = LumGold,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("details_play_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                !isPlayableStreamResolved && detailsState is UiState.Loading ->
+                                    "Loading..."
+                                !isPlayableStreamResolved ->
+                                    "Coming Soon"
+                                canResume && resumeHistory.seasonNumber > 0 ->
+                                    "Resume S${resumeHistory.seasonNumber}E${resumeHistory.episodeNumber}"
+                                canResume -> "Resume"
+                                media.mediaType == MediaType.SERIES && activeHeroEpisode != null ->
+                                    "Watch ${activeHeroEpisode.codeLabel}"
+                                else -> "Watch Now"
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    val activeDownloadForTarget = remember(downloads, media.mediaKey, activeHeroEpisode) {
+                        val targetSeason = activeHeroEpisode?.seasonNumber ?: 0
+                        val targetEpisode = activeHeroEpisode?.episodeNumber ?: 0
+                        downloads.firstOrNull { rec ->
+                            rec.mediaKey == media.mediaKey &&
+                                rec.seasonNumber == targetSeason &&
+                                rec.episodeNumber == targetEpisode
+                        } ?: downloads.firstOrNull { it.mediaKey == media.mediaKey }
+                    }
+
+                    // Side-by-side Download & Watchlist Buttons
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Button(
-                            onClick = {
-                                if (!isPlayableStreamResolved) {
-                                    Toast.makeText(
-                                        context,
-                                        "No playable stream ID matched for this title",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                } else if (media.mediaType == MediaType.SERIES && activeHeroEpisode != null) {
-                                    val seasonEps = seasons
-                                        .firstOrNull { it.seasonNumber == activeHeroEpisode.seasonNumber }
-                                        ?.episodes.orEmpty()
-                                    onPlayRequest(
-                                        PlayerLaunchRequest(
-                                            media = media,
-                                            seasonNumber = activeHeroEpisode.seasonNumber,
-                                            episodeNumber = activeHeroEpisode.episodeNumber,
-                                            episodeTitle = activeHeroEpisode.title,
-                                            resumePositionMs = if (canResume) resumeHistory.positionMs else 0L,
-                                            episodesInSeason = seasonEps,
-                                            initialAudioLang = selectedAudioLang,
-                                            initialResolution = selectedResolutionCode
-                                        )
-                                    )
-                                } else {
-                                    onPlayRequest(
-                                        PlayerLaunchRequest(
-                                            media = media,
-                                            resumePositionMs = if (canResume) resumeHistory.positionMs else 0L,
-                                            initialAudioLang = selectedAudioLang,
-                                            initialResolution = selectedResolutionCode
-                                        )
-                                    )
-                                }
-                            },
-                            enabled = isPlayableStreamResolved || detailsState !is UiState.Loading,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = LumGold,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .height(52.dp)
-                                .testTag("details_play_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = when {
-                                    !isPlayableStreamResolved && detailsState is UiState.Loading ->
-                                        "Loading..."
-                                    !isPlayableStreamResolved ->
-                                        "Coming Soon"
-                                    canResume && resumeHistory.seasonNumber > 0 ->
-                                        "Resume S${resumeHistory.seasonNumber}E${resumeHistory.episodeNumber}"
-                                    canResume -> "Resume"
-                                    media.mediaType == MediaType.SERIES && activeHeroEpisode != null ->
-                                        "Play ${activeHeroEpisode.codeLabel}"
-                                    else -> "Play Now"
-                                },
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        val activeDownloadForTarget = remember(downloads, media.mediaKey, activeHeroEpisode) {
-                            val targetSeason = activeHeroEpisode?.seasonNumber ?: 0
-                            val targetEpisode = activeHeroEpisode?.episodeNumber ?: 0
-                            downloads.firstOrNull { rec ->
-                                rec.mediaKey == media.mediaKey &&
-                                    rec.seasonNumber == targetSeason &&
-                                    rec.episodeNumber == targetEpisode
-                            } ?: downloads.firstOrNull { it.mediaKey == media.mediaKey }
-                        }
-
                         OutlinedButton(
                             onClick = {
                                 val completedRec = activeDownloadForTarget?.takeIf {
@@ -913,7 +786,7 @@ fun DetailsScreen(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(52.dp)
+                                .height(48.dp)
                                 .testTag("details_download_button")
                         ) {
                             when (activeDownloadForTarget?.state) {
@@ -934,7 +807,7 @@ fun DetailsScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = "Downloaded",
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
@@ -947,7 +820,7 @@ fun DetailsScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Download,
                                         contentDescription = "Download",
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
@@ -957,6 +830,36 @@ fun DetailsScreen(
                                     )
                                 }
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = { onToggleWatchlist(media) },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSaved) LumGold else SubtleBorder
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isSaved) LumGold.copy(alpha = 0.14f) else Color.Transparent,
+                                contentColor = if (isSaved) LumGold else TextPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .scale(saveScale)
+                                .testTag("details_watchlist_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkAdd,
+                                contentDescription = if (isSaved) "Remove from Watchlist" else "Add to Watchlist",
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isSaved) "In Watchlist" else "Watchlist",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
                         }
                     }
 
@@ -978,16 +881,21 @@ fun DetailsScreen(
                         maxLines = if (overviewExpanded) 12 else 3,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (overviewText.length > 140) {
-                        Text(
-                            text = if (overviewExpanded) "Less" else "More",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = LumGold,
+                    if (overviewText.length > 95) {
+                        Box(
                             modifier = Modifier
-                                .padding(top = 4.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .clickable { overviewExpanded = !overviewExpanded }
-                                .testTag("details_overview_toggle")
-                        )
+                                .padding(vertical = 8.dp)
+                                .testTag("details_overview_toggle"),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = if (overviewExpanded) "Show Less" else "Read More",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = LumGold
+                            )
+                        }
                     }
 
                     val castPreview = resolvedDetails?.cast.orEmpty()
@@ -1334,13 +1242,13 @@ fun DetailsScreen(
         }
 
         if (showAudioPickerSheet) {
-            val audioSubtitle = if (genuineAudioOptions.size <= 1) {
-                "Verified audio track available for this title"
+            val audioSubtitle = if (effectiveHasHindi) {
+                "Hindi Dubbed · Choose preferred audio language"
             } else {
-                "Switch between ${genuineAudioOptions.size} verified audio tracks available for streaming"
+                "Choose preferred audio language"
             }
             DetailsSelectionBottomSheet(
-                title = "Available Audio",
+                title = "Audio",
                 subtitle = audioSubtitle,
                 options = genuineAudioOptions,
                 selectedId = selectedAudioLang,
@@ -1356,30 +1264,17 @@ fun DetailsScreen(
 
         if (showQualityPickerSheet) {
             val qualOpts = genuineQualityOptions.ifEmpty {
-                listOf("auto" to "Metadata Only · No playable video stream")
-            }
-            val qualSubtitle = when {
-                activePreStream?.isInspecting == true -> "Inspecting stream resolutions..."
-                activePreStream?.isVerifiedManifest == true -> "Verified resolutions from stream manifest"
-                else -> "Exact adaptive levels sync automatically once playback begins"
+                listOf("auto" to "Auto")
             }
             DetailsSelectionBottomSheet(
-                title = "Available Quality",
-                subtitle = qualSubtitle,
+                title = "Quality",
+                subtitle = "Preferred streaming resolution",
                 options = qualOpts,
                 selectedId = selectedResolutionCode,
                 onSelect = { code ->
                     userManuallyPickedQuality = true
                     selectedResolutionCode = code
-                    val prefLabel = when (code) {
-                        "auto" -> "Auto"
-                        "480p" -> "480p Data Saver"
-                        "720p" -> "720p HD"
-                        "1080p" -> "1080p Full HD"
-                        "2160p" -> "2160p 4K UHD"
-                        else -> "Auto"
-                    }
-                    onSelectStreamQuality(prefLabel)
+                    onSelectStreamQuality(code)
                     showQualityPickerSheet = false
                 },
                 onDismiss = { showQualityPickerSheet = false }
@@ -1405,13 +1300,33 @@ fun DetailsScreen(
                 onSelectDownload = { option ->
                     userManuallyPickedQuality = true
                     selectedResolutionCode = option.resolutionCode
-                    onStartDownload(
-                        media,
-                        option,
-                        downloadTargetEpisode?.seasonNumber ?: 0,
-                        downloadTargetEpisode?.episodeNumber ?: 0,
-                        downloadTargetEpisode?.title.orEmpty()
-                    )
+                    if (option.isNxshaInPlayerDownload) {
+                        showDownloadSheet = false
+                        val ep = downloadTargetEpisode
+                        val seasonEps = if (ep != null) {
+                            seasons.firstOrNull { it.seasonNumber == ep.seasonNumber }?.episodes.orEmpty()
+                        } else emptyList()
+                        onPlayRequest(
+                            PlayerLaunchRequest(
+                                media = media,
+                                seasonNumber = ep?.seasonNumber ?: 0,
+                                episodeNumber = ep?.episodeNumber ?: 0,
+                                episodeTitle = ep?.title.orEmpty(),
+                                resumePositionMs = 0L,
+                                episodesInSeason = seasonEps,
+                                initialAudioLang = selectedAudioLang,
+                                initialResolution = option.resolutionCode
+                            )
+                        )
+                    } else {
+                        onStartDownload(
+                            media,
+                            option,
+                            downloadTargetEpisode?.seasonNumber ?: 0,
+                            downloadTargetEpisode?.episodeNumber ?: 0,
+                            downloadTargetEpisode?.title.orEmpty()
+                        )
+                    }
                 },
                 onPauseDownload = onPauseDownload,
                 onResumeDownload = onResumeDownload,
@@ -1741,33 +1656,23 @@ private fun MultiResolutionDownloadSheet(
         mutableStateOf<List<DownloadOption>?>(null)
     }
     val audioPool = remember(availableAudioOptions, media, asyncResolvedOptions) {
-        val base = availableAudioOptions.ifEmpty { helper.resolveTruthfulAudioOptionsForMedia(media) }
+        val base = availableAudioOptions.ifEmpty { PlaybackProvider.SUPPORTED_LANGUAGES }
         val merged = linkedMapOf<String, String>()
-        base.forEach { (c, l) -> merged[c.lowercase()] = l }
+        base.forEach { (c, l) ->
+            if (!NxshaAudioPolicy.isSubtitleOrCaptionLabel(l)) {
+                merged[NxshaAudioPolicy.normalizeCode(c)] = l
+            }
+        }
         asyncResolvedOptions.orEmpty().forEach { opt ->
             val label = opt.audioLabel.trim()
-            if (label.isNotBlank()) {
-                val code = when {
-                    label.contains("hindi", ignoreCase = true) -> "hi"
-                    label.contains("english", ignoreCase = true) -> "en"
-                    label.contains("tamil", ignoreCase = true) -> "ta"
-                    label.contains("telugu", ignoreCase = true) -> "te"
-                    label.contains("malayalam", ignoreCase = true) -> "ml"
-                    label.contains("kannada", ignoreCase = true) -> "kn"
-                    else -> label.take(2).lowercase()
-                }
-                merged.putIfAbsent(code, label)
+            if (label.isNotBlank() && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(label)) {
+                val code = NxshaAudioPolicy.normalizeCode(label)
+                merged.putIfAbsent(code, NxshaAudioPolicy.labelForCode(code))
             }
         }
         merged.entries
             .map { it.key to it.value }
-            .sortedBy { (code, _) ->
-                when (code) {
-                    "hi" -> 0
-                    "en" -> 1
-                    else -> 2
-                }
-            }
+            .sortedBy { (code, _) -> NxshaAudioPolicy.priorityRank(code) }
     }
     var userPickedSheetAudio by remember(media.mediaKey, targetSeason, targetEpisode) { mutableStateOf(false) }
     var chosenAudioLang by remember(initialAudioLang, media.mediaKey) {
@@ -1813,16 +1718,7 @@ private fun MultiResolutionDownloadSheet(
             .ifEmpty { raw }
         filteredByAudio.sortedWith(
             compareBy<DownloadOption> { opt ->
-                val h = when (opt.resolutionCode.lowercase()) {
-                    "360p" -> 360
-                    "480p" -> 480
-                    "720p" -> 720
-                    "1080p" -> 1080
-                    "2160p", "4k" -> 2160
-                    else -> 480
-                }
-                val dist = kotlin.math.abs(h - 480)
-                if (h <= 480) dist else dist + 1
+                NxshaResolutionPolicy.rankNear480pOrMore(opt.resolutionCode)
             }
         )
     }
@@ -2126,51 +2022,12 @@ private fun MultiResolutionDownloadSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Text(
-                text = "Available Audio",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = TextSecondary
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(audioPool, key = { it.first }) { (code, label) ->
-                    val selected = chosenAudioLang.equals(code, ignoreCase = true)
-                    Surface(
-                        onClick = {
-                            userPickedSheetAudio = true
-                            chosenAudioLang = code
-                            onSelectAudio(code)
-                        },
-                        shape = CircleShape,
-                        color = if (selected) LumGold else CardSurface,
-                        border = if (selected) null else BorderStroke(1.dp, SubtleBorder),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("download_audio_$code")
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
-                                ),
-                                color = if (selected) Color.White else TextPrimary
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             val hasAuthorizedDirect = downloadOptions.any { it.isAuthorizedDirect }
+            val hasAnyNxshaDownload = downloadOptions.any { it.isAuthorizedDirect || it.isNxshaInPlayerDownload }
 
-            if (isResolvingDirectLinks && !hasAuthorizedDirect) {
+            if (isResolvingDirectLinks && !hasAnyNxshaDownload) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2184,12 +2041,12 @@ private fun MultiResolutionDownloadSheet(
                         strokeWidth = 2.dp
                     )
                     Text(
-                        text = "Checking available downloads...",
+                        text = "Checking Nxsha download servers...",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                 }
-            } else if (!hasAuthorizedDirect) {
+            } else if (!hasAnyNxshaDownload) {
                 Surface(
                     color = LumAmber.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(12.dp),
@@ -2211,7 +2068,35 @@ private fun MultiResolutionDownloadSheet(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Download not available for this content.",
+                            text = "Download unavailable for this source.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LumYellow
+                        )
+                    }
+                }
+            } else if (!hasAuthorizedDirect) {
+                Surface(
+                    color = LumGold.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .testTag("download_nxsha_player_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = LumGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Nxsha Server Download · Select a server below to open Nxsha with Download enabled.",
                             style = MaterialTheme.typography.bodySmall,
                             color = LumYellow
                         )
@@ -2221,7 +2106,7 @@ private fun MultiResolutionDownloadSheet(
 
             if (downloadOptions.isNotEmpty()) {
                 Text(
-                    text = "Select Quality",
+                    text = if (hasAuthorizedDirect) "Select Quality" else "Nxsha Download Servers",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     color = TextSecondary
                 )
@@ -2232,7 +2117,7 @@ private fun MultiResolutionDownloadSheet(
                 downloadOptions.forEach { option ->
                     val isPreferred = option.resolutionCode.equals(preferredQualityCode, ignoreCase = true)
                     val isRecommended = option.resolutionCode.equals("480p", ignoreCase = true)
-                    val enabled = option.isAuthorizedDirect
+                    val enabled = option.isAuthorizedDirect || option.isNxshaInPlayerDownload
                     val activeOptionDownload = matchingDownloads.firstOrNull { rec ->
                         rec.resolution.equals(option.resolutionCode, ignoreCase = true)
                     }
@@ -2249,7 +2134,7 @@ private fun MultiResolutionDownloadSheet(
                             if (!enabled) {
                                 Toast.makeText(
                                     sheetContext,
-                                    "Download not available for this content.",
+                                    "Download unavailable for this source.",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             } else if (activeOptionDownload?.state == DownloadState.COMPLETED) {
@@ -2352,7 +2237,7 @@ private fun MultiResolutionDownloadSheet(
                                         if (!enabled) {
                                             Toast.makeText(
                                                 sheetContext,
-                                                "Download not available for this content.",
+                                                "Download unavailable for this source.",
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         } else if (activeOptionDownload?.state == DownloadState.COMPLETED) {

@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -31,7 +32,9 @@ data class OfflineDownloadEntity(
     val episodeNumber: Int? = null,
     val episodeTitle: String? = null,
     val qualityLabel: String = "720p",
-    val providerName: String = "Direct",
+    val providerName: String = "Nxsha",
+    @ColumnInfo(defaultValue = "nxsha")
+    val providerId: String = "nxsha",
     val sourceUrl: String,
     val headersJson: String = "{}",
     val localFilePath: String,

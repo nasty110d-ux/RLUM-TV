@@ -1,6 +1,7 @@
 package com.example.data.playback
 
 import android.net.Uri
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -8,13 +9,12 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.HttpUtil
-import com.example.data.contentapi.ContentApiConfig
-import okhttp3.CacheControl
 import okhttp3.ConnectionPool
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -27,16 +27,17 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Media3 [HttpDataSource] backed by a shared [OkHttpClient] configured with
- * IPv4-first DNS, connection pooling, cross-protocol redirects, and full HTTP
- * Range / Referer / Origin / Cookie header forwarding so CDN MP4/HLS/DASH streams
- * start cleanly without `DefaultHttpDataSource` IPv6 or TLS stalls.
+ * Media3 [HttpDataSource] backed by [OkHttpClient] configured with IPv4-first DNS,
+ * connection pooling, cross-protocol redirects, full HTTP Range / Referer / Cookie
+ * header forwarding, and bounded HTTP 426 (Upgrade Required) / 403 CDN recovery
+ * (including HTTP/1.1 protocol negotiation and clean browser header fallback).
  */
 @UnstableApi
 class ResilientOkHttpDataSource(
     private val client: OkHttpClient,
     private val defaultRequestProperties: HttpDataSource.RequestProperties? = null,
-    private val userAgent: String? = null
+    private val userAgent: String? = null,
+    private val http11FallbackClient: OkHttpClient = buildHttp11Client(client)
 ) : BaseDataSource(/* isNetwork = */ true), HttpDataSource {
 
     class Factory(
@@ -50,12 +51,17 @@ class ResilientOkHttpDataSource(
             }
         }
         private var userAgent: String? = initialHeaders["User-Agent"]
+        private val http11Client: OkHttpClient by lazy {
+            if (customClient === sharedMediaClient) sharedHttp11MediaClient
+            else buildHttp11Client(customClient)
+        }
 
         override fun createDataSource(): HttpDataSource {
             return ResilientOkHttpDataSource(
                 client = customClient,
                 defaultRequestProperties = defaultRequestProperties,
-                userAgent = userAgent
+                userAgent = userAgent,
+                http11FallbackClient = http11Client
             )
         }
 
@@ -108,28 +114,43 @@ class ResilientOkHttpDataSource(
         bytesToRead = 0
         transferInitializing(dataSpec)
 
-        val request = makeRequest(dataSpec)
-        val resp: Response
-        val body: ResponseBody
-        try {
-            resp = client.newCall(request).execute()
-            response = resp
-            body = resp.body ?: throw HttpDataSource.HttpDataSourceException(
+        val initialHeaders = collectEffectiveHeaders(dataSpec)
+        val initialRequest = makeRequest(dataSpec, initialHeaders)
+        var resp = executeCall(client, initialRequest, dataSpec)
+
+        if (!resp.isSuccessful && shouldAttemptHeaderOrProtocolRecovery(resp.code, dataSpec.uri.toString())) {
+            val redactedHost = NxshaNetworkConfig.redactUrlForLog(dataSpec.uri.toString())
+            val upgradeHeader = resp.header("Upgrade").orEmpty()
+            runCatching {
+                Log.w(
+                    TAG,
+                    "CDN returned HTTP ${resp.code} for $redactedHost" +
+                        if (upgradeHeader.isNotBlank()) " (Upgrade: $upgradeHeader)" else "" +
+                        " — attempting protocol/header recovery"
+                )
+            }
+            val recovered = attemptRecoveryFor426Or403(
+                dataSpec = dataSpec,
+                initialCode = resp.code,
+                initialHeaders = initialHeaders,
+                failedResponse = resp
+            )
+            if (recovered != null) {
+                resp = recovered
+            }
+        }
+
+        response = resp
+        val body: ResponseBody = resp.body ?: run {
+            closeConnectionQuietly()
+            throw HttpDataSource.HttpDataSourceException(
                 "Empty HTTP response body",
                 dataSpec,
                 PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                 HttpDataSource.HttpDataSourceException.TYPE_OPEN
             )
-            responseByteStream = body.byteStream()
-        } catch (e: HttpDataSource.HttpDataSourceException) {
-            throw e
-        } catch (e: IOException) {
-            throw HttpDataSource.HttpDataSourceException.createForIOException(
-                e,
-                dataSpec,
-                HttpDataSource.HttpDataSourceException.TYPE_OPEN
-            )
         }
+        responseByteStream = body.byteStream()
 
         val responseCode = resp.code
         if (!resp.isSuccessful) {
@@ -161,9 +182,7 @@ class ResilientOkHttpDataSource(
             )
         }
 
-        val contentType = body.contentType()?.toString().orEmpty()
         if (responseCode == 200 && dataSpec.position != 0L) {
-            // Server ignored Range header; keep position offset logic handled by bytesToSkip if needed
             val bytesToSkip = dataSpec.position
             try {
                 skipFully(bytesToSkip, dataSpec)
@@ -185,6 +204,65 @@ class ResilientOkHttpDataSource(
         opened = true
         transferStarted(dataSpec)
         return bytesToRead
+    }
+
+    private fun shouldAttemptHeaderOrProtocolRecovery(httpCode: Int, rawUrl: String): Boolean {
+        if (httpCode == 426) return true
+        if (httpCode == 403 && NxshaNetworkConfig.isNxshaHost(rawUrl)) return true
+        return false
+    }
+
+    private fun attemptRecoveryFor426Or403(
+        dataSpec: DataSpec,
+        initialCode: Int,
+        initialHeaders: Map<String, String>,
+        failedResponse: Response
+    ): Response? {
+        val profiles = NxshaNetworkConfig.fallbackPlaybackHeaderProfiles(initialHeaders)
+        val attempts = buildList<Pair<OkHttpClient, Map<String, String>>> {
+            if (initialCode == 426) {
+                // First try HTTP/1.1 with clean headers (strips Origin / resolves H2->H1.1 426)
+                profiles.firstOrNull()?.let { add(http11FallbackClient to it) }
+            }
+            profiles.forEach { profile ->
+                add(client to profile)
+                if (initialCode == 426) {
+                    add(http11FallbackClient to profile)
+                }
+            }
+        }.distinctBy { (c, h) -> "${if (c === http11FallbackClient) "h11" else "def"}|$h" }
+            .take(MAX_RECOVERY_ATTEMPTS)
+
+        var lastFailed: Response = failedResponse
+        for ((attemptClient, attemptHeaders) in attempts) {
+            val req = runCatching { makeRequest(dataSpec, attemptHeaders) }.getOrNull() ?: continue
+            val candidate = runCatching { attemptClient.newCall(req).execute() }.getOrNull() ?: continue
+            if (candidate.isSuccessful) {
+                runCatching { lastFailed.close() }
+                return candidate
+            } else {
+                runCatching { lastFailed.close() }
+                lastFailed = candidate
+            }
+        }
+        return lastFailed
+    }
+
+    @Throws(HttpDataSource.HttpDataSourceException::class)
+    private fun executeCall(
+        callClient: OkHttpClient,
+        request: Request,
+        dataSpec: DataSpec
+    ): Response {
+        return try {
+            callClient.newCall(request).execute()
+        } catch (e: IOException) {
+            throw HttpDataSource.HttpDataSourceException.createForIOException(
+                e,
+                dataSpec,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN
+            )
+        }
     }
 
     @Throws(HttpDataSource.HttpDataSourceException::class)
@@ -210,7 +288,24 @@ class ResilientOkHttpDataSource(
         }
     }
 
-    private fun makeRequest(dataSpec: DataSpec): Request {
+    private fun collectEffectiveHeaders(dataSpec: DataSpec): Map<String, String> {
+        val merged = linkedMapOf<String, String>()
+        defaultRequestProperties?.snapshot?.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) merged[k] = v
+        }
+        requestProperties.snapshot.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) merged[k] = v
+        }
+        dataSpec.httpRequestHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) merged[k] = v
+        }
+        if (merged.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            merged["User-Agent"] = userAgent ?: EmbedStreamExtractor.DEFAULT_MOBILE_USER_AGENT
+        }
+        return merged
+    }
+
+    private fun makeRequest(dataSpec: DataSpec, effectiveHeaders: Map<String, String>): Request {
         val position = dataSpec.position
         val length = dataSpec.length
         val url = dataSpec.uri.toString().toHttpUrlOrNull()
@@ -222,14 +317,10 @@ class ResilientOkHttpDataSource(
             )
 
         val headersBuilder = Headers.Builder()
-        defaultRequestProperties?.snapshot?.forEach { (k, v) ->
-            headersBuilder.set(k, v)
-        }
-        requestProperties.snapshot.forEach { (k, v) ->
-            headersBuilder.set(k, v)
-        }
-        dataSpec.httpRequestHeaders.forEach { (k, v) ->
-            headersBuilder.set(k, v)
+        effectiveHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) {
+                headersBuilder.set(k, v)
+            }
         }
 
         if (headersBuilder["User-Agent"].isNullOrBlank()) {
@@ -247,7 +338,6 @@ class ResilientOkHttpDataSource(
         val requestBuilder = Request.Builder()
             .url(url)
             .headers(headersBuilder.build())
-            .cacheControl(CacheControl.Builder().noStore().build())
 
         val method = dataSpec.httpMethodString
         val httpBody = dataSpec.httpBody
@@ -327,9 +417,12 @@ class ResilientOkHttpDataSource(
     }
 
     companion object {
+        private const val TAG = "ResilientOkHttpDS"
+        private const val MAX_RECOVERY_ATTEMPTS = 5
+
         val sharedMediaClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .dns(ContentApiConfig.IPV4_FIRST_DNS)
+                .dns(NxshaNetworkConfig.IPV4_FIRST_DNS)
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
@@ -337,6 +430,16 @@ class ResilientOkHttpDataSource(
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .retryOnConnectionFailure(true)
+                .build()
+        }
+
+        val sharedHttp11MediaClient: OkHttpClient by lazy {
+            buildHttp11Client(sharedMediaClient)
+        }
+
+        internal fun buildHttp11Client(base: OkHttpClient): OkHttpClient {
+            return base.newBuilder()
+                .protocols(listOf(Protocol.HTTP_1_1))
                 .build()
         }
     }

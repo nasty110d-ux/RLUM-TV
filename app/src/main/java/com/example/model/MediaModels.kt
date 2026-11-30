@@ -16,6 +16,19 @@ enum class MediaType(val wireValue: String, val displayLabel: String) {
     }
 }
 
+/**
+ * Truthful audio-track status labels surfaced in the player and details UI.
+ * Never claims Hindi audio is active or available without real verification.
+ */
+enum class AudioTrackStatus(val displayLabel: String) {
+    HINDI_SELECTED("Hindi Audio Selected"),
+    HINDI_AVAILABLE("Hindi Audio Available"),
+    HINDI_DUBBED("Hindi Dubbed"),
+    HINDI_UNAVAILABLE("Hindi Audio Unavailable"),
+    ORIGINAL_AUDIO("Original Audio"),
+    HINDI_PREFERRED("Hindi Preferred")
+}
+
 data class ResolvedAudioMetadata(
     val originalLanguage: String,
     val audioBadge: String,
@@ -24,157 +37,29 @@ data class ResolvedAudioMetadata(
 )
 
 /**
- * Resolves truthful poster audio/origin language labels from verified metadata.
- * Never fabricates a Hindi track label for non-Hindi titles based on rating.
+ * Resolves truthful poster and details audio/origin language labels strictly from verified
+ * audio/spoken-language metadata.
+ *
+ * Never infers or fabricates a Hindi-dubbed badge from movie title, country, subtitles,
+ * catalog section context, or assumed availability.
  */
 object AudioLanguageResolver {
 
-    private val VERIFIED_HINDI_NATIVE_TITLES = setOf(
-        "jawan", "pathaan", "sholay", "3 idiots", "mirzapur", "panchayat",
-        "sacred games", "the family man", "farzi", "gullak", "kota factory",
-        "asur", "paatal lok", "scam 1992", "special ops", "criminal justice",
-        "bandish bandits", "aspirants", "delhi crime", "ashram", "aashram",
-        "dangal", "pk", "bajrangi bhaijaan", "sultan", "war", "tiger 3",
-        "ek tha tiger", "tiger zinda hai", "stree", "stree 2", "bhediya",
-        "munjya", "animal", "kabir singh", "gadar", "gadar 2", "drishyam",
-        "drishyam 2", "andhadhun", "gangs of wasseypur", "lagaan", "swades",
-        "chak de! india", "chak de india", "dilwale dulhania le jayenge",
-        "kabhi khushi kabhie gham", "kuch kuch hota hai", "kal ho naa ho",
-        "my name is khan", "don", "don 2", "zindagi na milegi dobara",
-        "dil chahta hai", "rang de basanti", "taare zameen par", "barfi!",
-        "barfi", "queen", "kahaani", "tumbbad", "uri: the surgical strike",
-        "uri the surgical strike", "shershaah", "sardar udham", "12th fail",
-        "laapataa ladies", "rockstar", "tamasha", "yeh jawaani hai deewani",
-        "sanju", "padmaavat", "bajirao mastani", "ram-leela", "gangubai kathiawadi",
-        "heeramandi", "brahmastra", "bhool bhulaiyaa", "bhool bhulaiyaa 2",
-        "bhool bhulaiyaa 3", "hera pheri", "phir hera pheri", "welcome",
-        "singham", "simmba", "sooryavanshi", "golmaal", "dhoom", "dhoom 2",
-        "dhoom 3", "krish", "krrish", "krrish 3", "koi... mil gaya",
-        "bhaag milkha bhaag", "mary kom", "ms dhoni", "m.s. dhoni: the untold story",
-        "chhichhore", "super 30", "kesari", "toilet: ek prem katha", "pad man",
-        "airlift", "special 26", "baby", "omg", "omg 2", "pk", "raazi",
-        "gully boy", "article 15", "badhaai ho", "bala", "dream girl",
-        "ludo", "mimi", " Sardar Udham", "kill", "fighter", "dunki", "salaar",
-        "omg", "made in heaven", "bambai meri jaan", "guns & gulabs",
-        "the railway men", "kohrra", "cat", "jubilee", "Dahaad", "farzi",
-        "taaza khabar", "campus diaries", "flames", "hostel daze", "pitchers",
-        "tvf pitchers", "permanent roommates", "tripling", " Yeh Meri Family",
-        "breathe", "inside edge", "four more shots please", "bandaa",
-        "hai jawani toh ishq hona hai"
-    )
-
-    private val VERIFIED_PAN_INDIA_HINDI_DUB_ORIGINS = mapOf(
-        "rrr" to "Telugu",
-        "baahubali" to "Telugu",
-        "baahubali: the beginning" to "Telugu",
-        "baahubali 2: the conclusion" to "Telugu",
-        "baahubali 2" to "Telugu",
-        "pushpa: the rise" to "Telugu",
-        "pushpa" to "Telugu",
-        "pushpa 2" to "Telugu",
-        "pushpa: the rule" to "Telugu",
-        "kalki 2898 ad" to "Telugu",
-        "salaar: part 1 - ceasefire" to "Telugu",
-        "hanu-man" to "Telugu",
-        "hanuman" to "Telugu",
-        "karthikeya 2" to "Telugu",
-        "sita ramam" to "Telugu",
-        "major" to "Telugu",
-        "eega" to "Telugu",
-        "magadheera" to "Telugu",
-        "saaho" to "Telugu",
-        "radhe shyam" to "Telugu",
-        "adipurush" to "Hindi",
-        "devara" to "Telugu",
-        "kgf" to "Kannada",
-        "k.g.f: chapter 1" to "Kannada",
-        "k.g.f: chapter 2" to "Kannada",
-        "kgf chapter 1" to "Kannada",
-        "kgf chapter 2" to "Kannada",
-        "kantara" to "Kannada",
-        "777 charlie" to "Kannada",
-        "vikrant rona" to "Kannada",
-        "vikram" to "Tamil",
-        "leo" to "Tamil",
-        "jailer" to "Tamil",
-        "master" to "Tamil",
-        "kaithi" to "Tamil",
-        "ponniyin selvan" to "Tamil",
-        "ponniyin selvan: part i" to "Tamil",
-        "ponniyin selvan: part ii" to "Tamil",
-        "2.0" to "Tamil",
-        "enthiran" to "Tamil",
-        "sivaji" to "Tamil",
-        "indian 2" to "Tamil",
-        "goat" to "Tamil",
-        "the greatest of all time" to "Tamil",
-        "mersal" to "Tamil",
-        "bigil" to "Tamil",
-        "thuppakki" to "Tamil",
-        "ghajini" to "Hindi",
-        "manjummel boys" to "Malayalam",
-        "2018" to "Malayalam",
-        "premam" to "Malayalam",
-        "bangalore days" to "Malayalam",
-        "lucifer" to "Malayalam",
-        "kurup" to "Malayalam",
-        "minnal murali" to "Malayalam",
-        "aavesham" to "Malayalam",
-        "bramayugam" to "Malayalam"
-    )
-
-    private val VERIFIED_ANIME_TITLES = setOf(
-        "attack on titan", "shingeki no kyojin", "naruto", "naruto: shippuden",
-        "naruto shippuden", "one piece", "demon slayer", "kimetsu no yaiba",
-        "demon slayer: kimetsu no yaiba", "jujutsu kaisen", "death note",
-        "dragon ball", "dragon ball z", "dragon ball super", "bleach",
-        "hunter x hunter", "fullmetal alchemist", "fullmetal alchemist: brotherhood",
-        "my hero academia", "boku no hero academia", "chainsaw man",
-        "solo leveling", "tokyo ghoul", "tokyo revengers", "vinland saga",
-        "cowboy bebop", "neon genesis evangelion", "steins;gate", "code geass",
-        "one punch man", "one-punch man", "mob psycho 100", "spy x family",
-        "frieren", "frieren: beyond journey's end", "black clover", "fairy tail",
-        "blue lock", "haikyu!!", "haikyuu", "kuroko's basketball", "Slam Dunk",
-        "monster", "berserk", "parasyte", "erased", "your lie in april",
-        "violet evergarden", "cyberpunk: edgerunners", "devilman crybaby",
-        "Lookism", "baki", "kengan ashura", "record of ragnarok",
-        "spirited away", "your name", "your name.", "kimi no na wa",
-        "princess mononoke", "howl's moving castle", "my neighbor totoro",
-        "grave of the fireflies", "akira", "weathering with you", "suzume",
-        "a silent voice", "koe no katachi", "ghost in the shell", "paprika",
-        "perfect blue", "the boy and the heron", "ponyo", "kikis delivery service",
-        "kiki's delivery service", "castle in the sky", "nausicaa", "boruto",
-        "pokemon", "pokémon", "digimon", "sailor moon", "inuyasha", "yu yu hakusho",
-        "gintama", "jojo's bizarre adventure", "dr. stone", "fire force",
-        "the promised neverland", "assassination classroom", "overlord",
-        "re:zero", "sword art online", "no game no life", "Made in Abyss",
-        "mushoku tensei", "dandadan", "kaiju no. 8", "hell's paradise"
-    )
-
-    private val VERIFIED_HINDI_DUB_HOLLYWOOD_KEYWORDS = listOf(
-        "avengers", "spider-man", "spider man", "iron man", "captain america",
-        "thor", "black panther", "doctor strange", "guardians of the galaxy",
-        "deadpool", "logan", "x-men", "venom", "batman", "the dark knight",
-        "joker", "aquaman", "justice league", "man of steel", "wonder woman",
-        "inception", "interstellar", "tenet", "dunkirk", "avatar",
-        "titanic", "jurassic", "fast & furious", "furious 7", "fast x",
-        "hobbs & shaw", "mission: impossible", "john wick", "the matrix",
-        "harry potter", "lord of the rings", "the hobbit", "pirates of the caribbean",
-        "transformers", "godzilla", "kong", "dune", "mad max", "gladiator",
-        "jumanji", "uncharted", "extraction", "red notice", "the gray man",
-        "stranger things", "money heist", "la casa de papel", "squid game",
-        "wednesday", "the witcher", "the boys", "house of the dragon",
-        "game of thrones", "THE LORD OF THE RINGS: THE RINGS OF POWER",
-        "loki", "wandavision", "moon knight", "daredevil", "peaky blinders",
-        "breaking bad", "narcos", "dark", "all of us are dead", "alice in borderland"
-    )
-
     fun normalizeLanguageToken(rawToken: String?): String? {
-        val clean = rawToken.orEmpty().trim().lowercase()
+        val raw = rawToken.orEmpty().trim().lowercase()
+        if (raw.isBlank() || raw == "und" || raw == "unknown" || raw == "null") return null
+        // Never treat subtitle/caption descriptors as spoken audio languages
+        if (raw.contains("subtitle") || raw.contains("caption") ||
+            Regex("""\b(sub|subs|cc|sdh|srt|vtt)\b""").containsMatchIn(raw)
+        ) {
+            return null
+        }
+        val clean = raw
+            .substringBefore(" ")
+            .substringBefore("·")
             .substringBefore("-")
             .substringBefore("_")
             .trim()
-        if (clean.isBlank() || clean == "und" || clean == "unknown" || clean == "null") return null
         return when (clean) {
             "hi", "hin", "hindi", "हिन्दी", "हिंदी" -> "Hindi"
             "en", "eng", "english" -> "English"
@@ -204,11 +89,11 @@ object AudioLanguageResolver {
         rawLanguage: String?,
         rawCountry: String?,
         genres: List<String> = emptyList(),
-        hasImdbId: Boolean = true,
-        rating: Double = 0.0,
-        title: String? = null,
-        description: String? = null,
-        isHindiCatalogContext: Boolean = false,
+        @Suppress("UNUSED_PARAMETER") hasImdbId: Boolean = true,
+        @Suppress("UNUSED_PARAMETER") rating: Double = 0.0,
+        @Suppress("UNUSED_PARAMETER") title: String? = null,
+        @Suppress("UNUSED_PARAMETER") description: String? = null,
+        @Suppress("UNUSED_PARAMETER") isHindiCatalogContext: Boolean = false,
         isAnimeCatalogContext: Boolean = false,
         spokenLanguages: List<String> = emptyList(),
         originCountries: List<String> = emptyList()
@@ -228,39 +113,9 @@ object AudioLanguageResolver {
             .map { it.trim().lowercase() }
             .filter { it.isNotBlank() }
 
-        val titleClean = title.orEmpty().trim().lowercase()
-        val titleBase = titleClean.substringBefore(" (").substringBefore(" -").trim()
-        val descLower = description.orEmpty().lowercase()
-
-        val isKnownAnimeTitle = titleClean in VERIFIED_ANIME_TITLES ||
-            titleBase in VERIFIED_ANIME_TITLES ||
-            VERIFIED_ANIME_TITLES.any { anime ->
-                anime.length >= 6 && (titleClean.startsWith("$anime:") || titleClean.startsWith("$anime "))
-            }
         val isAnime = isAnimeCatalogContext ||
-            genres.any { it.equals("Anime", ignoreCase = true) } ||
-            isKnownAnimeTitle
+            genres.any { it.equals("Anime", ignoreCase = true) }
 
-        val panIndiaOrigin = VERIFIED_PAN_INDIA_HINDI_DUB_ORIGINS[titleClean]
-            ?: VERIFIED_PAN_INDIA_HINDI_DUB_ORIGINS[titleBase]
-            ?: VERIFIED_PAN_INDIA_HINDI_DUB_ORIGINS.entries.firstOrNull { (k, _) ->
-                k.length >= 5 && (titleClean.startsWith("$k:") || titleClean.startsWith("$k "))
-            }?.value
-
-        val isKnownHindiNative = titleClean in VERIFIED_HINDI_NATIVE_TITLES ||
-            titleBase in VERIFIED_HINDI_NATIVE_TITLES ||
-            VERIFIED_HINDI_NATIVE_TITLES.any { h ->
-                h.length >= 6 && (titleClean.startsWith("$h:") || titleClean.startsWith("$h "))
-            }
-
-        val hasIndianScriptOrKeyword = descLower.contains("bollywood") ||
-            descLower.contains("hindi") ||
-            descLower.contains("mumbai") ||
-            titleClean.contains("(hindi)") ||
-            titleClean.contains("[hindi]") ||
-            titleClean.contains("hindi dubbed")
-
-        val isIndianCountry = countryList.any { it == "in" || it == "ind" || it.contains("india") }
         val isKoreanCountry = countryList.any { it == "kr" || it == "kor" || it.contains("korea") }
         val isJapaneseCountry = countryList.any { it == "jp" || it == "jpn" || it.contains("japan") }
         val isSpanishCountry = countryList.any { it == "es" || it == "mx" || it.contains("spain") || it.contains("mexico") }
@@ -273,10 +128,7 @@ object AudioLanguageResolver {
 
         val firstLang = langTokens.firstOrNull()
         val detectedOrigin = when {
-            "Hindi" in langTokens -> "Hindi"
-            panIndiaOrigin != null -> panIndiaOrigin
-            isKnownHindiNative -> "Hindi"
-            firstLang != null && firstLang != "English" -> firstLang
+            firstLang != null -> firstLang
             isKoreanCountry -> "Korean"
             isJapaneseCountry || isAnime -> "Japanese"
             isSpanishCountry -> "Spanish"
@@ -286,37 +138,23 @@ object AudioLanguageResolver {
             isItalianCountry -> "Italian"
             isPortugueseCountry -> "Portuguese"
             isChineseCountry -> "Chinese"
-            isIndianCountry || isHindiCatalogContext || hasIndianScriptOrKeyword -> "Hindi"
-            firstLang != null -> firstLang
             else -> "English"
         }
 
-        val isMajorHindiDubBlockbuster = titleClean.isNotBlank() &&
-            VERIFIED_HINDI_DUB_HOLLYWOOD_KEYWORDS.any { kw ->
-                titleClean.contains(kw, ignoreCase = true)
-            }
-
-        val hasVerifiedHindi = detectedOrigin == "Hindi" ||
-            "Hindi" in allVerifiedLangs ||
-            panIndiaOrigin != null ||
-            isKnownHindiNative ||
-            isHindiCatalogContext ||
-            hasIndianScriptOrKeyword ||
-            isMajorHindiDubBlockbuster
+        // Strict truthfulness rule: Hindi is ONLY confirmed when verified spoken/original
+        // language metadata explicitly includes Hindi. Never guess from title, country, or subtitles.
+        val hasVerifiedHindi = "Hindi" in allVerifiedLangs
+        val hasVerifiedEnglish = "English" in allVerifiedLangs || detectedOrigin == "English"
 
         val finalSpoken = buildList {
-            if (hasVerifiedHindi) add("Hindi")
-            add(detectedOrigin)
             allVerifiedLangs.forEach { add(it) }
+            if (detectedOrigin !in allVerifiedLangs) add(detectedOrigin)
         }.distinct()
 
-        val badge = when {
-            detectedOrigin == "Hindi" -> "HINDI"
-            hasVerifiedHindi && detectedOrigin == "English" -> "HINDI · ENG"
-            hasVerifiedHindi -> "HINDI · ${detectedOrigin.take(3).uppercase()}"
-            detectedOrigin == "English" -> "ENG"
-            else -> detectedOrigin.uppercase()
-        }
+        val badge = resolveStrictAudioBadge(
+            hasHindi = hasVerifiedHindi,
+            hasEnglish = hasVerifiedEnglish
+        )
 
         return ResolvedAudioMetadata(
             originalLanguage = detectedOrigin,
@@ -324,6 +162,26 @@ object AudioLanguageResolver {
             isHindiDubbed = hasVerifiedHindi,
             spokenLanguages = finalSpoken
         )
+    }
+
+    /**
+     * Truthful card/hero audio badge:
+     * - `"Hindi Dubbed"` ONLY when Hindi audio is confirmed.
+     * - `"Original Audio"` otherwise (never guesses Hindi).
+     */
+    fun resolveStrictAudioBadge(hasHindi: Boolean, @Suppress("UNUSED_PARAMETER") hasEnglish: Boolean = false): String =
+        if (hasHindi) AudioTrackStatus.HINDI_DUBBED.displayLabel else AudioTrackStatus.ORIGINAL_AUDIO.displayLabel
+
+    fun normalizeStrictAudioBadge(rawBadge: String?, originalLanguage: String? = null, isHindiDubbed: Boolean = false): String {
+        val raw = rawBadge.orEmpty().trim()
+        val orig = originalLanguage.orEmpty().trim()
+        val hasHindi = isHindiDubbed ||
+            orig.equals("hindi", ignoreCase = true) ||
+            raw.equals(AudioTrackStatus.HINDI_DUBBED.displayLabel, ignoreCase = true) ||
+            raw.equals(AudioTrackStatus.HINDI_SELECTED.displayLabel, ignoreCase = true) ||
+            raw.equals(AudioTrackStatus.HINDI_AVAILABLE.displayLabel, ignoreCase = true) ||
+            raw.equals("Hindi", ignoreCase = true)
+        return resolveStrictAudioBadge(hasHindi = hasHindi)
     }
 }
 
@@ -425,29 +283,37 @@ data class MediaItem(
     val attributionNote: String? = null,
     val animeMetadata: AnimeExtendedMetadata? = null,
     val isHindiDubbed: Boolean = false,
-    val audioBadge: String = "ENG",
+    val audioBadge: String = "Original Audio",
     val originalLanguage: String = "English",
-    val spokenLanguages: List<String> = emptyList(),
-    val contentApiSubjectId: String? = null,
-    val contentApiDetailPath: String? = null,
-    val contentApiDubs: List<Pair<String, String>> = emptyList(),
-    val contentApiHasResource: Boolean? = null
+    val spokenLanguages: List<String> = emptyList()
 ) {
     /**
-     * Strict provider ID isolation:
-     * Only IMDb (tt...) or verified TMDB numeric IDs can represent cross-provider TMDB/Nxsha IDs.
-     * Never misinterpret aniListId or tvMazeId as a TMDB ID.
+     * Strict Nxsha provider ID resolution:
+     * Only TMDb numeric IDs or IMDb (`tt...`) IDs are valid for Nxsha Embed API:
+     *   https://nxsha.space/embed/movie/{ID}
+     *   https://nxsha.space/embed/tv/{ID}/{SEASON}/{EPISODE}
+     * Never misinterpret aniListId or tvMazeId as a TMDb/IMDb ID.
      */
+    val nxshaContentId: String?
+        get() {
+            val cleanTmdb = tmdbId?.trim()?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            if (cleanTmdb != null) return cleanTmdb
+            val cleanImdb = imdbId?.trim()?.takeIf { it.startsWith("tt") && it.length > 3 }
+            if (cleanImdb != null) return cleanImdb
+            val idTrim = id.trim()
+            return when {
+                idTrim.startsWith("tt") && idTrim.length > 3 -> idTrim
+                idTrim.startsWith("tmdb_") -> idTrim.removePrefix("tmdb_").takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                idTrim.isNotBlank() && idTrim.all(Char::isDigit) -> idTrim
+                else -> null
+            }
+        }
+
     val resolvedExternalId: String
-        get() = imdbId?.takeIf { it.isNotBlank() }
-            ?: tmdbId?.takeIf { it.isNotBlank() }
-            ?: id
+        get() = nxshaContentId ?: id
 
     val hasNxshaPlayableId: Boolean
-        get() = !imdbId.isNullOrBlank() || !tmdbId.isNullOrBlank()
-
-    val hasContentApiPlayable: Boolean
-        get() = !contentApiSubjectId.isNullOrBlank() && contentApiHasResource != false
+        get() = !nxshaContentId.isNullOrBlank()
 
     val mediaKey: String
         get() {
@@ -538,7 +404,8 @@ data class PlaybackServer(
     val headers: Map<String, String> = emptyMap(),
     val isAuthorized: Boolean = true,
     val statusNote: String? = null,
-    val isPrimaryMirror: Boolean = true
+    val isPrimaryMirror: Boolean = true,
+    val supportsDownload: Boolean = false
 )
 
 enum class ServerHealthStatus {
@@ -648,7 +515,8 @@ data class DownloadOption(
     val isDirectFile: Boolean,
     val fallbackUrl: String = "",
     val mimeType: String = "video/mp4",
-    val isAuthorizedDirect: Boolean = isDirectFile
+    val isAuthorizedDirect: Boolean = isDirectFile,
+    val isNxshaInPlayerDownload: Boolean = false
 )
 
 enum class DownloadState {
@@ -678,7 +546,7 @@ data class DownloadRecord(
     val episodeTitle: String = "",
     val resolution: String = "480p",
     val audioLabel: String = "Hindi",
-    val providerName: String = "LUMTV",
+    val providerName: String = "Nxsha",
     val downloadUrl: String = "",
     val fallbackUrl: String = "",
     val isDirectFile: Boolean = false,
@@ -861,11 +729,13 @@ sealed interface AuthSession {
 
 data class UserPreferences(
     val autoPlayNextEpisode: Boolean = true,
+    val autoAudioSelectionEnabled: Boolean = true,
     val preferredAudioLanguage: String = "hi",
     val fallbackAudioLanguage: String = "en",
-    val preferredStreamQuality: String = "Auto",
-    val dataSaverEnabled: Boolean = true,
-    val preferredMaxQuality: String = "480p",
+    val preferredSubtitleLanguage: String = "en",
+    val preferredStreamQuality: String = "480p",
+    val dataSaverEnabled: Boolean = false,
+    val preferredMaxQuality: String = "1080p",
     val autoSourceSelection: Boolean = true,
     val autoProviderFallback: Boolean = true,
     val preferredServerPriority: String = "auto_hindi_first",
@@ -875,7 +745,11 @@ data class UserPreferences(
     val downloadStorageTarget: DownloadStorageTarget = DownloadStorageTarget.APP_PRIVATE,
     val watchmodeEnabled: Boolean = false,
     val preferredProvider: String = "nxsha",
-    val subtitlesDefaultEnabled: Boolean = false,
+    val preferredNxshaServer: String = "",
+    val nxshaOneServerOnly: Boolean = false,
+    val nxshaDisableDownloadButton: Boolean = true,
+    val nxshaDisableAppAd: Boolean = true,
+    val subtitlesDefaultEnabled: Boolean = true,
     val darkThemeMode: String = "dark",
     val recentSearches: List<String> = emptyList(),
     val recentSearchedItems: List<MediaItem> = emptyList()

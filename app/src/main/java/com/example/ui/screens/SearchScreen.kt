@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,6 +36,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +88,63 @@ import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+internal object SearchFilterOptions {
+    val types = listOf("All", "Movies", "Web Series")
+    val languages = listOf("All", "Hindi", "English", "Korean", "Japanese", "Tamil", "Telugu", "Spanish")
+    val genres = listOf("All", "Action", "Thriller", "Comedy", "Drama", "Sci-Fi", "Horror", "Mystery", "Anime")
+    val years = listOf("All", "2025+", "2024", "2020-2023", "Classic")
+}
+
+internal fun filterSearchCatalog(
+    items: List<MediaItem>,
+    typeFilter: String = "All",
+    languageFilter: String = "All",
+    genreFilter: String = "All",
+    yearFilter: String = "All"
+): List<MediaItem> {
+    return items.filter { item ->
+        val matchesType = when (typeFilter) {
+            "Movies" -> item.mediaType == MediaType.MOVIE
+            "Web Series" -> item.mediaType == MediaType.SERIES
+            else -> true
+        }
+        val matchesLang = when {
+            languageFilter == "All" -> true
+            languageFilter.equals("Hindi", ignoreCase = true) ->
+                item.isHindiDubbed ||
+                    item.audioBadge.contains("Hindi", ignoreCase = true) ||
+                    item.originalLanguage.equals("hi", ignoreCase = true) ||
+                    item.originalLanguage.equals("hindi", ignoreCase = true) ||
+                    item.spokenLanguages.any { it.contains("Hindi", ignoreCase = true) }
+            else -> {
+                val codePrefix = languageFilter.take(2)
+                item.originalLanguage.equals(languageFilter, ignoreCase = true) ||
+                    item.originalLanguage.equals(codePrefix, ignoreCase = true) ||
+                    item.audioBadge.contains(languageFilter, ignoreCase = true) ||
+                    item.spokenLanguages.any { it.contains(languageFilter, ignoreCase = true) }
+            }
+        }
+        val matchesGenre = when {
+            genreFilter == "All" -> true
+            genreFilter.equals("Anime", ignoreCase = true) ->
+                item.genres.any { it.contains("Anim", ignoreCase = true) } ||
+                    item.originalLanguage.equals("ja", ignoreCase = true)
+            genreFilter.equals("Sci-Fi", ignoreCase = true) ->
+                item.genres.any { it.contains("Sci-Fi", ignoreCase = true) || it.contains("Science", ignoreCase = true) }
+            else -> item.genres.any { it.contains(genreFilter, ignoreCase = true) }
+        }
+        val yearNum = item.releaseYear.take(4).toIntOrNull() ?: 0
+        val matchesYear = when (yearFilter) {
+            "2025+" -> yearNum >= 2025
+            "2024" -> yearNum == 2024
+            "2020-2023" -> yearNum in 2020..2023
+            "Classic" -> yearNum in 1900..2019
+            else -> true
+        }
+        matchesType && matchesLang && matchesGenre && matchesYear
+    }
+}
+
 @Composable
 fun SearchScreen(
     query: String,
@@ -93,6 +155,7 @@ fun SearchScreen(
     recentSearches: List<String>,
     recentSearchedItems: List<MediaItem>,
     categories: List<MediaCategory>,
+    catalogPool: List<MediaItem> = emptyList(),
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
     onRemoveRecentSearch: (String) -> Unit,
@@ -105,7 +168,21 @@ fun SearchScreen(
 ) {
     val focusManager = LocalFocusManager.current
     var showHints by remember { mutableStateOf(true) }
-    var resultFilter by remember { mutableStateOf("All") }
+    var typeFilter by remember { mutableStateOf("All") }
+    var languageFilter by remember { mutableStateOf("All") }
+    var genreFilter by remember { mutableStateOf("All") }
+    var yearFilter by remember { mutableStateOf("All") }
+    var filtersExpanded by remember { mutableStateOf(false) }
+
+    val activeFilterCount = remember(typeFilter, languageFilter, genreFilter, yearFilter) {
+        listOf(typeFilter, languageFilter, genreFilter, yearFilter).count { it != "All" }
+    }
+    val resetAllFilters = {
+        typeFilter = "All"
+        languageFilter = "All"
+        genreFilter = "All"
+        yearFilter = "All"
+    }
 
     Column(
         modifier = modifier
@@ -184,9 +261,188 @@ fun SearchScreen(
                     .fillMaxWidth()
                     .testTag("search_input_field")
             )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Primary Type Filters + Expandable Language / Genre / Year Filters
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(SearchFilterOptions.types) { option ->
+                    val active = typeFilter == option
+                    Surface(
+                        onClick = { typeFilter = option },
+                        shape = CircleShape,
+                        color = if (active) LumGold else CardSurface,
+                        border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier.testTag("search_type_${option.lowercase().replace(" ", "_")}")
+                    ) {
+                        Text(
+                            text = option,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (active) Color.White else TextPrimary,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+                item {
+                    val moreCount = listOf(languageFilter, genreFilter, yearFilter).count { it != "All" }
+                    Surface(
+                        onClick = { filtersExpanded = !filtersExpanded },
+                        shape = CircleShape,
+                        color = if (filtersExpanded || moreCount > 0) LumGold.copy(alpha = 0.18f) else CardSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (filtersExpanded || moreCount > 0) LumGold else SubtleBorder
+                        ),
+                        modifier = Modifier.testTag("search_filters_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Toggle filters",
+                                tint = if (filtersExpanded || moreCount > 0) LumGold else TextSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (moreCount > 0) "Filters ($moreCount)" else "Filters",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (filtersExpanded || moreCount > 0) LumGold else TextPrimary
+                            )
+                        }
+                    }
+                }
+                if (activeFilterCount > 0) {
+                    item {
+                        TextButton(
+                            onClick = resetAllFilters,
+                            modifier = Modifier.testTag("search_clear_filters_button")
+                        ) {
+                            Text("Reset", color = LumGold, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = filtersExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SearchFilterChipStrip(
+                        label = "Language",
+                        options = SearchFilterOptions.languages,
+                        selected = languageFilter,
+                        testTagPrefix = "search_lang",
+                        onSelect = { languageFilter = it }
+                    )
+                    SearchFilterChipStrip(
+                        label = "Genre",
+                        options = SearchFilterOptions.genres,
+                        selected = genreFilter,
+                        testTagPrefix = "search_genre",
+                        onSelect = { genreFilter = it }
+                    )
+                    SearchFilterChipStrip(
+                        label = "Year",
+                        options = SearchFilterOptions.years,
+                        selected = yearFilter,
+                        testTagPrefix = "search_year",
+                        onSelect = { yearFilter = it }
+                    )
+                }
+            }
         }
 
-        if (query.isBlank()) {
+        if (query.isBlank() && activeFilterCount > 0) {
+            val filteredCatalog = remember(
+                catalogPool,
+                typeFilter,
+                languageFilter,
+                genreFilter,
+                yearFilter
+            ) {
+                filterSearchCatalog(
+                    items = catalogPool,
+                    typeFilter = typeFilter,
+                    languageFilter = languageFilter,
+                    genreFilter = genreFilter,
+                    yearFilter = yearFilter
+                ).distinctBy { it.mediaKey }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${filteredCatalog.size} matching title${if (filteredCatalog.size == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary
+                )
+                TextButton(onClick = resetAllFilters) {
+                    Text("Clear Filters", color = LumGold)
+                }
+            }
+            if (filteredCatalog.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Text(
+                            text = "No matching titles",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Try adjusting language, genre, or year filters.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(
+                            onClick = resetAllFilters,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White)
+                        ) {
+                            Text("Reset Filters", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 114.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("search_filtered_catalog_grid")
+                ) {
+                    items(filteredCatalog, key = { it.mediaKey }) { item ->
+                        val transitionKey = "poster_search_filter_${item.mediaKey}"
+                        PosterCard(
+                            media = item,
+                            transitionKey = transitionKey,
+                            onClick = { onItemClick(item, transitionKey) }
+                        )
+                    }
+                }
+            }
+        } else if (query.isBlank()) {
             val hasRecentHistory = recentSearchedItems.isNotEmpty() || recentSearches.isNotEmpty()
 
             LazyVerticalGrid(
@@ -474,12 +730,20 @@ fun SearchScreen(
                     }
 
                     is UiState.Success -> {
-                        val filteredResults = remember(searchState.data, resultFilter) {
-                            when (resultFilter) {
-                                "Films" -> searchState.data.filter { it.mediaType == MediaType.MOVIE }
-                                "Series" -> searchState.data.filter { it.mediaType == MediaType.SERIES }
-                                else -> searchState.data
-                            }
+                        val filteredResults = remember(
+                            searchState.data,
+                            typeFilter,
+                            languageFilter,
+                            genreFilter,
+                            yearFilter
+                        ) {
+                            filterSearchCatalog(
+                                items = searchState.data,
+                                typeFilter = typeFilter,
+                                languageFilter = languageFilter,
+                                genreFilter = genreFilter,
+                                yearFilter = yearFilter
+                            ).distinctBy { it.mediaKey }
                         }
 
                         if (searchState.data.isEmpty()) {
@@ -502,52 +766,42 @@ fun SearchScreen(
                                 }
                             }
                         } else {
-                            // Minimal Type Filter + Result Count Row
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                listOf("All", "Films", "Series").forEach { filterOption ->
-                                    val active = resultFilter == filterOption
-                                    Surface(
-                                        onClick = { resultFilter = filterOption },
-                                        shape = CircleShape,
-                                        color = if (active) LumGold else CardSurface,
-                                        border = if (active) null else BorderStroke(1.dp, SubtleBorder)
-                                    ) {
-                                        Text(
-                                            text = filterOption,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                                            ),
-                                            color = if (active) Color.White else TextPrimary,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.weight(1f))
                                 Text(
                                     text = "${filteredResults.size} found",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary
                                 )
+                                if (activeFilterCount > 0) {
+                                    TextButton(onClick = resetAllFilters) {
+                                        Text("Clear Filters", color = LumGold)
+                                    }
+                                }
                             }
 
                             if (filteredResults.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "No $resultFilter matching \"$query\"",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TextSecondary
-                                    )
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = "No results matching selected filters",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextSecondary
+                                        )
+                                        if (activeFilterCount > 0) {
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            TextButton(onClick = resetAllFilters) {
+                                                Text("Reset Filters", color = LumGold)
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
-                                val uniqueResults = remember(filteredResults) {
-                                    filteredResults.distinctBy { it.mediaKey }
-                                }
                                 LazyVerticalGrid(
                                     columns = GridCells.Adaptive(minSize = 114.dp),
                                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 28.dp),
@@ -557,7 +811,7 @@ fun SearchScreen(
                                         .fillMaxSize()
                                         .testTag("search_results_grid")
                                 ) {
-                                    items(uniqueResults, key = { it.mediaKey }) { item ->
+                                    items(filteredResults, key = { it.mediaKey }) { item ->
                                         val transitionKey = "poster_search_${item.mediaKey}"
                                         PosterCard(
                                             media = item,
@@ -763,6 +1017,48 @@ private fun SmartSearchHintRow(
                 tint = TextSecondary,
                 modifier = Modifier.size(17.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun SearchFilterChipStrip(
+    label: String,
+    options: List<String>,
+    selected: String,
+    testTagPrefix: String,
+    onSelect: (String) -> Unit
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        item {
+            Text(
+                text = "$label:",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = TextSecondary,
+                modifier = Modifier.padding(end = 4.dp)
+            )
+        }
+        items(options) { option ->
+            val active = option == selected
+            Surface(
+                onClick = { onSelect(option) },
+                shape = CircleShape,
+                color = if (active) LumGold else CardSurface,
+                border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier.testTag("${testTagPrefix}_${option.lowercase().replace(" ", "_")}")
+            ) {
+                Text(
+                    text = option,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = if (active) Color.White else TextPrimary,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                )
+            }
         }
     }
 }

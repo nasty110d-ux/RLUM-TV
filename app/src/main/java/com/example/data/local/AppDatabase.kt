@@ -4,16 +4,19 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * Local Room database strictly scoped to Offline Library downloads and Continue Watching resume state.
+ * Preserves user downloads and watch history across upgrades via explicit schema migrations.
  */
 @Database(
     entities = [
         OfflineDownloadEntity::class,
         ContinueWatchingEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -23,6 +26,18 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         private const val DATABASE_NAME = "lumtv_offline.db"
+
+        /**
+         * Adds `providerId` to `offline_downloads` so expired URLs are refreshed exclusively
+         * through the provider that originally supplied the download, without losing user data.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE offline_downloads ADD COLUMN providerId TEXT NOT NULL DEFAULT 'nxsha'"
+                )
+            }
+        }
 
         @Volatile
         private var instance: AppDatabase? = null
@@ -34,7 +49,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { instance = it }
             }

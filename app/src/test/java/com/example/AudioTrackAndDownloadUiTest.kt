@@ -52,7 +52,7 @@ class AudioTrackAndDownloadUiTest {
         )
         assertTrue(tmdbHindiMovie.isHindiDubbed)
         assertEquals("Hindi", tmdbHindiMovie.originalLanguage)
-        assertEquals("HINDI", tmdbHindiMovie.audioBadge)
+        assertEquals("Hindi Dubbed", tmdbHindiMovie.audioBadge)
 
         val multiSpokenHindi = AudioLanguageResolver.resolve(
             rawLanguage = "en",
@@ -79,17 +79,20 @@ class AudioTrackAndDownloadUiTest {
         )
         assertFalse(pureEnglish.isHindiDubbed)
         assertEquals("English", pureEnglish.originalLanguage)
+        assertEquals("Original Audio", pureEnglish.audioBadge)
     }
 
     @Test
-    fun `PlaybackProvider maps ISO 639-2 and BCP-47 tags and includes truthful spokenLanguages`() {
+    fun `PlaybackProvider maps ISO 639-2 and BCP-47 tags to clean Hindi English Original Audio policy`() {
         val provider = PlaybackProvider()
         assertEquals("hi", provider.mapLanguageNameToCode("hin"))
         assertEquals("hi", provider.mapLanguageNameToCode("hi-IN"))
-        assertEquals("ja", provider.mapLanguageNameToCode("jpn"))
+        assertEquals("en", provider.mapLanguageNameToCode("eng"))
+        assertEquals("default", provider.mapLanguageNameToCode("jpn"))
         assertEquals("Hindi", provider.resolveAudioTrackLabel("hin"))
         assertEquals("Hindi", provider.resolveAudioTrackLabel("hi-IN"))
-        assertEquals("Japanese", provider.resolveAudioTrackLabel("jpn"))
+        assertEquals("English", provider.resolveAudioTrackLabel("eng"))
+        assertEquals("Original Audio", provider.resolveAudioTrackLabel("jpn"))
 
         val item = MediaItem(
             id = "991",
@@ -108,6 +111,7 @@ class AudioTrackAndDownloadUiTest {
         val options = provider.resolveTruthfulAudioOptionsForMedia(item)
         assertTrue(options.any { it.first == "hi" && it.second == "Hindi" })
         assertTrue(options.any { it.first == "en" && it.second == "English" })
+        assertTrue(options.any { it.first == "default" && it.second == "Original Audio" })
         assertEquals("hi", provider.resolveAvailableAudioCodeForMedia(item, "hi"))
     }
 

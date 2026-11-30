@@ -28,13 +28,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PersonOutline
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,9 +69,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import com.example.BuildConfig
 import com.example.data.firebase.onGoogleSignInClicked
+import com.example.data.playback.NxshaProvider
 import com.example.data.playback.PlaybackProvider
+import com.example.domain.provider.ProviderHealthCheck
+import com.example.domain.provider.ProviderHealthStatus
 import com.example.model.AuthSession
+import com.example.model.DownloadRecord
 import com.example.model.DownloadStorageTarget
 import com.example.model.GuestAvatars
 import com.example.model.UserPreferences
@@ -87,13 +97,19 @@ import com.example.ui.theme.TextSecondary
 fun SettingsScreen(
     authSession: AuthSession,
     preferences: UserPreferences,
+    downloadsStorageBytes: Long = 0L,
+    downloadsCount: Int = 0,
+    providerHealthChecks: Map<String, ProviderHealthCheck> = emptyMap(),
     onGoogleSignInSuccess: () -> Unit,
     onSignOut: () -> Unit,
     onSelectGuestAvatar: (String) -> Unit,
     onSelectAudioLanguage: (String) -> Unit,
+    onSelectSubtitleLanguage: (String) -> Unit = {},
+    onSelectPreferredProvider: (String) -> Unit = {},
     onSelectStreamQuality: (String) -> Unit,
     onToggleDataSaver: (Boolean) -> Unit,
     onSelectMaxQuality: (String) -> Unit,
+    onToggleAutoAudioSelection: (Boolean) -> Unit = {},
     onToggleAutoSourceSelection: (Boolean) -> Unit,
     onToggleAutoProviderFallback: (Boolean) -> Unit,
     onToggleAutoPlayNextEpisode: (Boolean) -> Unit,
@@ -101,6 +117,7 @@ fun SettingsScreen(
     onSelectDownloadStorageTarget: (DownloadStorageTarget) -> Unit,
     onToggleWatchmode: (Boolean) -> Unit,
     onOpenProviderSettings: () -> Unit,
+    onClearCache: () -> Unit = {},
     onClearWatchHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -111,6 +128,8 @@ fun SettingsScreen(
 
     var isLinking by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
+    var showClearCacheDialog by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
 
     val activePreset = remember(preferences.guestAvatarId) {
         GuestAvatars.byId(preferences.guestAvatarId)
@@ -340,7 +359,7 @@ fun SettingsScreen(
             }
         }
 
-        // Default Audio Language
+        // Default Audio & Subtitle Languages
         item(key = "settings_audio_section") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -370,6 +389,47 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Subtitles,
+                        contentDescription = null,
+                        tint = LumGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Preferred Subtitles",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary
+                    )
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val subChoices = PlaybackProvider.SUPPORTED_SUBTITLES
+                    items(subChoices, key = { "sub_${it.first}" }) { (code, label) ->
+                        val active = preferences.preferredSubtitleLanguage.equals(code, ignoreCase = true)
+                        Surface(
+                            onClick = { onSelectSubtitleLanguage(code) },
+                            shape = CircleShape,
+                            color = if (active) LumGold else CardSurface,
+                            border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier.testTag("settings_subtitle_lang_$code")
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
+                                ),
+                                color = if (active) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -385,16 +445,10 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(
-                        Triple("auto", "Auto", "Auto"),
-                        Triple("480p", "480p Data Saver", "480p"),
-                        Triple("720p", "720p HD", "720p"),
-                        Triple("1080p", "1080p Full HD", "1080p"),
-                        Triple("2160p", "2160p 4K UHD", "4K")
-                    ).forEach { (code, prefValue, shortLabel) ->
+                    PlaybackProvider.QUALITY_PILLS.forEach { (code, shortLabel, _) ->
                         val active = activeResCode.equals(code, ignoreCase = true)
                         Surface(
-                            onClick = { onSelectStreamQuality(prefValue) },
+                            onClick = { onSelectStreamQuality(code) },
                             shape = CircleShape,
                             color = if (active) LumGold else CardSurface,
                             border = if (active) null else BorderStroke(1.dp, SubtleBorder),
@@ -410,40 +464,6 @@ fun SettingsScreen(
                                 color = if (active) Color.White else TextPrimary,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(vertical = 10.dp),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                Text(
-                    text = "Max Auto Quality Cap",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = TextSecondary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    PlaybackProvider.MAX_QUALITY_PILLS.forEach { (code, label) ->
-                        val active = preferences.preferredMaxQuality.equals(code, ignoreCase = true)
-                        Surface(
-                            onClick = { onSelectMaxQuality(code) },
-                            shape = CircleShape,
-                            color = if (active) LumGold else CardSurface,
-                            border = if (active) null else BorderStroke(1.dp, SubtleBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_max_quality_$label")
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
-                                ),
-                                color = if (active) Color.White else TextPrimary,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 9.dp),
                                 maxLines = 1
                             )
                         }
@@ -467,6 +487,12 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        SettingsToggleRow(
+                            label = "Automatic Audio Selection",
+                            subtitle = "Automatically prefer your chosen audio language",
+                            checked = preferences.autoAudioSelectionEnabled,
+                            onCheckedChange = onToggleAutoAudioSelection
+                        )
                         SettingsToggleRow(
                             label = "Data Saver",
                             checked = preferences.dataSaverEnabled,
@@ -541,9 +567,23 @@ fun SettingsScreen(
             }
         }
 
-        // Nxsha Provider Settings & History Clear
-        item(key = "settings_engine_actions") {
+        // Nxsha Stream Engine Status & Routing
+        item(key = "settings_playback_providers") {
+            val nxshaCheck = providerHealthChecks[NxshaProvider.PROVIDER_ID]
+            val activeServerSummary = preferences.preferredNxshaServer.ifBlank { "Auto Smart Routing" }
+            val nxshaStatusText = when (nxshaCheck?.status) {
+                ProviderHealthStatus.HEALTHY -> "Online · ${nxshaCheck.latencyMs.coerceAtLeast(1)} ms"
+                ProviderHealthStatus.SLOW -> "Slow · ${nxshaCheck.latencyMs.coerceAtLeast(1)} ms"
+                ProviderHealthStatus.DEGRADED -> "Degraded · ${nxshaCheck.latencyMs.coerceAtLeast(1)} ms"
+                ProviderHealthStatus.UNAVAILABLE -> "Unavailable"
+                ProviderHealthStatus.UNCHECKED, null -> "Tap to configure servers & test connection"
+            }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Nxsha Stream Engine",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary
+                )
                 Surface(
                     onClick = onOpenProviderSettings,
                     color = DeepSurface,
@@ -566,28 +606,112 @@ fun SettingsScreen(
                             tint = LumGold,
                             modifier = Modifier.size(22.dp)
                         )
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Text(
-                                text = "Stream Sources & Hubs",
+                                text = "Nxsha (nxsha.space) · $activeServerSummary",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = TextPrimary
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Manage sources and connection health",
+                                text = nxshaStatusText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Open Provider Settings",
+                            contentDescription = "Open Nxsha Stream Settings",
                             tint = TextSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Storage, Cache & History Actions
+        item(key = "settings_storage_and_cache") {
+            val formattedDownloads = if (downloadsStorageBytes > 0L) {
+                DownloadRecord.formatBytes(downloadsStorageBytes)
+            } else {
+                "0 MB"
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Storage & Data Management",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary
+                )
+                Surface(
+                    color = DeepSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Offline Downloads Used",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "$formattedDownloads · $downloadsCount saved file${if (downloadsCount == 1) "" else "s"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LumYellow
                         )
                     }
                 }
 
                 Surface(
-                    onClick = onClearWatchHistory,
+                    onClick = { showClearCacheDialog = true },
+                    color = DeepSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_clear_cache_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cached,
+                            contentDescription = null,
+                            tint = LumGold,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Clear Temporary Cache",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Removes artwork & link caches without deleting downloads or watchlist",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = { showClearHistoryDialog = true },
                     color = DeepSurface,
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, SubtleBorder),
@@ -619,14 +743,40 @@ fun SettingsScreen(
             }
         }
 
-        // Compact About & Developer Footer
+        // App Version & Diagnostics
         item(key = "settings_attribution") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Powered by TMDB, Cinemeta, TVmaze, AniList & OpenSubtitles",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary.copy(alpha = 0.78f)
-                )
+                Surface(
+                    color = DeepSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "LUMTV v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Streaming & Downloads: Nxsha (nxsha.space) · Metadata: TMDB, Cinemeta, TVmaze, AniList & OpenSubtitles",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
                 DeveloperContactPills()
             }
         }
@@ -656,6 +806,64 @@ fun SettingsScreen(
             }
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showClearCacheDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearCacheDialog = false },
+            containerColor = DeepSurface,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Clear Temporary Cache?") },
+            text = {
+                Text("This removes cached posters, metadata snapshots, and temporary stream link caches. Your saved Offline Downloads, Watchlist, and Watch History will remain intact.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearCacheDialog = false
+                        onClearCache()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White)
+                ) {
+                    Text("Clear Cache")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCacheDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            containerColor = DeepSurface,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Clear Watch History?") },
+            text = {
+                Text("This permanently clears your Continue Watching progress and recently watched history. Your Watchlist and Offline Downloads are not affected.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearHistoryDialog = false
+                        onClearWatchHistory()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorCrimson, contentColor = Color.White)
+                ) {
+                    Text("Clear History")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
     }
 }
 

@@ -9,9 +9,8 @@ import com.example.data.local.OfflineDownloadEntity
 import com.example.data.local.OfflineLibraryRepository
 import com.example.data.playback.CentralProviderManager
 import com.example.data.playback.NxshaLiveTrackStore
+import com.example.data.playback.NxshaProvider
 import com.example.data.playback.PlaybackProvider
-import com.example.data.contentapi.ContentApiProvider
-import com.example.domain.provider.NxshaProvider
 import com.example.domain.provider.ProviderOrchestrator
 import com.example.model.DownloadOption
 import com.example.model.DownloadState
@@ -101,11 +100,22 @@ class StreamingAndDownloadVerificationTest {
     }
 
     @Test
-    fun providerOrchestrator_routesExclusivelyThroughContentApiForMoviesAndSeries() = runBlocking {
-        val contentProvider = ContentApiProvider(com.example.data.contentapi.ContentApiRepository())
-        val orchestrator = ProviderOrchestrator(contentApiProvider = contentProvider)
-        // Testing orchestrator instantiation with ContentApiProvider
+    fun providerOrchestrator_routesExclusivelyThroughNxshaForMoviesAndSeries() = runBlocking {
+        val nxsha = NxshaProvider()
+        val orchestrator = ProviderOrchestrator(nxshaProvider = nxsha)
         assertNotNull(orchestrator)
+        assertTrue(orchestrator.isProviderEnabled("nxsha"))
+
+        val movieResult = orchestrator.resolvePlayback(sampleMovie)
+        assertTrue(movieResult.isSuccess)
+        val movieServers = movieResult.getOrThrow().servers
+        assertTrue(movieServers.isNotEmpty())
+        assertTrue(movieServers.all { it.repoId == NxshaProvider.PROVIDER_ID })
+        assertTrue(movieServers.first().streamUrl.startsWith("https://nxsha.space/embed/movie/"))
+
+        val tvResult = orchestrator.resolvePlayback(sampleSeries, seasonNumber = 1, episodeNumber = 1)
+        assertTrue(tvResult.isSuccess)
+        assertTrue(tvResult.getOrThrow().servers.first().streamUrl.startsWith("https://nxsha.space/embed/tv/"))
     }
 
     @Test
@@ -116,54 +126,53 @@ class StreamingAndDownloadVerificationTest {
             nxshaLiveTrackStore = store
         )
 
-        // Before playback: truthful metadata baseline (no fake 10-language list)
+        // Before playback: truthful metadata baseline
         val initial = central.inspectPreStreamTracks(sampleMovie)
         assertFalse(initial.isLiveSynced)
 
         // PlayerScreen detects live Nxsha HLS tracks & active resolution -> records to store
         store.record(
             mediaKey = sampleMovie.mediaKey,
-            audioTracks = listOf("en" to "English", "hi" to "Hindi"),
+            audioTracks = listOf("en" to "Eng", "hi" to "Hindi"),
             activeAudioLabel = "Hindi",
             activeAudioCode = "hi",
-            availableHeights = listOf(480, 720, 1080),
+            availableHeights = listOf(360, 480, 720, 1080),
             activeHeight = 1080,
             bitrateKbps = 4500
         )
 
-        // DetailsScreen re-inspects -> immediately synced with exact live tracks & resolutions
+        // DetailsScreen re-inspects -> immediately synced with strict audio & 480p+ resolutions
         val synced = central.inspectPreStreamTracks(sampleMovie)
         assertTrue(synced.isLiveSynced)
         assertEquals("Hindi", synced.activeAudioLabel)
-        assertEquals("1080p", synced.activeQualityLabel)
-        assertEquals(listOf("en" to "English", "hi" to "Hindi"), synced.availableAudioOptions)
-        assertEquals(listOf("auto", "480p", "720p", "1080p"), synced.availableQualityOptions.map { it.first })
+        assertEquals("480p", synced.activeQualityLabel)
+        assertEquals(listOf("hi" to "Hindi", "en" to "English", "default" to "Original Audio"), synced.availableAudioOptions)
+        assertEquals(listOf("480p", "720p", "1080p", "360p"), synced.availableQualityOptions.map { it.first })
     }
 
     @Test
-    fun nxshaEmbedOnlyCompliance_returnsExactDownloadUnavailableCopy() = runBlocking {
-        val nxsha = NxshaProvider(PlaybackProvider())
-        assertFalse(nxsha.supportsDirectDownload)
+    fun nonDirectOrProtectedSource_returnsExactDownloadUnavailableCopy() = runBlocking {
+        val nxsha = NxshaProvider()
         val dlResult = nxsha.resolveDownloads(sampleMovie)
-        assertTrue(dlResult.isFailure)
-        assertEquals(NxshaProvider.DOWNLOAD_UNAVAILABLE_MESSAGE, dlResult.exceptionOrNull()?.message)
+        assertTrue(dlResult.isSuccess)
+        assertTrue(dlResult.getOrThrow().all { it.isNxshaInPlayerDownload })
 
         val repo = DownloadRepository(context = context, daoOverride = db.offlineDownloadDao())
         val embedOption = DownloadOption(
-            resolutionCode = "720p",
-            resolutionLabel = "720p",
+            resolutionCode = "480p",
+            resolutionLabel = "480p",
             estimatedSizeLabel = "Stream Only",
             audioLabel = "Hindi",
-            providerRepoId = "nxsha_primary",
+            providerRepoId = "nxsha",
             providerRepoName = "Nxsha",
-            providerServerName = "Nxsha Embed",
+            providerServerName = "Nxsha Auto",
             downloadUrl = "https://nxsha.space/embed/movie/tt1375666",
             isDirectFile = false,
             isAuthorizedDirect = false
         )
         val record = repo.startOrSaveDownload(sampleMovie, embedOption)
         assertEquals(DownloadState.EXTERNAL_LINK, record.state)
-        assertEquals("Download not available for this content.", record.errorMessage)
+        assertEquals(DownloadRepository.DOWNLOAD_UNAVAILABLE_MESSAGE, record.errorMessage)
     }
 
     @Test
@@ -375,12 +384,12 @@ class StreamingAndDownloadVerificationTest {
             writeBytes(ByteArray(4096) { 1 })
         }
 
-        val key = DownloadRepository.buildDownloadRecordId("movie_tt1375666", 0, 0, "720p", "Hindi")
+        val key = DownloadRepository.buildDownloadRecordId(sampleMovie.mediaKey, 0, 0, "720p", "Hindi")
         dao.upsert(
             OfflineDownloadEntity(
                 downloadKey = key,
-                mediaId = "tt1375666",
-                mediaKey = "movie_tt1375666",
+                mediaId = sampleMovie.id,
+                mediaKey = sampleMovie.mediaKey,
                 title = "Inception",
                 mediaType = "movie",
                 posterUrl = "",

@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.model.AudioLanguageResolver
 import com.example.model.AuthSession
 import com.example.model.GuestAvatars
 import com.example.model.MediaItem
@@ -461,10 +462,18 @@ fun HeroFeaturedCarousel(
                             }
                         }
 
+                        val strictAudioBadge = remember(media.audioBadge, media.originalLanguage, media.isHindiDubbed) {
+                            AudioLanguageResolver.normalizeStrictAudioBadge(
+                                rawBadge = media.audioBadge,
+                                originalLanguage = media.originalLanguage,
+                                isHindiDubbed = media.isHindiDubbed
+                            )
+                        }
+                        val isHindiBadge = strictAudioBadge.contains("Hindi", ignoreCase = true)
                         Surface(
-                            color = if (media.isHindiDubbed) LumGold else ObsidianBlack.copy(alpha = 0.78f),
+                            color = if (isHindiBadge) LumGold else ObsidianBlack.copy(alpha = 0.78f),
                             shape = CircleShape,
-                            border = if (media.isHindiDubbed) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
+                            border = if (isHindiBadge) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -474,11 +483,11 @@ fun HeroFeaturedCarousel(
                                 Icon(
                                     imageVector = Icons.Rounded.GraphicEq,
                                     contentDescription = "Audio track",
-                                    tint = if (media.isHindiDubbed) Color.White else LumYellow,
+                                    tint = if (isHindiBadge) Color.White else LumYellow,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = media.audioBadge,
+                                    text = strictAudioBadge,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.ExtraBold,
                                         letterSpacing = 0.6.sp
@@ -798,10 +807,22 @@ fun PosterCard(
                 .background(CardSurface)
                 .border(1.dp, SubtleBorder.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
         ) {
+            // Instant subtle placeholder shown while poster decodes or on slow connections
+            Icon(
+                imageVector = Icons.Rounded.Movie,
+                contentDescription = null,
+                tint = TextSecondary.copy(alpha = 0.18f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(28.dp)
+            )
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(media.posterUrl.ifBlank { media.backdropUrl })
-                    .crossfade(true)
+                    .size(360, 540)
+                    .precision(coil.size.Precision.INEXACT)
+                    .allowRgb565(true)
+                    .crossfade(180)
                     .build(),
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
@@ -824,11 +845,19 @@ fun PosterCard(
                     )
             )
 
-            // Top-left crisp Audio badge
+            // Top-left crisp Audio badge (Hindi > Eng > Default Audio)
+            val strictPosterBadge = remember(media.audioBadge, media.originalLanguage, media.isHindiDubbed) {
+                AudioLanguageResolver.normalizeStrictAudioBadge(
+                    rawBadge = media.audioBadge,
+                    originalLanguage = media.originalLanguage,
+                    isHindiDubbed = media.isHindiDubbed
+                )
+            }
+            val isHindiPosterBadge = strictPosterBadge.contains("Hindi", ignoreCase = true)
             Surface(
-                color = if (media.isHindiDubbed) LumGold else ObsidianBlack.copy(alpha = 0.84f),
+                color = if (isHindiPosterBadge) LumGold else ObsidianBlack.copy(alpha = 0.84f),
                 shape = RoundedCornerShape(8.dp),
-                border = if (media.isHindiDubbed) null else BorderStroke(0.5.dp, Color.White.copy(alpha = 0.18f)),
+                border = if (isHindiPosterBadge) null else BorderStroke(0.5.dp, Color.White.copy(alpha = 0.18f)),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(7.dp)
@@ -841,11 +870,11 @@ fun PosterCard(
                     Icon(
                         imageVector = Icons.Rounded.GraphicEq,
                         contentDescription = null,
-                        tint = if (media.isHindiDubbed) Color.White else LumYellow,
+                        tint = if (isHindiPosterBadge) Color.White else LumYellow,
                         modifier = Modifier.size(10.dp)
                     )
                     Text(
-                        text = media.audioBadge,
+                        text = strictPosterBadge,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 9.sp,
@@ -1038,12 +1067,34 @@ fun ContinueWatchingCard(
 }
 
 
+fun formatFriendlyErrorMessage(raw: String?): String {
+    val msg = raw?.trim().orEmpty()
+    if (msg.isBlank()) return "Content or server is temporarily unavailable. Please try again."
+    val lower = msg.lowercase()
+    return when {
+        "unknownhost" in lower || "unable to resolve host" in lower || "no address associated" in lower ->
+            "No internet connection. Check your network and try again."
+        "timeout" in lower || "timed out" in lower ->
+            "Server took too long to respond. Please retry in a moment."
+        "connectexception" in lower || "failed to connect" in lower || "connection refused" in lower ->
+            "Could not reach the streaming server right now."
+        "ssl" in lower || "cert" in lower ->
+            "Secure connection interrupted. Please check your network and retry."
+        "http 404" in lower || "not found" in lower ->
+            "This content is currently unavailable."
+        "http 5" in lower || "502" in lower || "503" in lower || "500" in lower ->
+            "Streaming server is temporarily busy. Please try again shortly."
+        else -> msg
+    }
+}
+
 @Composable
 fun LumTvErrorCard(
     message: String,
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val displayMessage = remember(message) { formatFriendlyErrorMessage(message) }
     Surface(
         color = CardSurface,
         shape = RoundedCornerShape(18.dp),
@@ -1064,13 +1115,13 @@ fun LumTvErrorCard(
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Connection Issue",
+                text = "Something Went Wrong",
                 style = MaterialTheme.typography.titleLarge,
                 color = TextPrimary
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = message,
+                text = displayMessage,
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary
             )

@@ -1,8 +1,5 @@
 package com.example.data.playback
 
-import com.example.data.contentapi.ContentApiConfig
-import com.example.data.contentapi.ContentApiMapper
-import com.example.domain.provider.NxshaProvider
 import com.example.domain.provider.ProviderOrchestrator
 import com.example.model.MediaItem
 import com.example.model.MediaType
@@ -43,16 +40,19 @@ data class ProviderCircuitState(
 data class SourceMatchCandidate(
     val server: PlaybackServer,
     val probe: ServerProbeResult?,
-    val audioMatchRank: Int,      // 0 = exact requested audio / Hindi, 1 = English fallback, 2 = Original/other
-    val resolutionMatchRank: Int, // Distance from target resolution (480p default)
+    val audioMatchRank: Int,      // 0 = Hindi, 1 = Eng, 2 = Default Audio
+    val resolutionMatchRank: Int, // Near 480p or more ranking
     val isCircuitBlocked: Boolean
 )
 
 /**
- * Central Provider & Unified Source Selection Engine.
+ * Central Provider & Unified Source Selection Engine exclusively synced with Nxsha (`https://nxsha.space`).
  *
- * Prioritizes Content API (`wefeed-h5api-bff`) direct MP4/HLS streams, multi-language audio tracks
- * (Hindi > English > Default), and 480p-nearest resolutions for both streaming and downloading.
+ * Enforces:
+ * - Audio Track Priority: `Hindi` > `Eng` > `Default Audio`
+ * - Resolution Priority: Near `480p` or more (`480p` -> `540p` -> `720p` -> `1080p` -> `2160p`),
+ *   avoiding `< 480p` whenever any `480p+` stream is available.
+ * - Pre-play track synchronization with Nxsha live server catalog, [NxshaLiveTrackStore], and [ExtractedStreamCache].
  */
 class CentralProviderManager(
     private val playbackProvider: PlaybackProvider = PlaybackProvider(),
@@ -65,7 +65,7 @@ class CentralProviderManager(
     private val circuitStates = ConcurrentHashMap<String, ProviderCircuitState>()
     private val inspectClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .dns(ContentApiConfig.IPV4_FIRST_DNS)
+            .dns(NxshaNetworkConfig.IPV4_FIRST_DNS)
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -121,51 +121,38 @@ class CentralProviderManager(
     }
 
     /**
-     * Non-blocking candidate resolution powered by Content API direct streams when cached,
-     * falling back to playbackProvider only when no Content API direct stream is cached.
+     * Non-blocking candidate resolution strictly scoped to:
+     * 1. Verified local offline `file://` downloads
+     * 2. Cached Nxsha (`nxsha`) servers & direct streams
+     * 3. Immediate Nxsha Embed API servers from [PlaybackProvider.resolveServers]
      */
     fun resolveCandidates(
         media: MediaItem,
         seasonNumber: Int = 0,
         episodeNumber: Int = 0,
         preferredAudioLang: String = PlaybackProvider.DEFAULT_AUDIO_LANG,
-        preferredSub: String = "en",
+        preferredSub: String = PlaybackProvider.DEFAULT_SUBTITLE_LANG,
         effectiveResolutionCode: String = PlaybackProvider.DEFAULT_QUALITY_CODE,
         serverPriority: String = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
         syncedHubs: List<ProviderHubState> = ApiHubManager.defaultInitialHubs(),
         screenScapeHealthy: Boolean = false,
-        preferredProviderId: String = NxshaProvider.PROVIDER_ID
+        preferredProviderId: String = NxshaProvider.PROVIDER_ID,
+        preferredNxshaServer: String = "",
+        nxshaOneServerOnly: Boolean = false,
+        nxshaDisableDownloadButton: Boolean = true,
+        nxshaDisableAppAd: Boolean = true
     ): List<PlaybackServer> {
-        val cachedOrchestrated = if (preferredProviderId == "nxsha_only") {
-            null
-        } else {
-            providerOrchestrator?.getCachedPlayback(
-                mediaKey = media.mediaKey,
-                seasonNumber = seasonNumber,
-                episodeNumber = episodeNumber,
-                preferredProviderId = preferredProviderId,
-                preferredAudioLang = preferredAudioLang
-            )
-        }
-        val directCached = cachedOrchestrated?.servers.orEmpty().filter {
-            it.providerType != StreamProviderType.WEB_EMBED
-        }
-        if (directCached.isNotEmpty()) {
-            val localOffline = playbackProvider.resolveServers(
-                media = media,
-                seasonNumber = seasonNumber,
-                episodeNumber = episodeNumber,
-                preferredLang = preferredAudioLang,
-                preferredSub = preferredSub,
-                preferredQuality = effectiveResolutionCode,
-                serverPriority = serverPriority,
-                syncedHubs = syncedHubs,
-                screenScapeHealthy = screenScapeHealthy
-            ).filter { it.streamUrl.startsWith("file://") }
-            return deduplicateSources(localOffline + directCached)
-        }
+        val localOffline = resolveLocalOfflineServer(media, preferredAudioLang, effectiveResolutionCode)
+        if (localOffline.isNotEmpty()) return localOffline
 
-        val raw = playbackProvider.resolveServers(
+        val cachedOrchestrated = providerOrchestrator?.getCachedPlayback(
+            mediaKey = media.mediaKey,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            preferredAudioLang = preferredAudioLang
+        )
+        val cachedServers = cachedOrchestrated?.servers.orEmpty()
+        val immediateNxsha = playbackProvider.resolveServers(
             media = media,
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
@@ -174,9 +161,12 @@ class CentralProviderManager(
             preferredQuality = effectiveResolutionCode,
             serverPriority = serverPriority,
             syncedHubs = syncedHubs,
-            screenScapeHealthy = screenScapeHealthy
+            preferredNxshaServer = preferredNxshaServer,
+            nxshaOneServerOnly = nxshaOneServerOnly,
+            nxshaDisableDownloadButton = nxshaDisableDownloadButton,
+            nxshaDisableAppAd = nxshaDisableAppAd
         )
-        return deduplicateSources(cachedOrchestrated?.servers.orEmpty() + raw)
+        return deduplicateSources(cachedServers + immediateNxsha)
     }
 
     suspend fun resolveCandidatesAsync(
@@ -184,30 +174,43 @@ class CentralProviderManager(
         seasonNumber: Int = 0,
         episodeNumber: Int = 0,
         preferredAudioLang: String = PlaybackProvider.DEFAULT_AUDIO_LANG,
-        preferredSub: String = "en",
+        preferredSub: String = PlaybackProvider.DEFAULT_SUBTITLE_LANG,
         effectiveResolutionCode: String = PlaybackProvider.DEFAULT_QUALITY_CODE,
         serverPriority: String = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
         syncedHubs: List<ProviderHubState> = ApiHubManager.defaultInitialHubs(),
-        screenScapeHealthy: Boolean = true,
+        screenScapeHealthy: Boolean = false,
         preferredProviderId: String = NxshaProvider.PROVIDER_ID,
-        forceRefresh: Boolean = false
+        allowAutoFailover: Boolean = true,
+        forceRefresh: Boolean = false,
+        preferredNxshaServer: String = "",
+        nxshaOneServerOnly: Boolean = false,
+        nxshaDisableDownloadButton: Boolean = true,
+        nxshaDisableAppAd: Boolean = true
     ): List<PlaybackServer> = withContext(Dispatchers.IO) {
-        val orchestrated = withTimeoutOrNull(15_000L) {
+        val localOffline = resolveLocalOfflineServer(media, preferredAudioLang, effectiveResolutionCode)
+        if (localOffline.isNotEmpty() && !forceRefresh) {
+            return@withContext localOffline
+        }
+
+        val orchestrated = withTimeoutOrNull(12_000L) {
             providerOrchestrator?.resolvePlayback(
                 media = media,
                 seasonNumber = seasonNumber,
                 episodeNumber = episodeNumber,
                 preferredAudioLang = preferredAudioLang,
-                preferredProviderId = preferredProviderId,
+                preferredSubtitleLang = preferredSub,
+                preferredQuality = effectiveResolutionCode,
+                preferredServer = preferredNxshaServer,
+                oneServerOnly = nxshaOneServerOnly,
+                disableDownloadButton = nxshaDisableDownloadButton,
+                disableAppAd = nxshaDisableAppAd,
                 forceRefresh = forceRefresh
             )?.getOrNull()
         }
 
-        val directOrchestrated = orchestrated?.servers.orEmpty().filter {
-            it.providerType != StreamProviderType.WEB_EMBED
-        }
-        if (directOrchestrated.isNotEmpty()) {
-            val localOffline = playbackProvider.resolveServers(
+        val orchestratedServers = orchestrated?.servers.orEmpty()
+        val fallbackNxsha = if (orchestratedServers.isEmpty()) {
+            playbackProvider.resolveServers(
                 media = media,
                 seasonNumber = seasonNumber,
                 episodeNumber = episodeNumber,
@@ -216,23 +219,52 @@ class CentralProviderManager(
                 preferredQuality = effectiveResolutionCode,
                 serverPriority = serverPriority,
                 syncedHubs = syncedHubs,
-                screenScapeHealthy = screenScapeHealthy
-            ).filter { it.streamUrl.startsWith("file://") }
-            return@withContext deduplicateSources(localOffline + directOrchestrated)
+                preferredNxshaServer = preferredNxshaServer,
+                nxshaOneServerOnly = nxshaOneServerOnly,
+                nxshaDisableDownloadButton = nxshaDisableDownloadButton,
+                nxshaDisableAppAd = nxshaDisableAppAd
+            )
+        } else {
+            emptyList()
         }
+        deduplicateSources(localOffline + orchestratedServers + fallbackNxsha)
+    }
 
-        val fallbackServers = playbackProvider.resolveServers(
-            media = media,
-            seasonNumber = seasonNumber,
-            episodeNumber = episodeNumber,
-            preferredLang = preferredAudioLang,
-            preferredSub = preferredSub,
-            preferredQuality = effectiveResolutionCode,
-            serverPriority = serverPriority,
-            syncedHubs = syncedHubs,
-            screenScapeHealthy = screenScapeHealthy
+    private fun resolveLocalOfflineServer(
+        media: MediaItem,
+        preferredAudioLang: String,
+        effectiveResolutionCode: String
+    ): List<PlaybackServer> {
+        val directUrl = media.previewStreamUrl?.trim()?.takeIf { it.startsWith("file://") }
+            ?: return emptyList()
+        val filePath = directUrl.removePrefix("file://")
+        val file = File(filePath)
+        if (!file.exists() || file.length() <= 0L) return emptyList()
+        val lower = directUrl.lowercase()
+        val providerType = if (lower.contains(".m3u8")) {
+            StreamProviderType.ADAPTIVE_HLS
+        } else {
+            StreamProviderType.DIRECT_MP4
+        }
+        val audioLabel = playbackProvider.resolveAudioTrackLabel(preferredAudioLang)
+        val resLabel = effectiveResolutionCode.takeIf { it.isNotBlank() && it != "auto" } ?: "480p"
+        return listOf(
+            PlaybackServer(
+                id = "offline_${media.mediaKey}_${file.name.hashCode()}",
+                name = "Offline Download ($resLabel)",
+                qualityBadge = "Offline · $resLabel",
+                providerType = providerType,
+                streamUrl = directUrl,
+                providerGroup = "Offline Download",
+                upstreamGroup = "offline_local",
+                repoId = "offline_local",
+                audioPriorityLabel = audioLabel,
+                resolutionLabel = resLabel,
+                isAuthorized = true,
+                statusNote = "Saved on device",
+                isPrimaryMirror = true
+            )
         )
-        deduplicateSources(orchestrated?.servers.orEmpty() + fallbackServers)
     }
 
     suspend fun probeCandidatesControlled(
@@ -332,15 +364,17 @@ class CentralProviderManager(
             val blocked = isCircuitOpen(srv.id, nowMs)
             val audioRank = when {
                 srv.audioPriorityLabel.equals(requestedAudioLabel, ignoreCase = true) -> 0
-                srv.audioPriorityLabel.equals("Hindi", ignoreCase = true) -> 0
-                srv.audioPriorityLabel.equals("English", ignoreCase = true) -> 1
+                srv.audioPriorityLabel.equals(NxshaAudioPolicy.LABEL_HINDI, ignoreCase = true) -> 0
+                srv.audioPriorityLabel.equals(NxshaAudioPolicy.LABEL_ENG, ignoreCase = true) ||
+                    srv.audioPriorityLabel.equals("English", ignoreCase = true) -> 1
                 else -> 2
             }
             val srvHeight = NetworkQualityAdvisor.heightFor(srv.resolutionLabel)
             val resRank = when {
                 srv.resolutionLabel.equals(effectiveTargetRes, ignoreCase = true) || srvHeight == targetHeight -> 0
-                effectiveTargetRes == "480p" -> ContentApiMapper.proximityTo480p(srv.resolutionLabel)
-                else -> kotlin.math.abs(srvHeight - targetHeight)
+                effectiveTargetRes == "480p" -> NxshaResolutionPolicy.rankNear480pOrMore(srv.resolutionLabel)
+                srvHeight >= NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT -> kotlin.math.abs(srvHeight - targetHeight)
+                else -> NxshaResolutionPolicy.rankHeightNear480pOrMore(srvHeight)
             }
             SourceMatchCandidate(
                 server = srv,
@@ -374,17 +408,10 @@ class CentralProviderManager(
         ).map { it.server }
     }
 
-    /**
-     * Counts distinct independent upstream provider groups in [servers].
-     */
     fun countIndependentUpstreamBackups(servers: List<PlaybackServer>): Int {
         return servers.map { it.upstreamGroup.trim().lowercase() }.distinct().size
     }
 
-    /**
-     * Picks the next reliable fallback server, strictly preferring an independent `upstreamGroup`
-     * whose servers haven't already failed before retrying mirrors sharing a failed upstream.
-     */
     fun selectNextFallback(
         rankedServers: List<PlaybackServer>,
         failedServerIds: Set<String>
@@ -414,11 +441,12 @@ class CentralProviderManager(
     }
 
     /**
-     * Inspects genuine available audio tracks, resolutions, and file size BEFORE playback begins:
-     * 1. Content API (`/detail` + `/subject/play`) direct MP4/HLS streams & downloads (primary)
-     * 2. Direct `.m3u8` / `.mpd` / `.mp4` / `file://` inspection
-     * 3. Live-synced player telemetry snapshot in [NxshaLiveTrackStore]
-     * 4. Cached verified HLS/MP4 capture in [ExtractedStreamCache]
+     * Synchronizes available audio tracks (`Hindi > Eng > Default Audio`), resolutions (`near 480p or more`),
+     * and Nxsha servers BEFORE playback begins:
+     * 1. Verified local `file://` offline download
+     * 2. Live-synced Nxsha player telemetry snapshot in [NxshaLiveTrackStore]
+     * 3. Cached verified HLS/MP4 capture in [ExtractedStreamCache]
+     * 4. Live Nxsha server discovery via [ProviderOrchestrator] (`https://nxsha.space/api/ItsNitroX/servers`)
      */
     suspend fun inspectPreStreamTracks(
         media: MediaItem,
@@ -429,7 +457,7 @@ class CentralProviderManager(
         val runtimeMins = media.runtimeMinutes
             ?: if (media.mediaType == MediaType.SERIES) 45 else 120
 
-        // 1. Inspect direct offline/local/preview URL if explicitly set on media item (e.g. file:// offline playback)
+        // 1. Inspect direct offline local file if present
         val directUrl = media.previewStreamUrl?.trim()?.takeIf {
             playbackProvider.isDirectPlayableMediaUrl(it)
         }
@@ -439,126 +467,74 @@ class CentralProviderManager(
                 .getOrDefault(-1L)
             val lower = directUrl.lowercase()
             val matchedRes = Regex("(2160p|1080p|720p|480p|360p)", RegexOption.IGNORE_CASE)
-                .find(lower)?.value?.lowercase()
-            val qualCode = matchedRes ?: "direct"
+                .find(lower)?.value?.lowercase() ?: "480p"
             val sizeText = formatBytesCompact(fileSize)
             val qualLabel = when {
                 matchedRes == "2160p" && sizeText != null -> "4K · $sizeText"
                 matchedRes == "2160p" -> "4K (Offline File)"
-                matchedRes != null && sizeText != null -> "$matchedRes · $sizeText"
-                matchedRes != null -> "$matchedRes (Offline File)"
-                sizeText != null -> "Offline File · $sizeText"
-                else -> "Offline File"
+                sizeText != null -> "$matchedRes · $sizeText"
+                else -> "$matchedRes (Offline File)"
             }
+            val strictAudio = playbackProvider.resolveTruthfulAudioOptionsForMedia(media)
             return@withContext PreStreamTrackSummary(
                 mediaKey = media.mediaKey,
                 isInspecting = false,
-                availableAudioOptions = playbackProvider.resolveTruthfulAudioOptionsForMedia(media),
-                availableQualityOptions = listOf(qualCode to qualLabel),
+                availableAudioOptions = strictAudio,
+                availableQualityOptions = listOf(matchedRes to qualLabel),
                 directFileSizeBytes = fileSize,
                 sourceNote = "Verified offline file",
-                isVerifiedManifest = true
-            )
-        }
-
-        // 2. Content API live stream & download inspection (PRIMARY)
-        val orchestrated = if (providerOrchestrator != null) {
-            withTimeoutOrNull(15_000L) {
-                providerOrchestrator.resolvePlayback(
-                    media = media,
-                    seasonNumber = seasonNumber,
-                    episodeNumber = episodeNumber,
-                    preferredAudioLang = PlaybackProvider.DEFAULT_AUDIO_LANG
-                ).getOrNull()
-            }
-        } else {
-            null
-        }
-        val directApiServers = orchestrated?.servers.orEmpty().filter {
-            it.providerType != StreamProviderType.WEB_EMBED
-        }
-        if (orchestrated != null && (directApiServers.isNotEmpty() || orchestrated.downloadOptions.isNotEmpty())) {
-            val directAudioOpts = directApiServers
-                .map { srv ->
-                    val code = ContentApiMapper.mapDubLanguageToCode(srv.audioPriorityLabel)
-                    val label = srv.audioPriorityLabel.ifBlank { playbackProvider.resolveAudioTrackLabel(code) }
-                    code to label
-                }
-                .distinctBy { it.first.lowercase() }
-                .sortedBy { ContentApiMapper.audioPriorityRank(it.first) }
-                .ifEmpty {
-                    orchestrated.availableAudioOptions.ifEmpty {
-                        playbackProvider.resolveTruthfulAudioOptionsForMedia(media)
-                    }
-                }
-            val qualityOpts = orchestrated.availableQualityOptions.ifEmpty {
-                listOf("480p" to "480p")
-            }
-            val bestDefaultAudio = directAudioOpts.firstOrNull()?.second.orEmpty()
-            val bestDefaultQuality = qualityOpts.firstOrNull { it.first != "auto" }?.first
-                ?: qualityOpts.firstOrNull()?.first.orEmpty()
-            return@withContext PreStreamTrackSummary(
-                mediaKey = media.mediaKey,
-                isInspecting = false,
-                availableAudioOptions = directAudioOpts,
-                availableQualityOptions = qualityOpts,
-                directFileSizeBytes = orchestrated.directFileSizeBytes,
-                sourceNote = if (orchestrated.downloadOptions.isNotEmpty()) {
-                    "Direct stream & download ready"
-                } else {
-                    "Direct stream ready"
-                },
                 isVerifiedManifest = true,
-                isLiveSynced = true,
-                activeAudioLabel = bestDefaultAudio,
-                activeQualityLabel = bestDefaultQuality,
-                resolvedDirectServers = directApiServers,
-                resolvedDownloadOptions = orchestrated.downloadOptions,
-                resolvedSubtitles = orchestrated.subtitles
+                activeAudioLabel = strictAudio.firstOrNull()?.second ?: NxshaAudioPolicy.LABEL_HINDI,
+                activeQualityLabel = matchedRes
             )
         }
 
-        // 3. Check live-synced player telemetry snapshot
+        // 2. Check live-synced Nxsha player telemetry snapshot
         val liveSnapshot = nxshaLiveTrackStore?.get(
             mediaKey = media.mediaKey,
             seasonNumber = seasonNumber.coerceAtLeast(1),
             episodeNumber = episodeNumber.coerceAtLeast(1)
         )
         if (liveSnapshot != null && liveSnapshot.hasLiveData) {
-            val mergedAudio = buildList {
-                addAll(liveSnapshot.audioTracks)
-                if (isEmpty()) {
-                    addAll(playbackProvider.resolveTruthfulAudioOptionsForMedia(media))
-                }
-            }
-            val syncedQuality = if (liveSnapshot.availableHeights.isNotEmpty()) {
+            val detectedLabels = liveSnapshot.audioTracks.map { it.second }
+            val strictAudio = playbackProvider.resolveTruthfulAudioOptionsForMedia(
+                media = media,
+                detectedAudioLabels = detectedLabels
+            )
+            val orderedHeights = liveSnapshot.availableHeights
+                .sortedBy { NxshaResolutionPolicy.rankHeightNear480pOrMore(it) }
+            val syncedQuality = if (orderedHeights.isNotEmpty()) {
                 buildTruthfulQualityOptions(
-                    rawResolutions = liveSnapshot.availableHeights.map { "${it}p" },
+                    rawResolutions = orderedHeights.map { "${it}p" },
                     runtimeMinutes = runtimeMins,
-                    includeAutoWhenMultiple = true
+                    includeAutoWhenMultiple = false
                 )
             } else if (liveSnapshot.activeHeight > 0) {
-                val activeCode = playbackProvider.resolveResolutionCode("${liveSnapshot.activeHeight}p")
-                val activeDisplay = liveSnapshot.activeQualityLabel.ifBlank { activeCode }
-                listOf("auto" to "Auto ($activeDisplay)", activeCode to activeDisplay)
+                val activeCode = NxshaResolutionPolicy.formatQualityCode(liveSnapshot.activeHeight)
+                listOf(activeCode to "$activeCode · Live Synced")
             } else {
-                listOf("auto" to "Auto (Adaptive)")
+                NxshaResolutionPolicy.defaultQualityOptions()
             }
+            val bestHeight = NxshaResolutionPolicy.selectBestHeight(liveSnapshot.availableHeights, "480p")
+                ?: liveSnapshot.activeHeight.takeIf { it >= 480 }
+                ?: 480
+            val bestQualityCode = NxshaResolutionPolicy.formatQualityCode(bestHeight)
+
             return@withContext PreStreamTrackSummary(
                 mediaKey = media.mediaKey,
                 isInspecting = false,
-                availableAudioOptions = mergedAudio,
+                availableAudioOptions = strictAudio,
                 availableQualityOptions = syncedQuality,
                 directFileSizeBytes = -1L,
-                sourceNote = "Verified live stream tracks",
+                sourceNote = "Synced with Nxsha Live Tracks",
                 isVerifiedManifest = true,
                 isLiveSynced = true,
-                activeAudioLabel = liveSnapshot.activeAudioLabel,
-                activeQualityLabel = liveSnapshot.activeQualityLabel
+                activeAudioLabel = strictAudio.firstOrNull()?.second ?: NxshaAudioPolicy.LABEL_HINDI,
+                activeQualityLabel = bestQualityCode
             )
         }
 
-        // 4. Check already-verified extracted stream cache
+        // 3. Check verified extracted stream cache from Nxsha
         val cached = ExtractedStreamCache.getFresh(
             ExtractedStreamCache.buildKey(media.mediaKey, seasonNumber, episodeNumber)
         ) ?: ExtractedStreamCache.getForMediaKey(media.mediaKey)
@@ -570,184 +546,163 @@ class CentralProviderManager(
             val qualOpts = buildTruthfulQualityOptions(
                 rawResolutions = cached.availableResolutions,
                 runtimeMinutes = runtimeMins,
-                includeAutoWhenMultiple = cached.isHls
+                includeAutoWhenMultiple = false
+            )
+            val dlOpts = playbackProvider.resolveDownloadOptions(
+                media = media,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                preferredLang = audioOpts.firstOrNull()?.first ?: NxshaAudioPolicy.CODE_HINDI,
+                detectedResolutions = cached.availableResolutions
             )
             return@withContext PreStreamTrackSummary(
                 mediaKey = media.mediaKey,
                 isInspecting = false,
                 availableAudioOptions = audioOpts,
                 availableQualityOptions = qualOpts,
-                sourceNote = "Verified from cached stream manifest",
+                sourceNote = "Synced with Nxsha Stream Manifest",
                 isVerifiedManifest = true,
-                isLiveSynced = true
+                isLiveSynced = true,
+                activeAudioLabel = audioOpts.firstOrNull()?.second ?: NxshaAudioPolicy.LABEL_HINDI,
+                activeQualityLabel = qualOpts.firstOrNull()?.first ?: "480p",
+                resolvedDownloadOptions = dlOpts
             )
         }
 
-        // 5. Inspect remote direct stream URL if present (.m3u8 / .mpd / .mp4)
+        // 4. Inspect remote direct stream URL if present (.m3u8 / .mpd / .mp4)
         if (directUrl != null) {
             val lower = directUrl.lowercase()
-            when {
-                lower.contains(".m3u8") -> {
-                    val parsed = withTimeoutOrNull(4_000L) {
-                        runCatching {
-                            val req = Request.Builder().url(directUrl).get().build()
-                            inspectClient.newCall(req).execute().use { resp ->
-                                if (resp.isSuccessful) {
-                                    val body = resp.body?.string().orEmpty()
-                                    HlsManifestParser.parseMasterPlaylist(directUrl, body)
-                                } else {
-                                    null
-                                }
-                            }
-                        }.getOrNull()
-                    }
-                    if (parsed != null && (parsed.availableResolutions.isNotEmpty() || parsed.availableAudioLabels.isNotEmpty())) {
-                        val audioOpts = playbackProvider.resolveTruthfulAudioOptionsForMedia(
-                            media = media,
-                            detectedAudioLabels = parsed.availableAudioLabels
-                        )
-                        val qualOpts = buildTruthfulQualityOptions(
-                            rawResolutions = parsed.availableResolutions,
-                            runtimeMinutes = runtimeMins,
-                            includeAutoWhenMultiple = true
-                        )
-                        return@withContext PreStreamTrackSummary(
-                            mediaKey = media.mediaKey,
-                            isInspecting = false,
-                            availableAudioOptions = audioOpts,
-                            availableQualityOptions = qualOpts,
-                            sourceNote = "Verified from HLS Master Playlist",
-                            isVerifiedManifest = true
-                        )
-                    }
-                }
-
-                lower.contains(".mpd") -> {
-                    val mpdBody = withTimeoutOrNull(4_000L) {
-                        runCatching {
-                            val req = Request.Builder().url(directUrl).get().build()
-                            inspectClient.newCall(req).execute().use { resp ->
-                                if (resp.isSuccessful) resp.body?.string().orEmpty() else null
-                            }
-                        }.getOrNull()
-                    }
-                    if (!mpdBody.isNullOrBlank()) {
-                        val (mpdAudioLangs, mpdResolutions) = parseDashMpdSummary(mpdBody)
-                        if (mpdAudioLangs.isNotEmpty() || mpdResolutions.isNotEmpty()) {
-                            val audioOpts = playbackProvider.resolveTruthfulAudioOptionsForMedia(
-                                media = media,
-                                detectedAudioLabels = mpdAudioLangs
-                            )
-                            val qualOpts = buildTruthfulQualityOptions(
-                                rawResolutions = mpdResolutions,
-                                runtimeMinutes = runtimeMins,
-                                includeAutoWhenMultiple = true
-                            )
-                            return@withContext PreStreamTrackSummary(
-                                mediaKey = media.mediaKey,
-                                isInspecting = false,
-                                availableAudioOptions = audioOpts,
-                                availableQualityOptions = qualOpts,
-                                sourceNote = "Verified from DASH Manifest",
-                                isVerifiedManifest = true
-                            )
+            if (lower.contains(".m3u8")) {
+                val parsed = withTimeoutOrNull(4_000L) {
+                    runCatching {
+                        val req = Request.Builder().url(directUrl).get().build()
+                        inspectClient.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val body = resp.body?.string().orEmpty()
+                                HlsManifestParser.parseMasterPlaylist(directUrl, body)
+                            } else null
                         }
-                    }
+                    }.getOrNull()
                 }
-
-                else -> {
-                    val contentLength = withTimeoutOrNull(3_500L) {
-                        runCatching {
-                            val headReq = Request.Builder().url(directUrl).head().build()
-                            inspectClient.newCall(headReq).execute().use { resp ->
-                                if (resp.isSuccessful) {
-                                    resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                                } else {
-                                    -1L
-                                }
-                            }
-                        }.getOrDefault(-1L)
-                    } ?: -1L
-                    val matchedRes = Regex("(2160p|1080p|720p|480p|360p)", RegexOption.IGNORE_CASE)
-                        .find(lower)?.value?.lowercase()
-                    val qualCode = matchedRes ?: "direct"
-                    val realSize = formatBytesCompact(contentLength)
-                    val qualLabel = when {
-                        matchedRes == "2160p" && realSize != null -> "4K · $realSize"
-                        matchedRes == "2160p" -> "4K (Direct File)"
-                        matchedRes != null && realSize != null -> "$matchedRes · $realSize"
-                        matchedRes != null -> "$matchedRes (Direct File)"
-                        realSize != null -> "Original Direct File · $realSize"
-                        else -> "Original Direct File"
-                    }
+                if (parsed != null && (parsed.availableResolutions.isNotEmpty() || parsed.availableAudioLabels.isNotEmpty())) {
+                    val audioOpts = playbackProvider.resolveTruthfulAudioOptionsForMedia(
+                        media = media,
+                        detectedAudioLabels = parsed.availableAudioLabels
+                    )
+                    val qualOpts = buildTruthfulQualityOptions(
+                        rawResolutions = parsed.availableResolutions,
+                        runtimeMinutes = runtimeMins,
+                        includeAutoWhenMultiple = false
+                    )
                     return@withContext PreStreamTrackSummary(
                         mediaKey = media.mediaKey,
                         isInspecting = false,
-                        availableAudioOptions = playbackProvider.resolveTruthfulAudioOptionsForMedia(media),
-                        availableQualityOptions = listOf(qualCode to qualLabel),
-                        directFileSizeBytes = contentLength,
-                        sourceNote = if (contentLength > 0L) "Verified direct file ($realSize)" else "Verified direct media file",
-                        isVerifiedManifest = true
+                        availableAudioOptions = audioOpts,
+                        availableQualityOptions = qualOpts,
+                        sourceNote = "Synced with Nxsha HLS Master Playlist",
+                        isVerifiedManifest = true,
+                        isLiveSynced = true,
+                        activeAudioLabel = audioOpts.firstOrNull()?.second ?: NxshaAudioPolicy.LABEL_HINDI,
+                        activeQualityLabel = qualOpts.firstOrNull()?.first ?: "480p"
                     )
                 }
             }
         }
 
-        // 6. Fallback baseline when no direct stream is resolved yet
-        val servers = resolveCandidates(
+        // 5. Sync directly with Nxsha live servers via ProviderOrchestrator
+        val requestedAudioCode = NxshaAudioPolicy.CODE_HINDI
+        val orchestrated = if (providerOrchestrator != null && media.hasNxshaPlayableId) {
+            withTimeoutOrNull(8_000L) {
+                providerOrchestrator.resolvePlayback(
+                    media = media,
+                    seasonNumber = seasonNumber,
+                    episodeNumber = episodeNumber,
+                    preferredAudioLang = requestedAudioCode,
+                    preferredSubtitleLang = PlaybackProvider.DEFAULT_SUBTITLE_LANG,
+                    preferredQuality = "480p",
+                    disableDownloadButton = true,
+                    disableAppAd = true
+                ).getOrNull()
+            }
+        } else null
+
+        val strictAudioOpts = playbackProvider.resolveTruthfulAudioOptionsForMedia(media)
+        val primaryAudioLabel = strictAudioOpts.firstOrNull()?.second ?: NxshaAudioPolicy.LABEL_DEFAULT
+
+        if (orchestrated != null && orchestrated.servers.isNotEmpty()) {
+            val qualOpts = orchestrated.availableQualityOptions.ifEmpty {
+                NxshaResolutionPolicy.defaultQualityOptions()
+            }
+            return@withContext PreStreamTrackSummary(
+                mediaKey = media.mediaKey,
+                isInspecting = false,
+                availableAudioOptions = strictAudioOpts,
+                availableQualityOptions = qualOpts,
+                directFileSizeBytes = orchestrated.directFileSizeBytes,
+                sourceNote = "Nxsha ready (${orchestrated.servers.size} servers)",
+                isVerifiedManifest = false,
+                isLiveSynced = false,
+                activeAudioLabel = primaryAudioLabel,
+                activeQualityLabel = "480p",
+                resolvedDirectServers = orchestrated.servers,
+                resolvedDownloadOptions = orchestrated.downloadOptions,
+                resolvedSubtitles = orchestrated.subtitles
+            )
+        }
+
+        val fallbackServers = resolveCandidates(
             media = media,
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
+            preferredAudioLang = requestedAudioCode,
             syncedHubs = syncedHubs
         )
-        val audioOpts = playbackProvider.resolveTruthfulAudioOptionsForMedia(media)
-        val hasPlayableSource = servers.isNotEmpty()
+        val hasPlayableSource = fallbackServers.isNotEmpty()
         val qualityOpts = if (hasPlayableSource) {
-            listOf("480p" to "480p (Standard)")
+            NxshaResolutionPolicy.defaultQualityOptions()
         } else {
             emptyList()
         }
         val note = if (hasPlayableSource) {
-            "Stream & audio sync automatically on play"
+            "Nxsha ready"
         } else {
-            "No playable stream available"
+            "Requires TMDb or IMDb ID for Nxsha playback"
         }
         PreStreamTrackSummary(
             mediaKey = media.mediaKey,
             isInspecting = false,
-            availableAudioOptions = audioOpts,
+            availableAudioOptions = strictAudioOpts,
             availableQualityOptions = qualityOpts,
             sourceNote = note,
             isVerifiedManifest = false,
             isLiveSynced = false,
-            activeAudioLabel = audioOpts.firstOrNull()?.second.orEmpty(),
-            activeQualityLabel = if (hasPlayableSource) "480p" else ""
+            activeAudioLabel = primaryAudioLabel,
+            activeQualityLabel = if (hasPlayableSource) "480p" else "",
+            resolvedDirectServers = fallbackServers
         )
     }
 
     internal fun buildTruthfulQualityOptions(
         rawResolutions: List<String>,
-        runtimeMinutes: Int,
+        @Suppress("UNUSED_PARAMETER") runtimeMinutes: Int,
         includeAutoWhenMultiple: Boolean
     ): List<Pair<String, String>> {
         val normalized = rawResolutions
             .map { playbackProvider.resolveResolutionCode(it) }
-            .filter { it != "auto" }
             .distinct()
-            .sortedBy { HlsManifestParser.resolutionRank(it) }
+            .sortedBy { NxshaResolutionPolicy.rankNear480pOrMore(it) }
         if (normalized.isEmpty()) {
-            return listOf("480p" to "480p")
+            return NxshaResolutionPolicy.defaultQualityOptions()
         }
         val out = mutableListOf<Pair<String, String>>()
         if (includeAutoWhenMultiple && normalized.size > 1) {
-            out.add("auto" to "Auto (${normalized.joinToString("/") { if (it == "2160p") "4K" else it }})")
+            out.add("auto" to "Auto")
         }
         normalized.forEach { code ->
-            val estSize = PlaybackProvider.estimateMediaFileSizeLabel(code, runtimeMinutes)
-            val label = if (code == "2160p") "4K · $estSize" else "$code · $estSize"
+            val label = if (code == "2160p") "4K" else code
             out.add(code to label)
         }
-        return out
+        return out.distinctBy { it.first }
     }
 
     internal fun parseDashMpdSummary(mpdXml: String): Pair<List<String>, List<String>> {

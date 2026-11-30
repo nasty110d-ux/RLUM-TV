@@ -32,12 +32,8 @@ data class ApiHubSpec(
 )
 
 /**
- * Unified Free API Hub Manager replacing legacy CloudStream plugin lists.
- * Synchronizes live provider & API definitions from:
- * - Nxsha Embed API (`https://nxsha.space`)
- * - OllyEmbed (`https://ollyembed.pages.dev/`)
- * - YouTube IFrame & Vimeo Player Embeds
- * - Internet Archive & PeerTube Open Video APIs
+ * Unified Nxsha Live Server & Metadata API Hub Manager:
+ * - Nxsha Embed API (`https://nxsha.space/api/ItsNitroX/servers`)
  * - TMDB, TVmaze (CC BY-SA), OMDb, AniList GraphQL, OpenSubtitles & Optional Watchmode
  */
 class ApiHubManager(
@@ -444,41 +440,18 @@ class ApiHubManager(
         const val HUB_NXSHA_MOVIES = "nxsha_movies"
         const val HUB_NXSHA_TV = "nxsha_tv"
 
-        const val HUB_YOUTUBE_VIMEO = "youtube_vimeo_embed"
-        const val HUB_ARCHIVE_PEERTUBE = "archive_peertube"
-        const val HUB_METADATA_ANIME_HUB = "metadata_anime_hub"
-
         val DEFAULT_HUBS: List<ApiHubSpec> = listOf(
             ApiHubSpec(
                 id = HUB_NXSHA_MOVIES,
-                displayName = "Nxsha Movie Embed API (Primary)",
+                displayName = "Nxsha Movie Embed API",
                 repoUrl = "https://nxsha.space/api/ItsNitroX/servers?type=movie",
-                focusTag = "https://nxsha.space/embed/movie/{ID} · MbPly-[Multi-Lang] & Hindi 4K"
+                focusTag = "https://nxsha.space/embed/movie/{ID} · Hindi > Eng > Default Audio · 480p+"
             ),
             ApiHubSpec(
                 id = HUB_NXSHA_TV,
-                displayName = "Nxsha TV & Series Embed API (Primary)",
+                displayName = "Nxsha TV & Series Embed API",
                 repoUrl = "https://nxsha.space/api/ItsNitroX/servers?type=tv",
-                focusTag = "https://nxsha.space/embed/tv/{ID}/{SEASON}/{EPISODE} · Multi-Audio"
-            ),
-
-            ApiHubSpec(
-                id = HUB_YOUTUBE_VIMEO,
-                displayName = "YouTube & Vimeo Embed API",
-                repoUrl = "https://nxsha.space/api/ItsNitroX/servers?type=movie",
-                focusTag = "youtube.com/embed/{VIDEO_ID} & player.vimeo.com/video/{VIDEO_ID}"
-            ),
-            ApiHubSpec(
-                id = HUB_ARCHIVE_PEERTUBE,
-                displayName = "Internet Archive & PeerTube API",
-                repoUrl = "https://archive.org/advancedsearch.php?q=collection%3Afeature_films+AND+mediatype%3Amovies&fl[]=identifier,title,year&rows=8&page=1&output=json",
-                focusTag = "archive.org/metadata/ Direct MP4 & PeerTube REST Streams"
-            ),
-            ApiHubSpec(
-                id = HUB_METADATA_ANIME_HUB,
-                displayName = "TMDB · TVmaze · AniList · OpenSubtitles",
-                repoUrl = "https://api.tvmaze.com/shows?page=0",
-                focusTag = "TMDB, TVmaze (CC BY-SA), OMDb, AniList GraphQL, OpenSubtitles & Watchmode"
+                focusTag = "https://nxsha.space/embed/tv/{ID}/{SEASON}/{EPISODE} · Multi-Audio · 480p+"
             )
         )
 
@@ -500,7 +473,7 @@ class ApiHubManager(
                     language = "hi",
                     tvTypes = listOf("Movie", "TvSeries"),
                     status = 1,
-                    description = "Nxsha India High-Speed Multi-Lang Server (?server=AwsPly-[Multi-Lang])",
+                    description = "Nxsha High-Speed Multi-Lang Server (?server=AwsPly-[Multi-Lang])",
                     version = 2,
                     repoId = hubId
                 ),
@@ -525,19 +498,29 @@ class ApiHubManager(
                     repoId = hubId
                 ),
                 ProviderEntry(
-                    name = "VidHindi 4K",
+                    name = "VidHindi",
                     internalName = "nxsha_vidhindi_4k",
                     language = "hi",
                     tvTypes = listOf("Movie", "TvSeries"),
                     status = 1,
-                    description = "Nxsha Dedicated Hindi 4K Server (?server=VidHindi)",
+                    description = "Nxsha Dedicated Hindi Server (?server=VidHindi)",
                     version = 2,
                     repoId = hubId
                 )
             )
-            HUB_NXSHA_TV -> listOf(
+            else -> listOf(
                 ProviderEntry(
-                    name = "CastVid India",
+                    name = "MbPly-[Multi-Lang]",
+                    internalName = "nxsha_tv_mbply_multilang",
+                    language = "hi",
+                    tvTypes = listOf("TvSeries", "Movie"),
+                    status = 1,
+                    description = "Nxsha Multi-Language TV Server (?server=MbPly-[Multi-Lang])",
+                    version = 2,
+                    repoId = hubId
+                ),
+                ProviderEntry(
+                    name = "CastVid",
                     internalName = "nxsha_castvid_in",
                     language = "hi",
                     tvTypes = listOf("TvSeries", "Movie"),
@@ -547,12 +530,12 @@ class ApiHubManager(
                     repoId = hubId
                 ),
                 ProviderEntry(
-                    name = "StremFx India",
+                    name = "StremFx",
                     internalName = "nxsha_stremfx_in",
                     language = "hi",
                     tvTypes = listOf("TvSeries", "Movie"),
                     status = 1,
-                    description = "Nxsha StreamFlix India Multi-Audio Server (?server=StremFx)",
+                    description = "Nxsha StreamFlix Multi-Audio Server (?server=StremFx)",
                     version = 2,
                     repoId = hubId
                 ),
@@ -574,103 +557,6 @@ class ApiHubManager(
                     status = 1,
                     description = "Nxsha Xuhd Multi-Language Server",
                     version = 2,
-                    repoId = hubId
-                ),
-                ProviderEntry(
-                    name = "ZokoAnime",
-                    internalName = "nxsha_zokoanime",
-                    language = "hi",
-                    tvTypes = listOf("Anime", "TvSeries"),
-                    status = 1,
-                    description = "Nxsha Dedicated Anime Server (?server=ZokoAnime)",
-                    version = 2,
-                    repoId = hubId
-                )
-            )
-
-            HUB_YOUTUBE_VIMEO -> listOf(
-                ProviderEntry(
-                    name = "YouTube IFrame Player API",
-                    internalName = "youtube_iframe_embed",
-                    language = "hi",
-                    tvTypes = listOf("Movie", "TvSeries", "Trailer"),
-                    status = 1,
-                    description = "https://www.youtube.com/embed/{VIDEO_ID} + YouTube Data API v3",
-                    version = 3,
-                    repoId = hubId
-                ),
-                ProviderEntry(
-                    name = "Vimeo Player & REST API",
-                    internalName = "vimeo_player_embed",
-                    language = "en",
-                    tvTypes = listOf("Movie", "Indie"),
-                    status = 1,
-                    description = "https://player.vimeo.com/video/{VIDEO_ID} + api.vimeo.com",
-                    version = 3,
-                    repoId = hubId
-                )
-            )
-            HUB_ARCHIVE_PEERTUBE -> listOf(
-                ProviderEntry(
-                    name = "Internet Archive Metadata & Search API",
-                    internalName = "internet_archive_mp4",
-                    language = "en",
-                    tvTypes = listOf("Movie", "Classic"),
-                    status = 1,
-                    description = "https://archive.org/metadata/ Direct Authorized MP4 Downloads",
-                    version = 1,
-                    repoId = hubId
-                ),
-                ProviderEntry(
-                    name = "PeerTube REST API",
-                    internalName = "peertube_rest_api",
-                    language = "en",
-                    tvTypes = listOf("Movie", "Indie"),
-                    status = 1,
-                    description = "https://docs.joinpeertube.org/api-rest-reference.html",
-                    version = 1,
-                    repoId = hubId
-                )
-            )
-            else -> listOf(
-                ProviderEntry(
-                    name = "TMDB & OMDb Metadata API",
-                    internalName = "tmdb_omdb_api",
-                    language = "hi",
-                    tvTypes = listOf("Movie", "TvSeries"),
-                    status = 1,
-                    description = "developer.themoviedb.org & omdbapi.com",
-                    version = 3,
-                    repoId = hubId
-                ),
-                ProviderEntry(
-                    name = "TVmaze Public Series API (CC BY-SA)",
-                    internalName = "tvmaze_api",
-                    language = "en",
-                    tvTypes = listOf("TvSeries"),
-                    status = 1,
-                    description = "Secondary TV metadata fallback · https://www.tvmaze.com/api",
-                    version = 1,
-                    repoId = hubId
-                ),
-                ProviderEntry(
-                    name = "AniList GraphQL API",
-                    internalName = "anilist_graphql_api",
-                    language = "ja",
-                    tvTypes = listOf("Anime"),
-                    status = 1,
-                    description = "Anime metadata, characters & recommendations · https://graphql.anilist.co",
-                    version = 2,
-                    repoId = hubId
-                ),
-                ProviderEntry(
-                    name = "OpenSubtitles REST & Optional Watchmode",
-                    internalName = "opensubtitles_watchmode_api",
-                    language = "hi",
-                    tvTypes = listOf("Movie", "TvSeries"),
-                    status = 1,
-                    description = "api.opensubtitles.com/api/v1 (Subtitles) & optional Watchmode OTT links",
-                    version = 1,
                     repoId = hubId
                 )
             )

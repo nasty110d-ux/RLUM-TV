@@ -1,0 +1,341 @@
+COMPLETE ANDROID OTT APP UPGRADE PROMPT
+Two playback providers: Castle TV + MovieBox Web
+
+ROLE
+Act as a senior Android architect, Kotlin developer, Media3/ExoPlayer specialist, provider-integration engineer, UI/UX designer, QA engineer, and performance specialist.
+
+MAIN GOAL
+Upgrade the Android application that is already connected to Google AI Studio. Work directly inside the currently connected project and improve its existing source code, features, design, and reliability.
+
+IMPORTANT PROJECT RULES
+1. The existing project is already connected. Do not ask me for another repository URL.
+2. Do not create a separate application, a new project, or a replacement template.
+3. Do not remove the existing app identity, package name, application ID, signing setup, Firebase setup, or working features unless a change is essential and you explain why.
+4. First inspect the actual project files, architecture, Gradle configuration, dependencies, navigation, database, player, download system, and current UI. Do not assume that a feature is missing before checking its implementation.
+5. Make real code changes in the connected project. Do not only give advice, sample code, mock screens, prototypes, or a development plan.
+6. Do not claim that a feature works until it is implemented, built, and tested. Never use fake buttons, fake progress, hard-coded success messages, sample streaming URLs, or placeholder download results as completed functionality.
+7. Keep the project buildable after each major set of changes. Preserve existing working functionality and avoid unnecessary rewrites.
+8. If something cannot be implemented because a source, API, permission, licence, or platform restriction prevents it, explain the exact limitation. Do not hide it behind a fake feature.
+
+APP PROVIDER SCOPE — STRICT
+Use only these two provider integrations for finding playback sources and downloadable media:
+- Castle TV (provider ID: castle)
+- MovieBox Web (provider ID: movieBoxWeb)
+
+Study these provider reference sources:
+1. Main repository: https://github.com/Zenda-Cross/vega-providers
+2. Castle provider: https://github.com/Zenda-Cross/vega-providers/tree/main/providers/castle
+3. MovieBox Web provider: https://github.com/Zenda-Cross/vega-providers/tree/main/providers/movieBoxWeb
+4. Provider runtime and architecture notes: https://github.com/Zenda-Cross/vega-providers/blob/main/AGENTS.md
+
+Read the actual source files, settings, manifest, types, request flow, response format, and provider documentation before writing adapters. Check the current repository contents rather than relying on old assumptions. Record the commit or version examined.
+
+Do not add other playback providers, embed providers, or substitute sources. Remove or disable old playback-source routes that conflict with this two-provider requirement, but do not remove unrelated catalogue or metadata services that are still needed by the app. Existing metadata services may continue to provide posters, descriptions, cast, genres, ratings, and IDs only where their use is lawful and compatible with the existing project. They must not silently become extra playback providers.
+
+LEGAL, ACCESS, AND SAFETY LIMITS
+Only connect to content and media that the app is legally allowed to access and that the relevant service permits the app to stream or download. Review the repository licence, upstream provider terms, and source permissions before adapting code. A repository disclaimer is not proof that a service grants streaming or download rights.
+
+Do not bypass DRM, paywalls, VIP restrictions, login requirements, signed access controls, anti-bot measures, geographic restrictions, or other technical access controls. Do not steal, expose, hard-code, or reuse private tokens, account credentials, cookies, or secrets. Do not claim that a stream is downloadable unless the source explicitly allows a direct offline copy. If permission or rights cannot be established, do not implement that restricted access path; explain the issue and leave the feature clearly unavailable rather than bypassing it.
+
+PHASE 1 — FULL PROJECT AUDIT
+Before editing, inspect the entire existing project and map:
+- Project structure, application entry points, Gradle modules, Kotlin and Android versions, dependencies, and build variants.
+- UI framework, theme, navigation, screens, and reusable components.
+- Current data models, repository layer, dependency injection, service/API clients, and provider registry.
+- Existing media player implementation, Media3/ExoPlayer setup, playback lifecycle, audio selection, subtitle handling, picture-in-picture, and player state handling.
+- Current download queue, WorkManager jobs, database tables, storage permissions, file management, and download notifications.
+- Search, catalogue, movie details, series details, episode lists, watch history, watchlist, settings, and user profile.
+- Network security, logging, error handling, caching, and any existing tests.
+
+Create a concise internal implementation map before changing code. Identify duplicated code, broken paths, unused classes, unsafe network handling, provider-selection bugs, and features that are only UI placeholders. Reuse good existing components instead of rewriting them without a reason.
+
+PHASE 2 — PROVIDER SOURCE STUDY AND NATIVE INTEGRATION
+Study Castle and MovieBox Web independently. For each provider, identify:
+- Supported catalogue, search, details, seasons, episodes, and stream-resolution capabilities.
+- Required IDs and matching rules, including TMDb, IMDb, subject, or provider-specific identifiers where applicable.
+- Request methods, base URLs, headers, query parameters, response structures, pagination, and error cases.
+- Supported audio languages, subtitle or caption formats, quality labels, and media formats.
+- Whether a result is a direct media URL, a playlist, a web page, or an unsupported/protected embed.
+- Whether direct downloads are explicitly supported and permitted.
+- Rate limits, expiry behaviour, and any required user-authorized session.
+
+The Vega providers run in their own runtime and may rely on injected JavaScript libraries or environment objects. Do not copy JavaScript files into the Android app and assume they will run. Build clean native Kotlin adapters that fit the existing app architecture. Reuse only logic that is permitted by the upstream licence and service terms. Do not reproduce restricted access-control bypasses.
+
+Create a common provider contract with clear capabilities, for example:
+- providerId and displayName
+- supported content types
+- search and lookup capability, if supported
+- resolve movie streams
+- resolve series episode streams
+- subtitle/caption support
+- direct-download capability
+- refresh or re-resolve capability for expired links
+- health/status and diagnostic information
+
+Use typed Kotlin data classes for provider results. Keep provider-specific response parsing inside each adapter. Do not spread provider-specific JSON parsing throughout ViewModels, UI screens, or player code.
+
+NORMALIZED STREAM RESULT
+Use one consistent result model containing only fields that are actually known, such as:
+- provider ID and provider display name
+- title and episode information
+- media URL or approved playlist URL
+- media type/container and streaming protocol
+- quality label and resolution when verified
+- audio language when known
+- subtitle/caption tracks when available
+- expiry information when known
+- whether direct download is supported and permitted
+- source headers only when legally required and safe to store temporarily
+- a clear source status and failure reason
+
+Never invent a quality label, language, file size, expiry time, or download capability. Do not expose sensitive headers, cookies, or tokens in UI logs.
+
+PHASE 3 — PROVIDER ORCHESTRATION AND SOURCE SELECTION
+Implement a real two-provider orchestrator. It must query Castle TV and MovieBox Web independently and return usable results from either provider without requiring both to succeed.
+
+Requirements:
+- Run independent network requests concurrently where safe, using structured concurrency and bounded timeouts.
+- Use Dispatchers.IO for network work. Do not block the main thread.
+- Isolate provider errors so one failed provider does not cancel a successful provider result.
+- Apply sensible request timeouts, cancellation, retry limits, and backoff. Do not retry permanent errors endlessly.
+- Prevent duplicate requests for the same title and episode while a request is already in progress.
+- Cache metadata and short-lived resolution results only with suitable expiry rules. Never reuse expired media URLs as if they were valid.
+- Match movies and series carefully. Prefer exact provider IDs when available. Otherwise use a verified combination of title, release year, season, episode, and other metadata. Avoid showing a stream for a different movie with a similar name.
+- For a series, resolve the selected season and episode, not just the series page.
+- Rank results using verified playback compatibility, resolution, language preference, stability, and provider response quality. Do not claim that a source is best based only on its label.
+- Show the provider name and quality information clearly when the user chooses a source.
+- Let the user retry one provider or both providers without restarting the whole app.
+- Make provider preference settings actually change the order or selection behaviour. Do not keep settings that have no effect.
+
+If both providers return no valid result, show a clear message such as “No playable source was found.” Give the user a retry action and, where useful, report which provider failed. Do not show a fake player or an endless loading spinner.
+
+PHASE 4 — REAL PLAYBACK
+Use the existing AndroidX Media3/ExoPlayer implementation if it is sound. Upgrade or repair it only where needed. Do not add a second player stack without a strong reason.
+
+Playback requirements:
+- Support only media formats that Media3 can actually play in the current app configuration, such as compatible MP4, HLS, and DASH streams.
+- Detect the stream type correctly. Do not treat every URL as an MP4 file.
+- Handle redirects and required request headers safely, without logging private values.
+- Show proper loading, buffering, ready, paused, ended, and error states.
+- Restore playback position when the user returns to a title, where appropriate.
+- Save watch progress and update Continue Watching only after real playback progress is received.
+- Support play/pause, seek, rewind/forward, timeline scrubbing, fullscreen, orientation handling, and screen-on behaviour.
+- Provide audio-track selection and subtitle/caption selection when those tracks are available.
+- Handle subtitle formats only when supported; otherwise explain that the selected subtitle cannot be played.
+- Preserve or correctly implement picture-in-picture if the existing app supports it and the Android version permits it.
+- Handle headphones, audio focus, interruptions, background/foreground transitions, and player release correctly.
+- Avoid leaking player instances or keeping playback alive after the user leaves the player, unless a deliberate supported background-playback mode exists.
+- Provide clear retry and source-switch actions after a playback error.
+
+Never report playback as successful until the player has actually prepared and started the media. A web page or an unsupported embed is not a direct playable stream. Do not present it as a working direct stream.
+
+PHASE 5 — REAL DOWNLOAD SYSTEM
+Build on the existing download architecture if it is reliable. Preserve its database and WorkManager approach where practical. A download must write valid media data to storage and complete with a verified file, not just display progress.
+
+Download requirements:
+- Offer a Download button only when the selected source has a real, permitted, supported download path.
+- Check whether the result is a direct file or a supported downloadable HLS package. Do not attempt to download a web page or protected embed as a video.
+- For direct files, support progress reporting, cancellation, safe temporary files, final file verification, and HTTP Range/resume only when the server supports it.
+- For HLS, download and package the required playlist and media segments only when the source and licence permit offline copying. Handle relative segment paths, encryption or keys only where access is explicitly authorized and does not involve DRM circumvention. Do not falsely label a playlist URL as a completed video file.
+- Do not claim DASH download support unless it is implemented and verified for the selected format and source. Otherwise show that it is not supported.
+- Store completed downloads in an app-managed location that is accessible through the app. Use Android storage APIs correctly for the supported Android versions.
+- Show real progress, downloaded bytes, total bytes when known, speed when available, state, and error details.
+- Support pause, resume, cancel, retry, remove, and delete-file actions where the source and worker permit them.
+- Verify the downloaded file is non-empty and structurally usable before marking the task complete.
+- Use WorkManager for reliable background work and notifications where appropriate. Handle Android background restrictions and notification permission correctly.
+- Prevent duplicate downloads of the same item unless the user deliberately chooses another quality or source.
+- Save provider and source metadata needed to explain the download and refresh a link when allowed.
+- When a URL expires, re-resolve it through the same provider that supplied it, using the same title/episode identifiers. Do not refresh every expired URL through a single hard-coded provider.
+- If a provider supports streaming but not permitted direct downloads, keep playback available and show “Download unavailable for this source.” Do not invent a download link or silently use another provider without telling the user.
+
+PHASE 6 — APP UI AND USER EXPERIENCE REDESIGN
+Improve the existing app UI directly. Keep the current app identity, but give the interface a clean, minimal, beautiful, modern OTT design. It must feel polished and easy to use, not crowded or confusing. Prioritize readability, fast navigation, consistent spacing, and clear actions over decorative effects.
+
+VISUAL DESIGN DIRECTION
+- Use a refined dark-first OTT theme with a deep charcoal or near-black background, readable light text, and one restrained accent colour. If the existing app already has a good theme, improve it consistently rather than replacing it without reason.
+- Use Material 3 components and Android Compose conventions if the project is already based on Jetpack Compose.
+- Use a clear type scale, consistent spacing, clean cards, rounded corners, subtle elevation, and restrained animation.
+- Keep posters and backdrops in the correct aspect ratio. Use consistent image cropping and graceful placeholders when artwork is missing.
+- Avoid excessive gradients, glowing effects, heavy blur, too many colours, tiny text, oversized icons, and unnecessary borders.
+- Use readable labels. Do not rely on icons alone for important actions.
+- Make touch targets comfortable, preferably at least 48 dp. Support system font scaling and accessible colour contrast.
+- Make the layout work on different Android screen sizes. Avoid clipped text, overlapping controls, and horizontal overflow.
+- Use skeleton loading only while actual content is loading. Show useful empty states when no data exists.
+- Use consistent iconography and motion. Keep transitions quick and subtle; provide reduced-motion-friendly behaviour where practical.
+- Use real app data. Do not fill the interface with invented titles, ratings, banners, or fake recommendations.
+
+NAVIGATION AND MAIN LAYOUT
+Inspect the current navigation first. Improve it into a simple structure with clear destinations. A suitable layout is:
+1. Home
+2. Search
+3. Downloads
+4. Watchlist
+5. Profile or Settings
+
+Use a bottom navigation bar on phone screens if it fits the current architecture. Keep it visually quiet and make the active destination obvious. On larger screens, use an adaptive navigation rail or wider layout where appropriate. Do not add duplicate navigation controls.
+
+HOME SCREEN
+Create a polished home screen with a clear hierarchy:
+- A compact top bar with the app logo/name, search shortcut, and profile/settings shortcut.
+- A featured title or hero area using real catalogue artwork and metadata, with clear actions such as Play/Watch and Details only when a valid action exists.
+- Continue Watching based on actual saved playback progress.
+- Trending or Popular titles only when real data is available.
+- Recently Added or New Releases only when real release data is available.
+- Genre or category shortcuts that lead to working filtered results.
+- Separate movie and series browsing where the existing catalogue supports it.
+- Horizontal poster rows with consistent card sizes and readable title text.
+
+Do not make the home screen excessively long or crowded. Prioritize Continue Watching and the most useful rows. Do not show empty sections or fake “Top 10” rankings when real ranking data is unavailable.
+
+SEARCH AND BROWSE
+- Provide a clearly visible search field with an obvious clear action.
+- Search should return real results and handle loading, no results, network failure, and empty input.
+- Add useful filters only when they work, such as Movies/Series, genre, year, or language.
+- Provide sort options only when the underlying data supports them.
+- Keep search responsive with debounce and cancellation of old requests.
+- Avoid duplicate results and show a simple reason when no result is found.
+
+MOVIE DETAILS SCREEN
+Use a clean layout with:
+- Backdrop or poster artwork.
+- Title, release year, runtime, and content type when known.
+- Genre, short description, cast, and ratings only when verified metadata exists.
+- A prominent Play/Watch button when a playable source can be resolved.
+- A Watchlist action with a clear selected state.
+- A Download action only when an allowed and supported download source exists.
+- A source-selection view when more than one valid source is available.
+- Similar titles only when real metadata supports the list.
+
+SERIES DETAILS AND EPISODE SCREEN
+- Show series artwork, title, release details, and description.
+- Display seasons clearly when available.
+- Display episodes with episode number, title, runtime, thumbnail, and watched/progress state when known.
+- Make season switching simple and reliable.
+- Open the selected episode, not the first episode by default.
+- Show next/previous episode actions only when the actual episode order is known.
+- Keep episode download availability separate from series playback availability.
+
+PLAYER SCREEN
+Design a distraction-free player screen. Keep the video as the main focus. Use controls that are easy to reach and understand:
+- Back/close action.
+- Play/pause.
+- Seek bar and elapsed/total time when known.
+- Skip backward and forward controls.
+- Audio and subtitle selection when supported.
+- Quality/source selection when multiple valid options exist.
+- Fullscreen and orientation behaviour.
+- Series episode navigation where applicable.
+- Clear buffering and playback error indicators.
+
+Hide controls after a short idle period and show them again on touch. Ensure controls remain accessible and do not overlap system bars or cutouts. Do not show audio/subtitle/quality buttons when those features are unavailable.
+
+DOWNLOADS SCREEN
+Create a practical download manager with clear sections or filters for:
+- Downloading
+- Paused
+- Completed
+- Failed
+
+Each item should show real title/episode information, quality when known, progress or file size, and a clear state. Provide pause/resume/cancel/retry/delete actions only when they are valid. Include a useful empty state and storage information when available. Tapping a completed item should open the actual local file in the app player. Confirm before deleting a downloaded file.
+
+WATCHLIST AND CONTINUE WATCHING
+- Persist the watchlist using the existing local database or storage architecture.
+- Avoid duplicate entries.
+- Let the user remove items easily.
+- Continue Watching must be based on real playback position and should disappear or update when an item is completed according to a clear rule.
+- Handle movie and episode progress correctly.
+
+PROFILE AND SETTINGS
+Keep settings simple and grouped. Include only implemented controls, such as:
+- Theme selection if supported.
+- Preferred playback language, when supported.
+- Preferred subtitle language, when supported.
+- Preferred quality, when supported.
+- Provider order/preference for Castle TV and MovieBox Web.
+- Clear cache, with a confirmation and accurate explanation.
+- Download storage information and download controls.
+- App version and basic diagnostics.
+
+Provider settings must show only Castle TV and MovieBox Web as playback providers. Let users enable/disable a provider or change its order only if the integration supports that behaviour. Show provider connection status based on a real health/request result, not a hard-coded green indicator.
+
+LOADING, EMPTY, AND ERROR STATES
+Every major screen must handle:
+- Initial loading
+- Refreshing
+- Empty result
+- No network connection
+- Server unavailable
+- Timeout
+- Invalid response
+- Unsupported stream
+- Expired source
+- Download not permitted or unavailable
+
+Use short, plain-language messages and a relevant retry action. Avoid raw exception text in the normal UI. Put safe technical diagnostics in logs or a diagnostic screen. Never leave the user stuck in an endless spinner.
+
+PHASE 7 — ARCHITECTURE, PERFORMANCE, AND STABILITY
+- Keep UI, ViewModels, repositories, provider adapters, player, and download worker responsibilities separate.
+- Use Kotlin coroutines and Flow appropriately. Use structured concurrency and cancellation.
+- Keep network and file operations off the main thread.
+- Use lifecycle-aware collection in Compose.
+- Avoid unnecessary recomposition and repeated API calls.
+- Use image loading with caching, placeholders, and error fallbacks.
+- Cache catalogue metadata sensibly and invalidate it when appropriate.
+- Keep provider resolutions short-lived and respect expiry information.
+- Protect the app from malformed JSON, missing fields, unexpected redirects, and server errors.
+- Do not expose API keys, tokens, cookies, or private headers in source control, logs, crash reports, or UI.
+- Use HTTPS where supported. Do not disable certificate validation.
+- Avoid broad permissions. Request only the Android permissions that are genuinely required.
+- Handle process death, app restart, configuration changes, and worker rescheduling safely.
+- Preserve Room data through database migrations. Do not delete user history, watchlist, or downloads during an upgrade.
+
+PHASE 8 — TESTING AND REAL-WORLD VALIDATION
+Add or update tests for the provider adapters, parsing, source matching, provider failure isolation, playback preparation, and download state transitions where the project structure permits.
+
+At minimum, verify:
+1. The project compiles successfully.
+2. The app launches without crashing.
+3. Home, Search, Details, Player, Downloads, Watchlist, and Settings open correctly.
+4. Castle TV can be queried and its errors are handled correctly.
+5. MovieBox Web can be queried and its errors are handled correctly.
+6. A failure in one provider does not hide valid results from the other provider.
+7. A movie is matched to the correct title and year.
+8. A series resolves the selected season and episode correctly.
+9. Only supported, valid media URLs are passed to Media3.
+10. Playback reaches the actual prepared/playing state for a permitted test source.
+11. Audio and subtitles work when the source provides compatible tracks.
+12. Download is offered only for a permitted and supported source.
+13. A permitted test download creates a real, playable, non-empty file.
+14. Pause, resume, cancellation, retry, and failure states behave correctly where supported.
+15. Expired links are refreshed through the correct provider when allowed.
+16. Watch progress, Continue Watching, and Watchlist persist after app restart.
+17. Loading, empty, offline, and error states are understandable.
+18. UI works on the available screen sizes and does not have clipped or overlapping controls.
+
+Do not report a test as passed unless it was actually run. Clearly separate “implemented,” “build verified,” and “tested with a live permitted source.” If live provider access is unavailable, state that live streaming/download validation could not be completed and identify the exact reason.
+
+PHASE 9 — FINAL CLEANUP AND DELIVERY
+After implementation:
+- Remove dead code and obsolete provider routes only when safe and necessary.
+- Remove fake/demo data and unused placeholder buttons from the finished app.
+- Check imports, dependencies, manifest entries, permissions, Gradle configuration, and ProGuard/R8 rules if used.
+- Run the available Gradle build and tests. Fix errors introduced by your changes.
+- Check logs for crashes, unhandled exceptions, leaked secrets, or repeated network calls.
+- Preserve signing and release configuration. Do not replace the package name or signing keys.
+- Do not claim an APK was produced unless the build actually generated it. Provide the exact build variant and output location if available.
+
+FINAL REPORT
+When finished, give me a simple report with these sections:
+1. What you inspected.
+2. Files and major areas changed.
+3. Castle TV integration status.
+4. MovieBox Web integration status.
+5. Playback status and formats actually verified.
+6. Download status and formats actually verified.
+7. UI/UX improvements completed.
+8. Build and test results, including exact failures if any.
+9. Features that remain unavailable and the reason.
+10. Any manual steps I must complete, such as permissions or authorised account setup.
+
+FINAL QUALITY RULE
+Build a real, stable, polished Android OTT app using the existing connected project. Use Castle TV and MovieBox Web as the only playback/download provider integrations. Keep the interface clean, minimal, modern, and easy for anyone to understand. Prioritize correct working behaviour, honest source availability, safe downloads, and a smooth user experience over feature count or visual effects. Never fake a working feature.

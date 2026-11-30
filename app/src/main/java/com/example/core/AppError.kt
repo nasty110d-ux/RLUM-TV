@@ -74,6 +74,9 @@ sealed class AppError(val technicalMessage: String) {
         is Storage -> reason.ifBlank { "Not enough storage space available for this download." }
         is Unknown -> "Something went wrong. Please try again."
     }
+
+    val userMessage: String
+        get() = toUserMessage()
 }
 
 /**
@@ -83,7 +86,10 @@ sealed class AppError(val technicalMessage: String) {
 class AppErrorException(
     val appError: AppError,
     cause: Throwable? = null
-) : Exception(appError.technicalMessage, cause)
+) : Exception(appError.technicalMessage, cause) {
+    val error: AppError
+        get() = appError
+}
 
 fun Throwable.toAppError(isOffline: Boolean = false): AppError = when (this) {
     is AppErrorException -> this.appError

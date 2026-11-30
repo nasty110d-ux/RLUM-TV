@@ -1,7 +1,5 @@
 package com.example.data.playback
 
-import com.example.data.contentapi.ContentApiConfig
-import com.example.data.contentapi.ContentApiMapper
 import com.example.model.PlaybackServer
 import com.example.model.ServerHealthStatus
 import com.example.model.ServerProbeResult
@@ -25,7 +23,7 @@ import java.util.concurrent.TimeUnit
 class StreamDiagnosticsService {
 
     private val probeClient: OkHttpClient = OkHttpClient.Builder()
-        .dns(ContentApiConfig.IPV4_FIRST_DNS)
+        .dns(NxshaNetworkConfig.IPV4_FIRST_DNS)
         .dispatcher(
             Dispatcher().apply {
                 maxRequests = 32
@@ -78,13 +76,12 @@ class StreamDiagnosticsService {
             )
         }
 
-        // Direct signed CDN streams from Content API are already authenticated and should not be
-        // bombarded with parallel Range probes while ExoPlayer is opening the active video stream.
-        if (server.repoId == ContentApiConfig.PROVIDER_ID &&
+        // Direct verified HTTPS streams from Nxsha are probed lightly to avoid Range bursts
+        if (server.repoId == NxshaProvider.PROVIDER_ID &&
             server.providerType != StreamProviderType.WEB_EMBED &&
-            ContentApiConfig.isSafeHttpsUrl(url)
+            url.startsWith("https://", ignoreCase = true)
         ) {
-            val syntheticLatency = 20L + ContentApiMapper.proximityTo480p(server.resolutionLabel).toLong()
+            val syntheticLatency = 20L + NxshaResolutionPolicy.rankNear480pOrMore(server.resolutionLabel).toLong()
             return ServerProbeResult(
                 serverId = server.id,
                 repoId = server.repoId,

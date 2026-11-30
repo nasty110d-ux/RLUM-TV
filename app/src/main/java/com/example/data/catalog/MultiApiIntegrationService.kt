@@ -46,26 +46,15 @@ data class OpenSubtitleSearchResult(
     val httpCode: Int = 200
 )
 
-data class ArchiveMovieStream(
-    val identifier: String,
-    val title: String,
-    val year: String,
-    val description: String,
-    val posterUrl: String,
-    val directMp4Url: String?
-)
-
 /**
- * Unified ZERO-budget integration service for LUMTV's active APIs:
- * 1. TMDB API v3 (Primary movie/TV search, details, seasons/episodes, cast, IDs, attribution)
- * 2. TVmaze API (Secondary TV fallback only, CC BY-SA attribution, HTTP 429 handling)
- * 3. AniList GraphQL API (Anime metadata, characters, recommendations, HTTP 429 handling; metadata-only)
- * 4. OpenSubtitles API v1 (Hindi-first / English-fallback SRT/VTT search + local file caching + quota handling)
- * 5. Watchmode API v1 (Optional OTT availability, disabled by default until enabled)
- * 6. Nxsha Embed API live server discovery (https://nxsha.space)
- * 7. Internet Archive Advanced Search & Metadata APIs
- * 8. PeerTube REST API & direct file lookup
- * 9. OMDb API, YouTube Data API v3, Vimeo API & Embeds
+ * Unified integration service for LUMTV's active APIs:
+ * 1. Nxsha Live Server Discovery (`https://nxsha.space/api/ItsNitroX/servers`)
+ * 2. TMDB API v3 (Primary movie/TV search, details, seasons/episodes, cast, IDs, attribution)
+ * 3. TVmaze API (Secondary TV fallback only, CC BY-SA attribution, HTTP 429 handling)
+ * 4. AniList GraphQL API (Anime metadata, characters, recommendations, HTTP 429 handling; metadata-only)
+ * 5. OpenSubtitles API v1 (Hindi-first / English-fallback SRT/VTT search + local file caching + quota handling)
+ * 6. Watchmode API v1 (Optional OTT availability, disabled by default until enabled)
+ * 7. OMDb API (Optional enrichment metadata)
  */
 class MultiApiIntegrationService(
     private val httpClient: OkHttpClient = defaultHttpClient()
@@ -103,12 +92,6 @@ class MultiApiIntegrationService(
 
     val openSubtitlesApiKey: String?
         get() = runCatching { BuildConfig.OPENSUBTITLES_API_KEY }.getOrNull()?.takeIf(::isConfiguredKey)
-
-    val youtubeApiKey: String?
-        get() = runCatching { BuildConfig.YOUTUBE_API_KEY }.getOrNull()?.takeIf(::isConfiguredKey)
-
-    val vimeoAccessToken: String?
-        get() = runCatching { BuildConfig.VIMEO_ACCESS_TOKEN }.getOrNull()?.takeIf(::isConfiguredKey)
 
     private fun isInCooldown(serviceKey: String): Boolean =
         (cooldownUntilMs[serviceKey] ?: 0L) > System.currentTimeMillis()
@@ -1066,160 +1049,6 @@ class MultiApiIntegrationService(
     }
 
     // -------------------------------------------------------------------------
-    // 5. INTERNET ARCHIVE ADVANCED SEARCH & METADATA APIs
-    // -------------------------------------------------------------------------
-
-    suspend fun searchInternetArchiveFeatureFilms(
-        query: String = "",
-        rows: Int = 12
-    ): List<ArchiveMovieStream> = withContext(Dispatchers.IO) {
-        runCatching {
-            val qClause = if (query.isBlank()) {
-                "collection:feature_films AND mediatype:movies"
-            } else {
-                "collection:feature_films AND mediatype:movies AND title:(${query.trim()})"
-            }
-            val encQ = URLEncoder.encode(qClause, "UTF-8")
-            val url = "$ARCHIVE_ADVANCED_SEARCH_URL?q=$encQ&fl[]=identifier,title,year,description&sort[]=downloads+desc&rows=${rows.coerceIn(1, 30)}&page=1&output=json"
-            val req = Request.Builder()
-                .url(url)
-                .header("Accept", "application/json")
-                .header("User-Agent", USER_AGENT)
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val docs = JSONObject(resp.body?.string().orEmpty())
-                    .optJSONObject("response")
-                    ?.optJSONArray("docs")
-                    ?: JSONArray()
-                buildList {
-                    for (i in 0 until docs.length()) {
-                        val doc = docs.optJSONObject(i) ?: continue
-                        val identifier = doc.optString("identifier").trim()
-                        val title = doc.optString("title").trim()
-                        if (identifier.isBlank() || title.isBlank()) continue
-                        val year = doc.optString("year").take(4).ifBlank { "Classic" }
-                        val desc = doc.optString("description")
-                            .replace(Regex("<[^>]*>"), " ")
-                            .replace(Regex("\\s+"), " ")
-                            .trim()
-                        add(
-                            ArchiveMovieStream(
-                                identifier = identifier,
-                                title = title,
-                                year = year,
-                                description = desc.ifBlank { "Classic feature film from Internet Archive ($year)" },
-                                posterUrl = "https://archive.org/services/img/$identifier",
-                                directMp4Url = null
-                            )
-                        )
-                    }
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    /**
-     * Calls https://archive.org/metadata/{identifier} to resolve a real, direct `.mp4`
-     * stream URL for that EXACT Internet Archive item only.
-     */
-    suspend fun resolveInternetArchiveDirectMp4(identifier: String): String? =
-        withContext(Dispatchers.IO) {
-            val cleanId = identifier.trim().removePrefix("archive_")
-            if (cleanId.isBlank()) return@withContext null
-            runCatching {
-                val url = "$ARCHIVE_METADATA_BASE_URL/$cleanId"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", USER_AGENT)
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val root = JSONObject(resp.body?.string().orEmpty())
-                    val files = root.optJSONArray("files") ?: return@use null
-                    var bestMp4Name: String? = null
-                    var bestSize = 0L
-                    for (i in 0 until files.length()) {
-                        val f = files.optJSONObject(i) ?: continue
-                        val name = f.optString("name").trim()
-                        val format = f.optString("format").lowercase()
-                        if (name.endsWith(".mp4", ignoreCase = true) &&
-                            !name.contains("sample", ignoreCase = true) &&
-                            (format.contains("mpeg4") || format.contains("h.264") || format.contains("mp4"))
-                        ) {
-                            val size = f.optLong("size", 0L)
-                            if (bestMp4Name == null || (size in 5_000_000L..1_800_000_000L && size > bestSize)) {
-                                bestMp4Name = name
-                                bestSize = size
-                            }
-                        }
-                    }
-                    bestMp4Name?.let { fileName ->
-                        val encodedFile = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
-                        "https://archive.org/download/$cleanId/$encodedFile"
-                    }
-                }
-            }.getOrNull()
-        }
-
-    // -------------------------------------------------------------------------
-    // 6. PEERTUBE REST API (https://docs.joinpeertube.org/api-rest-reference.html)
-    // -------------------------------------------------------------------------
-
-    suspend fun searchPeerTubeVideos(query: String, count: Int = 8): List<MediaItem> =
-        withContext(Dispatchers.IO) {
-            val clean = query.trim()
-            if (clean.isBlank()) return@withContext emptyList()
-            runCatching {
-                val enc = URLEncoder.encode(clean, "UTF-8")
-                val url = "$PEERTUBE_SEARCH_API_URL?search=$enc&count=${count.coerceIn(1, 20)}&nsfw=false"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", USER_AGENT)
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use emptyList()
-                    val data = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: JSONArray()
-                    buildList {
-                        for (i in 0 until data.length()) {
-                            val obj = data.optJSONObject(i) ?: continue
-                            val uuid = obj.optString("uuid").ifBlank { obj.optString("shortUUID") }
-                            val name = obj.optString("name").trim()
-                            if (uuid.isBlank() || name.isBlank()) continue
-                            val embedUrl = obj.optString("embedUrl").takeIf { it.startsWith("http") }
-                            val thumb = obj.optString("thumbnailUrl").takeIf { it.startsWith("http") }
-                                ?: obj.optString("previewUrl").takeIf { it.startsWith("http") }
-                                ?: continue
-                            val durationSec = obj.optInt("duration", 0)
-                            val year = obj.optString("publishedAt").take(4).ifBlank { "2024" }
-                            add(
-                                MediaItem(
-                                    id = "peertube_$uuid",
-                                    title = name,
-                                    overview = obj.optString("description").orEmpty().trim()
-                                        .ifBlank { "$name · PeerTube Open Stream" },
-                                    posterUrl = thumb,
-                                    backdropUrl = thumb,
-                                    releaseYear = year,
-                                    rating = 7.8,
-                                    mediaType = MediaType.MOVIE,
-                                    genres = listOf("Open Video", "Indie"),
-                                    runtimeMinutes = (durationSec / 60).coerceAtLeast(1),
-                                    originalLanguage = "English",
-                                    isHindiDubbed = false,
-                                    audioBadge = "ORIGINAL",
-                                    previewStreamUrl = embedUrl
-                                )
-                            )
-                        }
-                    }
-                }
-            }.getOrDefault(emptyList())
-        }
-
-    // -------------------------------------------------------------------------
     // 7. OMDB API (https://www.omdbapi.com/)
     // -------------------------------------------------------------------------
 
@@ -1478,61 +1307,6 @@ class MultiApiIntegrationService(
         }.getOrDefault(emptyList())
     }
 
-    // -------------------------------------------------------------------------
-    // 10. YOUTUBE DATA API v3 & VIMEO API
-    // -------------------------------------------------------------------------
-
-    suspend fun searchYouTubeTrailersOrMovies(query: String, maxResults: Int = 5): List<Pair<String, String>> =
-        withContext(Dispatchers.IO) {
-            val key = youtubeApiKey ?: return@withContext emptyList()
-            val clean = query.trim()
-            if (clean.isBlank()) return@withContext emptyList()
-            runCatching {
-                val enc = URLEncoder.encode(clean, "UTF-8")
-                val url = "$YOUTUBE_DATA_API_BASE_URL/search?part=snippet&type=video&videoEmbeddable=true&maxResults=${maxResults.coerceIn(1, 10)}&q=$enc&key=$key"
-                val req = Request.Builder().url(url).header("Accept", "application/json").build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use emptyList()
-                    val items = JSONObject(resp.body?.string().orEmpty()).optJSONArray("items") ?: JSONArray()
-                    buildList {
-                        for (i in 0 until items.length()) {
-                            val item = items.optJSONObject(i) ?: continue
-                            val videoId = item.optJSONObject("id")?.optString("videoId").orEmpty().trim()
-                            val title = item.optJSONObject("snippet")?.optString("title").orEmpty().trim()
-                            if (videoId.isNotBlank()) {
-                                add(videoId to title.ifBlank { "YouTube Stream" })
-                            }
-                        }
-                    }
-                }
-            }.getOrDefault(emptyList())
-        }
-
-    suspend fun fetchVimeoVideoMetadata(videoId: String): JSONObject? =
-        withContext(Dispatchers.IO) {
-            val cleanId = extractVimeoVideoId(videoId)
-            if (cleanId.isBlank()) return@withContext null
-            val token = vimeoAccessToken
-            runCatching {
-                val url = if (token != null) {
-                    "$VIMEO_API_BASE_URL/videos/$cleanId"
-                } else {
-                    "https://vimeo.com/api/oembed.json?url=https://vimeo.com/$cleanId"
-                }
-                val reqBuilder = Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", USER_AGENT)
-                if (token != null) {
-                    reqBuilder.header("Authorization", "Bearer $token")
-                }
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    JSONObject(resp.body?.string().orEmpty())
-                }
-            }.getOrNull()
-        }
-
     private fun upgradeHttps(url: String): String =
         if (url.startsWith("http://")) url.replaceFirst("http://", "https://") else url
 
@@ -1544,21 +1318,12 @@ class MultiApiIntegrationService(
         private const val CACHE_TTL_MS = 5L * 60_000L
 
         const val NXSHA_BASE_URL = "https://nxsha.space"
-        const val OLLYEMBED_BASE_URL = "https://ollyembed.pages.dev"
-        const val SCREENSCAPE_EMBED_URL = "https://nxsha.screenscape.me/embed"
         const val TMDB_BASE_URL = "https://api.themoviedb.org/3"
         const val TVMAZE_BASE_URL = "https://api.tvmaze.com"
         const val OMDB_BASE_URL = "https://www.omdbapi.com"
         const val ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
         const val WATCHMODE_BASE_URL = "https://api.watchmode.com/v1"
         const val OPENSUBTITLES_BASE_URL = "https://api.opensubtitles.com/api/v1"
-        const val YOUTUBE_DATA_API_BASE_URL = "https://www.googleapis.com/youtube/v3"
-        const val YOUTUBE_EMBED_BASE_URL = "https://www.youtube.com/embed"
-        const val ARCHIVE_METADATA_BASE_URL = "https://archive.org/metadata"
-        const val ARCHIVE_ADVANCED_SEARCH_URL = "https://archive.org/advancedsearch.php"
-        const val PEERTUBE_SEARCH_API_URL = "https://sepiasearch.org/api/v1/search/videos"
-        const val VIMEO_API_BASE_URL = "https://api.vimeo.com"
-        const val VIMEO_PLAYER_EMBED_BASE_URL = "https://player.vimeo.com/video"
 
         fun parseExplicitTmdbId(rawQuery: String): String? {
             val clean = rawQuery.trim()
@@ -1577,39 +1342,5 @@ class MultiApiIntegrationService(
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
-
-        fun extractYouTubeVideoId(rawIdOrUrl: String?): String {
-            val clean = rawIdOrUrl?.trim().orEmpty()
-            if (clean.isBlank()) return ""
-            if (clean.startsWith("yt_", ignoreCase = true)) {
-                return clean.substringAfter("_").trim()
-            }
-            if (clean.contains("youtube.com/embed/", ignoreCase = true)) {
-                return clean.substringAfter("youtube.com/embed/").substringBefore("?").substringBefore("&").substringBefore("/").trim()
-            }
-            if (clean.contains("youtube.com/watch", ignoreCase = true)) {
-                val match = Regex("[?&]v=([a-zA-Z0-9_-]{6,})").find(clean)?.groupValues?.getOrNull(1)
-                if (!match.isNullOrBlank()) return match
-            }
-            if (clean.contains("youtu.be/", ignoreCase = true)) {
-                return clean.substringAfter("youtu.be/").substringBefore("?").substringBefore("&").substringBefore("/").trim()
-            }
-            return ""
-        }
-
-        fun extractVimeoVideoId(rawIdOrUrl: String?): String {
-            val clean = rawIdOrUrl?.trim().orEmpty()
-            if (clean.isBlank()) return ""
-            if (clean.startsWith("vimeo_", ignoreCase = true)) {
-                return clean.substringAfter("_").filter { it.isDigit() }
-            }
-            if (clean.contains("player.vimeo.com/video/", ignoreCase = true)) {
-                return clean.substringAfter("player.vimeo.com/video/").substringBefore("?").substringBefore("/").filter { it.isDigit() }
-            }
-            if (clean.contains("vimeo.com/", ignoreCase = true)) {
-                return clean.substringAfterLast("vimeo.com/").substringBefore("?").substringBefore("/").filter { it.isDigit() }
-            }
-            return ""
-        }
     }
 }

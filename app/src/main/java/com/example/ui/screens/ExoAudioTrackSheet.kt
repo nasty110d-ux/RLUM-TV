@@ -179,8 +179,8 @@ fun enumerateAudioTracksWithTrackSelector(
                 id = "default_audio",
                 languageCode = fallbackCode,
                 languageLabel = fallbackLabel,
-                secondaryDetail = "Active stream audio",
-                badgeTag = fallbackCode.uppercase(Locale.US),
+                secondaryDetail = "",
+                badgeTag = "",
                 isSelected = true
             )
         )
@@ -194,7 +194,7 @@ fun enumerateAudioTracksWithTrackSelector(
             single.copy(
                 languageCode = fallbackCode,
                 languageLabel = fallbackLabel,
-                badgeTag = fallbackCode.uppercase(Locale.US),
+                badgeTag = "",
                 isSelected = true
             )
         )
@@ -218,9 +218,9 @@ fun enumerateAudioTracksWithTrackSelector(
     val autoItem = ExoAudioTrackItem(
         id = "auto_audio",
         languageCode = preferredLangCode,
-        languageLabel = "Auto ($preferredLabel Preferred)",
-        secondaryDetail = "Follows TrackSelector language priority",
-        badgeTag = "AUTO",
+        languageLabel = "Auto ($preferredLabel)",
+        secondaryDetail = "",
+        badgeTag = "",
         isSelected = !hasManualAudioOverride,
         isAutoOption = true
     )
@@ -264,17 +264,16 @@ private fun buildTrackItem(
     val customTag = cleanFormatLabel(format.label)?.takeIf {
         !it.equals(resolvedLangLabel, ignoreCase = true)
     }
-    val secondary = listOfNotNull(customTag, channelDesc, codecDesc, bitrateDesc)
+    val secondary = listOfNotNull(customTag, channelDesc, codecDesc)
         .distinct()
         .joinToString(" · ")
-        .ifBlank { "Stream audio track #$ordinalIndex" }
 
     return ExoAudioTrackItem(
         id = id,
         languageCode = resolvedCode,
         languageLabel = resolvedLangLabel,
         secondaryDetail = secondary,
-        badgeTag = resolvedCode.uppercase(Locale.US).take(3),
+        badgeTag = "",
         isSelected = isSelected,
         isAutoOption = false,
         rendererIndex = rendererIndex,
@@ -468,26 +467,12 @@ fun ExoAudioTrackBottomSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            if (track.badgeTag.isNotBlank()) {
-                                Surface(
-                                    color = if (selected) LumGold else Color.White.copy(alpha = 0.1f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = track.badgeTag,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                        color = if (selected) Color.White else LumYellow,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = if (selected) LumGold else TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = if (selected) LumGold else TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

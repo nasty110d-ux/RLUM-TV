@@ -152,16 +152,19 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
-import com.example.data.contentapi.ContentApiMapper
 import com.example.data.firebase.findActivity
 import com.example.data.playback.CapturedStream
 import com.example.data.playback.EmbedStreamExtractor
 import com.example.data.playback.ExtractedStreamCache
 import com.example.data.playback.NetworkQualityAdvisor
+import com.example.data.playback.NxshaAudioPolicy
+import com.example.data.playback.NxshaNetworkConfig
+import com.example.data.playback.NxshaResolutionPolicy
 import com.example.data.playback.PlaybackManager
 import com.example.data.playback.PlaybackProvider
 import com.example.data.playback.ResilientOkHttpDataSource
 import com.example.data.playback.StreamDiagnosticsService
+import com.example.model.AudioTrackStatus
 import com.example.model.EpisodeItem
 import com.example.model.MediaItem
 import com.example.model.PlaybackServer
@@ -218,6 +221,8 @@ private enum class PlayerSheetType {
 fun PlayerScreen(
     request: PlayerLaunchRequest,
     defaultAudioLanguage: String,
+    defaultSubtitleLanguage: String = PlaybackProvider.DEFAULT_SUBTITLE_LANG,
+    autoAudioSelectionEnabled: Boolean = true,
     defaultStreamQuality: String = PlaybackProvider.DEFAULT_QUALITY_PREF,
     defaultServerPriority: String = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
     dataSaverEnabled: Boolean = true,
@@ -229,6 +234,7 @@ fun PlayerScreen(
     onToggleAutoPlayNextEpisode: (Boolean) -> Unit,
     onTogglePipEnabledByDefault: (Boolean) -> Unit = {},
     onSelectAudioLanguage: (String) -> Unit = {},
+    onSelectSubtitleLanguage: (String) -> Unit = {},
     onSelectStreamQuality: (String) -> Unit = {},
     onSelectServerPriority: (String) -> Unit = {},
     onReportServerHealth: (serverId: String, succeeded: Boolean, httpCode: Int) -> Unit = { _, _, _ -> },
@@ -274,16 +280,15 @@ fun PlayerScreen(
     var embedControlsExpanded by remember { mutableStateOf(true) }
     var activeSheet by remember { mutableStateOf<PlayerSheetType?>(null) }
 
-    // Automatic Hindi-first audio (with truthful fallback to English/Original when Hindi isn't available) & intelligent Auto/Data Saver quality
-    var selectedLangCode by remember(request, defaultAudioLanguage) {
+    // Automatic Hindi-first audio preference (never silently downgraded before Nxsha server request)
+    var selectedLangCode by remember(request, defaultAudioLanguage, autoAudioSelectionEnabled) {
         val rawInitial = request.initialAudioLang?.takeIf { it.isNotBlank() }
-            ?: defaultAudioLanguage.ifBlank { PlaybackProvider.DEFAULT_AUDIO_LANG }
-        mutableStateOf(
-            playbackProvider.resolveAvailableAudioCodeForMedia(
-                media = request.media,
-                preferredLang = rawInitial
-            )
-        )
+            ?: if (autoAudioSelectionEnabled) {
+                defaultAudioLanguage.ifBlank { PlaybackProvider.DEFAULT_AUDIO_LANG }
+            } else {
+                NxshaAudioPolicy.CODE_DEFAULT
+            }
+        mutableStateOf(NxshaAudioPolicy.normalizeCode(rawInitial))
     }
     var selectedQualityCode by remember(request, defaultStreamQuality) {
         mutableStateOf<String?>(
@@ -296,14 +301,18 @@ fun PlayerScreen(
     }
     val qualityDecision = remember(selectedQualityCode, dataSaverEnabled, preferredMaxQuality, networkSnapshot) {
         NetworkQualityAdvisor.resolveDecision(
-            requestedQuality = selectedQualityCode,
+            requestedQuality = selectedQualityCode ?: PlaybackProvider.DEFAULT_QUALITY_CODE,
             dataSaverEnabled = dataSaverEnabled,
             preferredMaxQuality = preferredMaxQuality,
             network = networkSnapshot
         )
     }
     val effectiveResolutionCode = qualityDecision.effectiveResolutionCode
-    var selectedSubCode by remember { mutableStateOf("off") }
+    var selectedSubCode by remember(request, defaultSubtitleLanguage) {
+        mutableStateOf(
+            defaultSubtitleLanguage.trim().lowercase().ifBlank { PlaybackProvider.DEFAULT_SUBTITLE_LANG }
+        )
+    }
     var activeServerPriority by remember(request, defaultServerPriority) {
         mutableStateOf(
             request.preferredRepoId?.takeIf { it.isNotBlank() }
@@ -373,10 +382,10 @@ fun PlayerScreen(
         }
     }
 
-    var asyncResolvedServers by remember(request.media.mediaKey, request.seasonNumber, request.episodeNumber, selectedLangCode, activeServerPriority) {
+    var asyncResolvedServers by remember(request.media.mediaKey, request.seasonNumber, request.episodeNumber, selectedLangCode, selectedSubCode, activeServerPriority) {
         mutableStateOf<List<PlaybackServer>?>(initialDirectFromPreStream)
     }
-    var asyncResolutionCompleted by remember(request.media.mediaKey, request.seasonNumber, request.episodeNumber, selectedLangCode, activeServerPriority) {
+    var asyncResolutionCompleted by remember(request.media.mediaKey, request.seasonNumber, request.episodeNumber, selectedLangCode, selectedSubCode, activeServerPriority) {
         mutableStateOf(initialDirectFromPreStream != null || resolveServersAsync == null)
     }
 
@@ -396,6 +405,7 @@ fun PlayerScreen(
         request.seasonNumber,
         request.episodeNumber,
         selectedLangCode,
+        selectedSubCode,
         activeServerPriority,
         linkRefreshNonce
     ) {
@@ -496,6 +506,7 @@ fun PlayerScreen(
         activeServerId?.let { pinnedId -> servers.firstOrNull { it.id == pinnedId } }
             ?: servers.firstOrNull()
     }
+    var autoAudioAttemptedForServer by remember(request, activeServer?.id) { mutableStateOf(false) }
     LaunchedEffect(servers, asyncResolvedServers, selectedLangCode, selectedQualityCode, linkRefreshNonce) {
         if (!userManuallySelectedServer) {
             val directCandidates = servers.filter {
@@ -539,6 +550,7 @@ fun PlayerScreen(
             activeServerId = activeServer.id
         }
         // Reset live-detected track state whenever active server changes
+        autoAudioAttemptedForServer = false
         embedVideoDetected = false
         embedDetectedHeights = emptyList()
         embedDetectedAudioTracks = emptyList()
@@ -575,13 +587,29 @@ fun PlayerScreen(
     val isEmbedMode = effectivePlaybackServer?.providerType == StreamProviderType.WEB_EMBED
     val activeServerName = activeServer?.name ?: "Auto Stream"
     val activeServerProbe = activeServer?.let { serverProbes[it.id] }
+    val audioTrackStatus: AudioTrackStatus = remember(
+        isEmbedMode,
+        embedDetectedAudioTracks,
+        embedActiveAudioIndex,
+        selectedLangCode,
+        autoAudioSelectionEnabled,
+        request.media.isHindiDubbed
+    ) {
+        NxshaAudioPolicy.resolveTrackStatus(
+            detectedAudioTracks = if (isEmbedMode) embedDetectedAudioTracks else emptyList(),
+            activeAudioIndex = if (isEmbedMode) embedActiveAudioIndex else -1,
+            preferredLangCode = selectedLangCode,
+            autoSelectionEnabled = autoAudioSelectionEnabled,
+            hasConfirmedHindiMetadata = request.media.isHindiDubbed
+        )
+    }
     val activeAudioLabel = remember(
         selectedLangCode,
         diagnosedAudioTrack,
         embedDetectedAudioTracks,
         embedActiveAudioIndex,
         activeServer?.audioPriorityLabel,
-        request.media
+        audioTrackStatus
     ) {
         val activeEmbedAudio = if (embedActiveAudioIndex >= 0) {
             embedDetectedAudioTracks.firstOrNull { it.first == embedActiveAudioIndex }?.second
@@ -592,17 +620,19 @@ fun PlayerScreen(
             ?.takeIf { it.providerType == StreamProviderType.DIRECT_MP4 }
             ?.audioPriorityLabel
             ?.takeIf { it.isNotBlank() && !it.contains(">") }
-        activeEmbedAudio?.takeIf { it.isNotBlank() }
+        activeEmbedAudio?.takeIf { it.isNotBlank() && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) }
             ?: directServerAudio
-            ?: diagnosedAudioTrack.takeIf { it.isNotBlank() && !it.contains(">") }
-            ?: playbackProvider.resolveTruthfulAudioLabelForMedia(request.media, selectedLangCode)
+            ?: diagnosedAudioTrack.takeIf { it.isNotBlank() && !it.contains(">") && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) }
+            ?: when {
+                selectedLangCode == NxshaAudioPolicy.CODE_HINDI -> audioTrackStatus.displayLabel
+                else -> playbackProvider.resolveAudioTrackLabel(selectedLangCode)
+            }
     }
     val activeQualityShort = remember(
         selectedQualityCode,
         effectiveResolutionCode,
         diagnosedVideoWidth,
         diagnosedVideoHeight,
-        diagnosedVideoBitrateKbps,
         embedActiveQualityHeight,
         activeServer?.resolutionLabel
     ) {
@@ -611,7 +641,7 @@ fun PlayerScreen(
             ?.takeIf { it.providerType == StreamProviderType.DIRECT_MP4 }
             ?.resolutionLabel
             ?.takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
-        val baseLabel = when {
+        when {
             embedActiveQualityHeight > 0 -> {
                 if (embedActiveQualityHeight >= 2160) "4K" else "${embedActiveQualityHeight}p"
             }
@@ -619,27 +649,16 @@ fun PlayerScreen(
                 if (directServerRes == "2160p") "4K" else directServerRes
             }
             diagnosedVideoHeight > 0 -> {
-                val liveRes = StreamDiagnosticsService.diagnoseResolutionLabel(
+                StreamDiagnosticsService.diagnoseResolutionLabel(
                     width = diagnosedVideoWidth,
                     height = diagnosedVideoHeight,
                     requestedResolution = effectiveResolutionCode
                 )
-                if (isAutoSelected && !liveRes.startsWith("Auto", ignoreCase = true)) {
-                    "Auto ($liveRes)"
-                } else {
-                    liveRes
-                }
             }
             !isAutoSelected -> {
                 playbackProvider.resolveQualityShortTag(selectedQualityCode)
             }
             else -> "Auto"
-        }
-        if (diagnosedVideoBitrateKbps >= 200) {
-            val mbps = String.format(Locale.US, "%.1f Mbps", diagnosedVideoBitrateKbps / 1000.0)
-            "$baseLabel · $mbps"
-        } else {
-            baseLabel
         }
     }
 
@@ -736,7 +755,7 @@ fun PlayerScreen(
             }.thenBy { srv ->
                 val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull()
                 if (h != null && h > 0) kotlin.math.abs(h - targetHeight)
-                else ContentApiMapper.proximityTo480p(srv.resolutionLabel)
+                else NxshaResolutionPolicy.rankNear480pOrMore(srv.resolutionLabel)
             }
         )
 
@@ -1421,11 +1440,12 @@ fun PlayerScreen(
             )
             exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
 
-            val effectiveHeaders = when {
-                resolvedHeaders.isNotEmpty() -> resolvedHeaders
-                com.example.data.contentapi.ContentApiConfig.isContentApiHost(resolvedUri) ->
-                    com.example.data.contentapi.ContentApiConfig.playbackHeaders()
-                else -> mapOf("User-Agent" to EmbedStreamExtractor.DEFAULT_MOBILE_USER_AGENT)
+            val effectiveHeaders = buildMap {
+                if (NxshaNetworkConfig.isNxshaHost(resolvedUri)) {
+                    putAll(NxshaNetworkConfig.defaultNxshaHeaders())
+                }
+                put("User-Agent", EmbedStreamExtractor.DEFAULT_MOBILE_USER_AGENT)
+                resolvedHeaders.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) put(k, v) }
             }
 
             if (!resolvedUri.startsWith("file://")) {
@@ -1492,7 +1512,7 @@ fun PlayerScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 if (!isEmbedMode) {
-                    if (!manualAudioSelected) {
+                    if (autoAudioSelectionEnabled && !manualAudioSelected) {
                         applyPreferredAudioCascade(tracks, trackSelector, selectedLangCode)
                     }
                     val actualDurMs = runCatching { exoPlayer.duration }.getOrDefault(durationMs)
@@ -1586,7 +1606,17 @@ fun PlayerScreen(
                         ExtractedStreamCache.invalidate(streamCacheKey)
                         capturedNativeStream = null
                     }
-                    tryNextAutoServer(error.localizedMessage ?: "Stream interrupted. Switching server...")
+                    val rootHttp = generateSequence(error as Throwable) { it.cause }
+                        .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                        .firstOrNull()
+                    val plainReason = when (rootHttp?.responseCode) {
+                        426 -> "Stream server rejected connection format (HTTP 426). Trying another source..."
+                        401, 403, 410 -> "Stream link expired or unavailable (HTTP ${rootHttp.responseCode}). Refreshing..."
+                        404 -> "Media stream not found on server. Trying another source..."
+                        429 -> "Provider rate limit reached. Waiting or switching source..."
+                        else -> "Unable to play this stream. Trying another source..."
+                    }
+                    tryNextAutoServer(plainReason)
                 }
             }
         }
@@ -1647,7 +1677,9 @@ fun PlayerScreen(
                     seasonNumber = nextEpisode.seasonNumber,
                     episodeNumber = nextEpisode.episodeNumber,
                     episodeTitle = nextEpisode.title,
-                    resumePositionMs = 0L
+                    resumePositionMs = 0L,
+                    initialAudioLang = selectedLangCode,
+                    initialResolution = selectedQualityCode
                 )
             )
         }
@@ -1665,6 +1697,7 @@ fun PlayerScreen(
                     serverId = activeServer.id,
                     reloadNonce = embedReloadNonce,
                     preferredAudioLang = selectedLangCode,
+                    autoAudioSelectionEnabled = autoAudioSelectionEnabled,
                     preferredResolutionCode = effectiveResolutionCode,
                     resumePositionMs = request.resumePositionMs,
                     isInPipMode = isInPipMode,
@@ -1762,18 +1795,31 @@ fun PlayerScreen(
                         )
                     },
                     onDetectedAudioTracks = { tracksList, activeIdx ->
-                        if (tracksList.isNotEmpty()) {
-                            embedDetectedAudioTracks = tracksList
-                            diagnosedAudioTrackCount = tracksList.size
+                        val cleanTracks = tracksList.filterNot { (_, lbl) ->
+                            NxshaAudioPolicy.isSubtitleOrCaptionLabel(lbl)
+                        }
+                        if (cleanTracks.isNotEmpty()) {
+                            embedDetectedAudioTracks = cleanTracks
+                            diagnosedAudioTrackCount = cleanTracks.size
                         }
                         embedActiveAudioIndex = activeIdx
-                        val activeLbl = tracksList.firstOrNull { it.first == activeIdx }?.second
-                            ?: tracksList.firstOrNull()?.second
+                        // Automatically switch to preferred audio track (Hindi by default) when exposed by player
+                        if (autoAudioSelectionEnabled && !manualAudioSelected && !autoAudioAttemptedForServer && cleanTracks.isNotEmpty()) {
+                            val targetIdx = NxshaAudioPolicy.findPreferredAudioTrackIndex(
+                                detectedAudioTracks = cleanTracks,
+                                preferredLangCode = selectedLangCode
+                            )
+                            if (targetIdx != null && targetIdx != activeIdx) {
+                                autoAudioAttemptedForServer = true
+                                embedCommandInvoker?.invoke("audio_index:$targetIdx")
+                            }
+                        }
+                        val activeLbl = cleanTracks.firstOrNull { it.first == activeIdx }?.second
+                            ?: cleanTracks.firstOrNull()?.second
                         if (!activeLbl.isNullOrBlank()) {
                             diagnosedAudioTrack = activeLbl
                             val mappedCode = playbackProvider.mapLanguageNameToCode(activeLbl)
-                            selectedLangCode = mappedCode
-                            val mappedPairs = tracksList.map { (_, lbl) ->
+                            val mappedPairs = cleanTracks.map { (_, lbl) ->
                                 playbackProvider.mapLanguageNameToCode(lbl) to lbl
                             }
                             emitLiveTracksSync(
@@ -1883,6 +1929,93 @@ fun PlayerScreen(
                     )
                 }
 
+                // Center transport controls for Embed playback (-10s, Play/Pause, +10s)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = embedControlsExpanded &&
+                        !isStreamMuted &&
+                        playbackError == null &&
+                        (embedVideoDetected || !isBuffering),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(28.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                val target = (currentPositionMs - 10_000L).coerceAtLeast(0L)
+                                currentPositionMs = target
+                                embedCommandInvoker?.invoke("rewind10")
+                                seekHudText = "-10s"
+                            },
+                            shape = CircleShape,
+                            color = ObsidianBlack.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier
+                                .size(52.dp)
+                                .testTag("embed_rewind_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay10,
+                                    contentDescription = "Back 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                val nextPlaying = !isPlaying
+                                isPlaying = nextPlaying
+                                embedCommandInvoker?.invoke(if (nextPlaying) "play" else "pause")
+                            },
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.94f),
+                            modifier = Modifier
+                                .size(62.dp)
+                                .testTag("embed_play_pause_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = ObsidianBlack,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                val maxDur = durationMs.takeIf { it > 0L } ?: (currentPositionMs + 10_000L)
+                                val target = (currentPositionMs + 10_000L).coerceAtMost(maxDur)
+                                currentPositionMs = target
+                                embedCommandInvoker?.invoke("forward10")
+                                seekHudText = "+10s"
+                            },
+                            shape = CircleShape,
+                            color = ObsidianBlack.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier
+                                .size(52.dp)
+                                .testTag("embed_forward_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Forward10,
+                                    contentDescription = "Forward 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Compact floating controls toggle button when HUD is collapsed
                 if (!embedControlsExpanded) {
                     Surface(
@@ -1954,22 +2087,29 @@ fun PlayerScreen(
                                         testTag = "embed_quality_button"
                                     )
                                 }
-                                item {
-                                    PlayerActionChip(
-                                        icon = if (isStreamMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                        label = if (isStreamMuted) "Unmute" else "Sound",
-                                        onClick = {
-                                            isStreamMuted = false
-                                            embedCommandInvoker?.invoke("unmute")
-                                            autoSwitchNotice = "Sound On · $activeAudioLabel"
-                                        },
-                                        testTag = "embed_unmute_button"
-                                    )
+                                if (isStreamMuted) {
+                                    item {
+                                        PlayerActionChip(
+                                            icon = Icons.AutoMirrored.Rounded.VolumeOff,
+                                            label = "Unmute",
+                                            highlighted = true,
+                                            onClick = {
+                                                isStreamMuted = false
+                                                embedCommandInvoker?.invoke("unmute")
+                                                autoSwitchNotice = "Sound On · $activeAudioLabel"
+                                            },
+                                            testTag = "embed_unmute_button"
+                                        )
+                                    }
                                 }
                                 item {
                                     PlayerActionChip(
                                         icon = Icons.Rounded.ClosedCaption,
-                                        label = if (selectedSubCode == "off") "Sub: Off" else "Sub: ${selectedSubCode.uppercase()}",
+                                        label = when {
+                                            selectedSubCode == "off" -> "Sub: Off"
+                                            selectedSubCode.isBlank() -> "Sub: Auto"
+                                            else -> "Sub: ${selectedSubCode.uppercase()}"
+                                        },
                                         onClick = { activeSheet = PlayerSheetType.SUBTITLES },
                                         testTag = "embed_subtitles_button"
                                     )
@@ -2011,7 +2151,9 @@ fun PlayerScreen(
                                                         seasonNumber = previousEpisode.seasonNumber,
                                                         episodeNumber = previousEpisode.episodeNumber,
                                                         episodeTitle = previousEpisode.title,
-                                                        resumePositionMs = 0L
+                                                        resumePositionMs = 0L,
+                                                        initialAudioLang = selectedLangCode,
+                                                        initialResolution = selectedQualityCode
                                                     )
                                                 )
                                             },
@@ -2030,7 +2172,9 @@ fun PlayerScreen(
                                                         seasonNumber = nextEpisode.seasonNumber,
                                                         episodeNumber = nextEpisode.episodeNumber,
                                                         episodeTitle = nextEpisode.title,
-                                                        resumePositionMs = 0L
+                                                        resumePositionMs = 0L,
+                                                        initialAudioLang = selectedLangCode,
+                                                        initialResolution = selectedQualityCode
                                                     )
                                                 )
                                             },
@@ -2457,7 +2601,9 @@ fun PlayerScreen(
                                                                 seasonNumber = previousEpisode.seasonNumber,
                                                                 episodeNumber = previousEpisode.episodeNumber,
                                                                 episodeTitle = previousEpisode.title,
-                                                                resumePositionMs = 0L
+                                                                resumePositionMs = 0L,
+                                                                initialAudioLang = selectedLangCode,
+                                                                initialResolution = selectedQualityCode
                                                             )
                                                         )
                                                     },
@@ -2476,7 +2622,9 @@ fun PlayerScreen(
                                                                 seasonNumber = nextEpisode.seasonNumber,
                                                                 episodeNumber = nextEpisode.episodeNumber,
                                                                 episodeTitle = nextEpisode.title,
-                                                                resumePositionMs = 0L
+                                                                resumePositionMs = 0L,
+                                                                initialAudioLang = selectedLangCode,
+                                                                initialResolution = selectedQualityCode
                                                             )
                                                         )
                                                     },
@@ -2756,8 +2904,19 @@ fun PlayerScreen(
                         ) {
                             Icon(Icons.Rounded.Dns, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("All Servers")
+                            Text("Switch Source")
                         }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            isClosingPlayer = true
+                            onClose()
+                        },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, SubtleBorder)
+                    ) {
+                        Text("Close Player", color = TextSecondary)
                     }
                 }
             }
@@ -2799,7 +2958,9 @@ fun PlayerScreen(
                                         seasonNumber = nextEpisode.seasonNumber,
                                         episodeNumber = nextEpisode.episodeNumber,
                                         episodeTitle = nextEpisode.title,
-                                        resumePositionMs = 0L
+                                        resumePositionMs = 0L,
+                                        initialAudioLang = selectedLangCode,
+                                        initialResolution = selectedQualityCode
                                     )
                                 )
                             },
@@ -2833,10 +2994,9 @@ fun PlayerScreen(
                             embedDetectedHeights,
                             embedActiveQualityHeight,
                             diagnosedVideoHeight,
-                            diagnosedVideoWidth,
                             preStreamTracks,
                             request.media.mediaKey,
-                            runtimeMins
+                            selectedQualityCode
                         ) {
                             when {
                                 embedDetectedHeights.isNotEmpty() -> {
@@ -2846,21 +3006,17 @@ fun PlayerScreen(
                                             add(
                                                 Triple(
                                                     "auto",
-                                                    "Auto (Adaptive · ${sorted.joinToString("/") { if (it >= 2160) "4K" else "${it}p" }})",
+                                                    "Auto",
                                                     embedActiveQualityHeight == 0
                                                 )
                                             )
                                         }
                                         sorted.forEach { h ->
                                             val tag = if (h >= 2160) "4K" else "${h}p"
-                                            val est = PlaybackProvider.estimateMediaFileSizeLabel(
-                                                if (h >= 2160) "2160p" else "${h}p",
-                                                runtimeMins
-                                            )
                                             add(
                                                 Triple(
                                                     "h_$h",
-                                                    "$tag · $est",
+                                                    tag,
                                                     embedActiveQualityHeight == h || (sorted.size == 1)
                                                 )
                                             )
@@ -2869,8 +3025,7 @@ fun PlayerScreen(
                                 }
                                 diagnosedVideoHeight > 0 -> {
                                     val tag = if (diagnosedVideoHeight >= 2160) "4K" else "${diagnosedVideoHeight}p"
-                                    val dims = if (diagnosedVideoWidth > 0) " (${diagnosedVideoWidth}x$diagnosedVideoHeight)" else ""
-                                    listOf(Triple("fixed_$diagnosedVideoHeight", "$tag Live Stream$dims", true))
+                                    listOf(Triple("fixed_$diagnosedVideoHeight", tag, true))
                                 }
                                 preStreamTracks.mediaKey == request.media.mediaKey &&
                                     preStreamTracks.availableQualityOptions.isNotEmpty() -> {
@@ -2884,18 +3039,13 @@ fun PlayerScreen(
                                     }
                                 }
                                 else -> {
-                                    listOf(Triple("auto", "Auto (Adaptive · Detecting live levels)", true))
+                                    listOf(Triple("auto", "Auto", true))
                                 }
                             }
                         }
-                        val qualSubtitle = when {
-                            embedDetectedHeights.size > 1 -> "Active: $activeQualityShort · ${embedDetectedHeights.size} live resolutions"
-                            diagnosedVideoHeight > 0 -> "Active: $activeQualityShort · Live stream"
-                            else -> "Active: $activeQualityShort"
-                        }
                         PlayerSelectionSheet(
-                            title = "Available Quality",
-                            subtitle = qualSubtitle,
+                            title = "Quality",
+                            subtitle = "Current: $activeQualityShort",
                             options = embedQualRows.map { it.second to it.third },
                             onDismiss = { activeSheet = null },
                             onSelectIndex = { idx ->
@@ -2904,10 +3054,10 @@ fun PlayerScreen(
                                         key == "auto" -> {
                                             embedActiveQualityHeight = 0
                                             selectedQualityCode = "auto"
-                                            onSelectStreamQuality("Auto")
+                                            onSelectStreamQuality("auto")
                                             embedCommandInvoker?.invoke("quality_auto")
                                             emitLiveTracksSync(null, null, null, null, 0, null)
-                                            autoSwitchNotice = "Auto (Adaptive) · $activeAudioLabel"
+                                            autoSwitchNotice = "Auto · $activeAudioLabel"
                                         }
                                         key.startsWith("h_") -> {
                                             val h = key.removePrefix("h_").toIntOrNull() ?: 0
@@ -2916,7 +3066,7 @@ fun PlayerScreen(
                                                 diagnosedVideoHeight = h
                                                 val code = if (h >= 2160) "2160p" else "${h}p"
                                                 selectedQualityCode = code
-                                                onSelectStreamQuality(label)
+                                                onSelectStreamQuality(code)
                                                 embedCommandInvoker?.invoke("quality_height:$h")
                                                 emitLiveTracksSync(null, null, null, null, h, null)
                                                 autoSwitchNotice = "${playbackProvider.resolveQualityShortTag(code)} · $activeAudioLabel"
@@ -2927,7 +3077,7 @@ fun PlayerScreen(
                                         }
                                         else -> {
                                             selectedQualityCode = key
-                                            onSelectStreamQuality(label)
+                                            onSelectStreamQuality(key)
                                             val h = key.filter { it.isDigit() }.toIntOrNull() ?: 0
                                             if (h > 0) {
                                                 embedActiveQualityHeight = h
@@ -3005,27 +3155,20 @@ fun PlayerScreen(
                         } else {
                             val nativeQualityRows: List<Pair<String, Boolean>> = remember(
                                 qualityOptions,
-                                diagnosedVideoHeight,
-                                diagnosedVideoWidth
+                                diagnosedVideoHeight
                             ) {
                                 when {
                                     qualityOptions.isNotEmpty() -> qualityOptions.map { it.label to it.isSelected }
                                     diagnosedVideoHeight > 0 -> {
                                         val tag = if (diagnosedVideoHeight >= 2160) "4K" else "${diagnosedVideoHeight}p"
-                                        val dims = if (diagnosedVideoWidth > 0) " (${diagnosedVideoWidth}x$diagnosedVideoHeight)" else ""
-                                        listOf("$tag · Active Stream$dims" to true)
+                                        listOf(tag to true)
                                     }
-                                    else -> listOf("Detecting stream resolution..." to true)
+                                    else -> listOf("Auto" to true)
                                 }
                             }
-                            val nativeSubtitle = if (qualityOptions.size > 1) {
-                                "Active: $activeQualityShort · Switch between available resolutions"
-                            } else {
-                                "Active: $activeQualityShort"
-                            }
                             PlayerSelectionSheet(
-                                title = "Available Quality",
-                                subtitle = nativeSubtitle,
+                                title = "Quality",
+                                subtitle = "Current: $activeQualityShort",
                                 options = nativeQualityRows,
                                 onDismiss = { activeSheet = null },
                                 onSelectIndex = { idx ->
@@ -3035,7 +3178,7 @@ fun PlayerScreen(
                                             "auto_saver" -> {
                                                 qualityPresetMode = "auto_saver"
                                                 selectedQualityCode = "auto"
-                                                onSelectStreamQuality(chosen.label)
+                                                onSelectStreamQuality("auto")
                                                 exoPlayer.trackSelectionParameters = buildDataSaverHindiParameters(
                                                     base = exoPlayer.trackSelectionParameters.buildUpon()
                                                         .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
@@ -3045,22 +3188,23 @@ fun PlayerScreen(
                                                     dataSaverMode = dataSaverEnabled,
                                                     subtitlesOff = selectedSubCode == "off"
                                                 )
-                                                autoSwitchNotice = "Auto (Adaptive) · $activeAudioLabel"
+                                                autoSwitchNotice = "Auto · $activeAudioLabel"
                                             }
                                             else -> {
                                                 if (chosen.group != null) {
                                                     qualityPresetMode = "manual"
                                                     val h = chosen.id.removePrefix("v_").toIntOrNull()
                                                     if (h != null && h > 0) {
-                                                        selectedQualityCode = if (h >= 2160) "2160p" else "${h}p"
-                                                        onSelectStreamQuality(chosen.label)
+                                                        val code = if (h >= 2160) "2160p" else "${h}p"
+                                                        selectedQualityCode = code
+                                                        onSelectStreamQuality(code)
                                                     }
                                                     val builder = exoPlayer.trackSelectionParameters.buildUpon()
                                                         .clearVideoSizeConstraints()
                                                         .setMaxVideoBitrate(Int.MAX_VALUE)
                                                         .setOverrideForType(TrackSelectionOverride(chosen.group, chosen.trackIndex))
                                                     exoPlayer.trackSelectionParameters = builder.build()
-                                                    autoSwitchNotice = "${chosen.label.substringBefore(" ·")} · $activeAudioLabel"
+                                                    autoSwitchNotice = "${chosen.label} · $activeAudioLabel"
                                                 }
                                             }
                                         }
@@ -3075,6 +3219,9 @@ fun PlayerScreen(
 
                 PlayerSheetType.AUDIO -> {
                     if (isEmbedMode) {
+                        val canTryNextServerForHindi = selectedLangCode == NxshaAudioPolicy.CODE_HINDI &&
+                            servers.size > 1 &&
+                            audioTrackStatus != AudioTrackStatus.HINDI_SELECTED
                         if (embedDetectedAudioTracks.isNotEmpty()) {
                             val activeIdx = embedActiveAudioIndex.takeIf { it >= 0 }
                                 ?: embedDetectedAudioTracks.first().first
@@ -3090,17 +3237,19 @@ fun PlayerScreen(
                                     id = "embed_$trackIdx",
                                     languageCode = code,
                                     languageLabel = displayName,
-                                    secondaryDetail = "Live embed audio track",
-                                    badgeTag = code.uppercase(Locale.US),
+                                    secondaryDetail = "",
+                                    badgeTag = "",
                                     isSelected = trackIdx == activeIdx,
                                     trackIndex = trackIdx
                                 )
                             }
                             ExoAudioTrackBottomSheet(
-                                title = "Available Audio",
-                                subtitle = "Active: $activeAudioLabel · ${embedItems.size} live track(s)",
+                                title = "Audio",
+                                subtitle = audioTrackStatus.displayLabel,
                                 tracks = embedItems,
+                                showSearchHindiNextServer = canTryNextServerForHindi,
                                 onSelectTrack = { chosen ->
+                                    manualAudioSelected = true
                                     embedActiveAudioIndex = chosen.trackIndex
                                     diagnosedAudioTrack = chosen.languageLabel
                                     selectedLangCode = chosen.languageCode
@@ -3108,48 +3257,55 @@ fun PlayerScreen(
                                     embedCommandInvoker?.invoke("audio_index:${chosen.trackIndex}")
                                     val pairs = embedItems.map { it.languageCode to it.languageLabel }
                                     emitLiveTracksSync(pairs, chosen.languageLabel, chosen.languageCode, null, null, null)
-                                    autoSwitchNotice = "Audio: ${chosen.languageLabel} · $activeQualityShort"
+                                    autoSwitchNotice = "Audio: ${chosen.languageLabel}"
+                                    activeSheet = null
+                                },
+                                onSearchHindiNextServer = {
+                                    tryNextAutoServer("Trying next server for Hindi audio...")
                                     activeSheet = null
                                 },
                                 onDismiss = { activeSheet = null }
                             )
                         } else {
-                            val truthfulEmbedAudio = remember(preStreamTracks, request.media) {
+                            val backupAudioOptions = remember(preStreamTracks, request.media) {
+                                val merged = linkedMapOf<String, String>()
+                                PlaybackProvider.SUPPORTED_LANGUAGES.forEach { (c, l) -> merged[c] = l }
                                 preStreamTracks.takeIf { it.mediaKey == request.media.mediaKey }
                                     ?.availableAudioOptions
-                                    ?.takeIf { it.isNotEmpty() }
-                                    ?: playbackProvider.resolveTruthfulAudioOptionsForMedia(request.media)
+                                    ?.filterNot { (_, lbl) -> NxshaAudioPolicy.isSubtitleOrCaptionLabel(lbl) }
+                                    ?.forEach { (c, l) -> merged.putIfAbsent(NxshaAudioPolicy.normalizeCode(c), l) }
+                                merged.entries.map { it.key to it.value }
                             }
-                            val embedItems = truthfulEmbedAudio.map { (code, name) ->
+                            val embedItems = backupAudioOptions.map { (code, name) ->
                                 ExoAudioTrackItem(
-                                    id = "truth_$code",
+                                    id = "pref_$code",
                                     languageCode = code,
                                     languageLabel = name,
-                                    secondaryDetail = "Title verified audio language",
-                                    badgeTag = code.uppercase(Locale.US),
+                                    secondaryDetail = "",
+                                    badgeTag = "",
                                     isSelected = code.equals(selectedLangCode, ignoreCase = true)
                                 )
                             }
                             ExoAudioTrackBottomSheet(
-                                title = "Available Audio",
-                                subtitle = if (embedItems.size <= 1) {
-                                    "Active: $activeAudioLabel · Verified title track"
-                                } else {
-                                    "Active: $activeAudioLabel · Switch available language"
-                                },
+                                title = "Audio",
+                                subtitle = audioTrackStatus.displayLabel,
                                 tracks = embedItems,
+                                showSearchHindiNextServer = canTryNextServerForHindi,
                                 onSelectTrack = { chosen ->
                                     val changed = !chosen.languageCode.equals(selectedLangCode, ignoreCase = true)
+                                    manualAudioSelected = true
                                     selectedLangCode = chosen.languageCode
-                                    diagnosedAudioTrack = chosen.languageLabel
                                     onSelectAudioLanguage(chosen.languageCode)
                                     embedCommandInvoker?.invoke("audio:${chosen.languageCode}")
-                                    emitLiveTracksSync(truthfulEmbedAudio, chosen.languageLabel, chosen.languageCode, null, null, null)
-                                    if (changed && truthfulEmbedAudio.size > 1) {
+                                    if (changed) {
                                         pendingSeekPositionMs = currentPositionMs
                                         embedReloadNonce++
                                     }
-                                    autoSwitchNotice = "Audio: ${chosen.languageLabel} · $activeQualityShort"
+                                    autoSwitchNotice = "Audio: ${chosen.languageLabel}"
+                                    activeSheet = null
+                                },
+                                onSearchHindiNextServer = {
+                                    tryNextAutoServer("Trying next server for Hindi audio...")
                                     activeSheet = null
                                 },
                                 onDismiss = { activeSheet = null }
@@ -3193,8 +3349,8 @@ fun PlayerScreen(
                                         id = "dub_srv_$code",
                                         languageCode = code,
                                         languageLabel = label,
-                                        secondaryDetail = "Direct stream audio track",
-                                        badgeTag = code.uppercase(Locale.US),
+                                        secondaryDetail = "",
+                                        badgeTag = "",
                                         isSelected = code.equals(selectedLangCode, ignoreCase = true)
                                     )
                                 }
@@ -3206,13 +3362,20 @@ fun PlayerScreen(
                                 it.languageLabel.contains("hindi", ignoreCase = true)
                         }
                         val canSearchNextForHindi = !hasHindiTrack &&
-                            request.media.isHindiDubbed &&
+                            selectedLangCode == NxshaAudioPolicy.CODE_HINDI &&
                             servers.size > 1 &&
                             !(activeServer?.streamUrl?.startsWith("file://") == true)
+                        val nativeAudioStatus = NxshaAudioPolicy.resolveTrackStatus(
+                            detectedAudioTracks = concreteTracks.mapIndexed { idx, item -> idx to item.languageLabel },
+                            activeAudioIndex = concreteTracks.indexOfFirst { it.isSelected },
+                            preferredLangCode = selectedLangCode,
+                            autoSelectionEnabled = autoAudioSelectionEnabled,
+                            hasConfirmedHindiMetadata = request.media.isHindiDubbed
+                        )
 
                         ExoAudioTrackBottomSheet(
-                            title = "Available Audio",
-                            subtitle = "Active: $activeAudioLabel · ${concreteTracks.size} audio track(s)",
+                            title = "Audio",
+                            subtitle = nativeAudioStatus.displayLabel,
                             tracks = sheetTracks,
                             showSearchHindiNextServer = canSearchNextForHindi,
                             onSelectTrack = { chosen ->
@@ -3282,47 +3445,41 @@ fun PlayerScreen(
                 }
 
                 PlayerSheetType.SUBTITLES -> {
-                    val subNote = if (cachedSubtitles.isNotEmpty()) {
-                        "${cachedSubtitles.size} subtitle track(s) ready"
-                    } else {
-                        "Select caption language"
-                    }
+                    val subNote = "Independent of audio language"
                     if (isEmbedMode) {
                         val embedSubEntries = buildList {
                             PlaybackProvider.SUPPORTED_SUBTITLES.forEach { (code, name) ->
                                 add(
                                     Triple(
                                         code,
-                                        if (code == "off") name else "$name (Stream Caption)",
+                                        name,
                                         null as SubtitleCandidate?
                                     )
                                 )
                             }
                             cachedSubtitles.forEach { cand ->
-                                val subLabel = if (cand.fileId.startsWith("ca_sub_")) {
-                                    "${cand.languageLabel} (${cand.format.uppercase()})"
-                                } else {
-                                    "${cand.languageLabel} · ${cand.format.uppercase()}"
-                                }
-                                add(
-                                    Triple(
-                                        cand.languageCode,
-                                        subLabel,
-                                        cand
+                                if (PlaybackProvider.SUPPORTED_SUBTITLES.none { it.first.equals(cand.languageCode, ignoreCase = true) }) {
+                                    add(
+                                        Triple(
+                                            cand.languageCode,
+                                            cand.languageLabel,
+                                            cand
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                         PlayerSelectionSheet(
                             title = "Subtitles",
                             subtitle = subNote,
                             options = embedSubEntries.map { (code, label, _) ->
-                                label to (code == selectedSubCode)
+                                label to (code.equals(selectedSubCode, ignoreCase = true))
                             },
                             onDismiss = { activeSheet = null },
                             onSelectIndex = { idx ->
                                 embedSubEntries.getOrNull(idx)?.let { (code, _, cand) ->
                                     selectedSubCode = code
+                                    onSelectSubtitleLanguage(code)
                                     playbackManager?.updateSelectedSubtitle(cand)
                                     onSelectSubtitleCandidate(cand)
                                     embedReloadNonce++
@@ -3342,6 +3499,7 @@ fun PlayerScreen(
                                     val builder = exoPlayer.trackSelectionParameters.buildUpon()
                                     if (chosen.id == "off" || chosen.group == null) {
                                         selectedSubCode = "off"
+                                        onSelectSubtitleLanguage("off")
                                         playbackManager?.updateSelectedSubtitle(null)
                                         onSelectSubtitleCandidate(null)
                                         builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -3350,10 +3508,14 @@ fun PlayerScreen(
                                         )
                                         builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
                                     } else {
-                                        selectedSubCode = "en"
                                         val matchingCand = cachedSubtitles.firstOrNull {
                                             chosen.label.contains(it.languageLabel, ignoreCase = true)
                                         }
+                                        val resolvedSubCode = matchingCand?.languageCode
+                                            ?: playbackProvider.mapLanguageNameToCode(chosen.label).takeIf { it != "default" }
+                                            ?: "en"
+                                        selectedSubCode = resolvedSubCode
+                                        onSelectSubtitleLanguage(resolvedSubCode)
                                         playbackManager?.updateSelectedSubtitle(matchingCand)
                                         onSelectSubtitleCandidate(matchingCand)
                                         builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -3497,7 +3659,9 @@ fun PlayerScreen(
                                         seasonNumber = ep.seasonNumber,
                                         episodeNumber = ep.episodeNumber,
                                         episodeTitle = ep.title,
-                                        resumePositionMs = 0L
+                                        resumePositionMs = 0L,
+                                        initialAudioLang = selectedLangCode,
+                                        initialResolution = selectedQualityCode
                                     )
                                 )
                             }
@@ -3533,16 +3697,29 @@ private fun buildDataSaverHindiParameters(
     dataSaverMode: Boolean,
     subtitlesOff: Boolean = true
 ): androidx.media3.common.TrackSelectionParameters {
-    val priorityLangs = buildList {
-        if (preferredLang.isNotBlank() && preferredLang != "auto" && preferredLang != "orig") add(preferredLang)
-        add("hi")
-        add("hin")
-        add("en")
-        add("eng")
-    }.distinct().toTypedArray()
+    val priorityLangs = if (
+        preferredLang.equals("default", ignoreCase = true) ||
+        preferredLang.equals("orig", ignoreCase = true)
+    ) {
+        emptyArray()
+    } else {
+        buildList {
+            if (preferredLang.isNotBlank() && preferredLang != "auto") add(preferredLang)
+            add("hi")
+            add("hin")
+            add("en")
+            add("eng")
+        }.distinct().toTypedArray()
+    }
 
     val builder = base.buildUpon()
-        .setPreferredAudioLanguages(*priorityLangs)
+        .apply {
+            if (priorityLangs.isNotEmpty()) {
+                setPreferredAudioLanguages(*priorityLangs)
+            } else {
+                setPreferredAudioLanguage(null)
+            }
+        }
         .clearVideoSizeConstraints()
         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitlesOff)
         .setIgnoredTextSelectionFlags(
@@ -3600,6 +3777,8 @@ private fun applyPreferredAudioCascade(
     trackSelector: DefaultTrackSelector,
     preferredLang: String
 ) {
+    val normalizedPref = NxshaAudioPolicy.normalizeCode(preferredLang)
+    if (normalizedPref == NxshaAudioPolicy.CODE_DEFAULT) return
     val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
     if (audioGroups.isEmpty()) return
 
@@ -3610,13 +3789,14 @@ private fun applyPreferredAudioCascade(
             val fmt = group.getTrackFormat(i)
             val lang = fmt.language.orEmpty().lowercase(Locale.US)
             val label = fmt.label.orEmpty().lowercase(Locale.US)
+            if (NxshaAudioPolicy.isSubtitleOrCaptionLabel(label)) continue
             val isHindi = lang == "hi" || lang == "hin" || lang.startsWith("hi-") || label.contains("hindi")
             val isEnglish = lang == "en" || lang == "eng" || lang.startsWith("en-") || label.contains("english")
-            val matchesPreferred = preferredLang.isNotBlank() &&
-                (lang == preferredLang.lowercase(Locale.US) || lang.startsWith("${preferredLang.lowercase(Locale.US)}-"))
+            val matchesPreferred = normalizedPref.isNotBlank() &&
+                (lang == normalizedPref || lang.startsWith("$normalizedPref-"))
 
             val priority = when {
-                preferredLang == "hi" && isHindi -> 0
+                normalizedPref == "hi" && isHindi -> 0
                 matchesPreferred -> 1
                 isHindi -> 2
                 isEnglish -> 3
@@ -3700,7 +3880,7 @@ private fun PlayerTopBar(
                         modifier = Modifier.testTag("player_live_audio_quality_pill")
                     ) {
                         Text(
-                            text = "Playing: $activeAudioLabel · $activeQualityLabel",
+                            text = "$activeAudioLabel · $activeQualityLabel",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = LumYellow,
                             maxLines = 1,
@@ -4365,6 +4545,7 @@ private fun EmbedStreamWebView(
     serverId: String = "",
     reloadNonce: Int,
     preferredAudioLang: String,
+    autoAudioSelectionEnabled: Boolean = true,
     preferredResolutionCode: String = "480p",
     isInPipMode: Boolean = false,
     resumePositionMs: Long = 0L,
@@ -4858,11 +5039,9 @@ private fun EmbedStreamWebView(
                                         java.io.ByteArrayInputStream(ByteArray(0))
                                     )
                                 }
-                                // Strict Nxsha compliance: never scrape or extract direct media URLs from Nxsha / ScreenScape embeds
+                                // Strict Nxsha compliance: never scrape or extract direct media URLs from Nxsha embeds
                                 val lowerCurrentEmbed = latestEmbedUrl.lowercase()
-                                if (lowerCurrentEmbed.contains("nxsha.space") ||
-                                    lowerCurrentEmbed.contains("screenscape.me")
-                                ) {
+                                if (lowerCurrentEmbed.contains("nxsha.space")) {
                                     return null
                                 }
                                 if (!EmbedStreamExtractor.isLikelyMediaUrl(reqUrl)) return null
@@ -4945,13 +5124,7 @@ private fun EmbedStreamWebView(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 if (isDestroyed.get()) return
                                 val finishedUrl = url.orEmpty().lowercase()
-                                val isTrustedEmbedHost = finishedUrl.contains("nxsha.space") ||
-                                    finishedUrl.contains("ollyembed.pages.dev") ||
-                                    finishedUrl.contains("screenscape.me") ||
-                                    finishedUrl.contains("youtube.com/embed") ||
-                                    finishedUrl.contains("player.vimeo.com/video") ||
-                                    finishedUrl.contains("archive.org") ||
-                                    finishedUrl.contains("peertube")
+                                val isTrustedEmbedHost = finishedUrl.contains("nxsha.space")
                                 post {
                                     if (!isDestroyed.get()) {
                                         latestOnLoadingChanged(false)
@@ -4963,6 +5136,7 @@ private fun EmbedStreamWebView(
                                 val resumeSec = latestResumeSeconds
                                 val targetLangJs = latestAudioLang.replace("'", "")
                                 val targetHeightJs = latestResHeight
+                                val autoAudioJs = if (autoAudioSelectionEnabled) "true" else "false"
                                 runCatching {
                                     view?.evaluateJavascript(
                                         """
@@ -4972,6 +5146,7 @@ private fun EmbedStreamWebView(
                                           var clickedPlayOverlay = false;
                                           var targetResumeSec = $resumeSec;
                                           var preferredLang = '$targetLangJs'.toLowerCase();
+                                          var autoSelectAudio = $autoAudioJs;
                                           var targetHeight = $targetHeightJs;
 
                                           function checkSoftError(doc) {
@@ -5013,16 +5188,29 @@ private fun EmbedStreamWebView(
                                             return false;
                                           }
 
+                                          function isSubtitleLike(text) {
+                                            return /\b(sub|subs|subtitle|subtitles|caption|captions|cc|sdh|vtt|srt)\b/i.test(text || '');
+                                          }
+
+                                          function matchesLangToken(hay, lang) {
+                                            if (!hay || isSubtitleLike(hay)) return false;
+                                            if (lang === 'hi') {
+                                              return /\b(hi|hin|hindi)\b/i.test(hay) || hay.indexOf('हिन्दी') !== -1 || hay.indexOf('हिंदी') !== -1;
+                                            }
+                                            if (lang === 'en') {
+                                              return /\b(en|eng|english)\b/i.test(hay);
+                                            }
+                                            if (!lang || lang === 'default') return false;
+                                            var escaped = lang.replace(/[.*+?^${'$'}{}()|[\]\\]/g, '\\${'$'}&');
+                                            return new RegExp('\\b' + escaped + '\\b', 'i').test(hay);
+                                          }
+
                                           function pickAudioFromList(tracks, pref) {
-                                            if (!tracks || tracks.length === 0) return -1;
-                                            var order = pref === 'hi' ? ['hi', 'hindi', 'hin', 'dual', 'en', 'eng'] : [pref, 'hi', 'hindi', 'en', 'eng'];
-                                            for (var o = 0; o < order.length; o++) {
-                                              var needle = order[o];
-                                              for (var t = 0; t < tracks.length; t++) {
-                                                var tr = tracks[t];
-                                                var hay = ((tr.language || tr.lang || '') + ' ' + (tr.label || tr.name || '')).toLowerCase();
-                                                if (hay.indexOf(needle) !== -1) return t;
-                                              }
+                                            if (!tracks || tracks.length === 0 || !pref || pref === 'default') return -1;
+                                            for (var t = 0; t < tracks.length; t++) {
+                                              var tr = tracks[t];
+                                              var hay = ((tr.language || tr.lang || '') + ' ' + (tr.label || tr.name || '')).toLowerCase();
+                                              if (matchesLangToken(hay, pref)) return t;
                                             }
                                             return -1;
                                           }
@@ -5032,6 +5220,7 @@ private fun EmbedStreamWebView(
                                             var parts = [];
                                             for (var ti = 0; ti < tracks.length; ti++) {
                                               var lbl = (tracks[ti].name || tracks[ti].label || tracks[ti].language || tracks[ti].lang || ('Track ' + (ti + 1))).trim();
+                                              if (isSubtitleLike(lbl)) continue;
                                               lbl = lbl.replace(/\|\|/g, ' ').replace(/::/g, ' ');
                                               parts.push(ti + '::' + lbl);
                                             }
@@ -5050,7 +5239,7 @@ private fun EmbedStreamWebView(
                                                   if (jw.getAudioTracks) {
                                                     var jwTracks = jw.getAudioTracks();
                                                     if (jwTracks && jwTracks.length > 0) {
-                                                      if (!window.__lumManualAudio && jw.setCurrentAudioTrack) {
+                                                      if (autoSelectAudio && !window.__lumManualAudio && jw.setCurrentAudioTrack) {
                                                         var bestA = pickAudioFromList(jwTracks, preferredLang);
                                                         if (bestA >= 0 && jw.getCurrentAudioTrack() !== bestA) jw.setCurrentAudioTrack(bestA);
                                                       }
@@ -5095,7 +5284,7 @@ private fun EmbedStreamWebView(
                                                 var hlsInst = allHls[hi];
                                                 if (!hlsInst) continue;
                                                 if (hlsInst.audioTracks && hlsInst.audioTracks.length > 0) {
-                                                  if (!window.__lumManualAudio) {
+                                                  if (autoSelectAudio && !window.__lumManualAudio) {
                                                     var bestHlsA = pickAudioFromList(hlsInst.audioTracks, preferredLang);
                                                     if (bestHlsA >= 0 && hlsInst.audioTrack !== bestHlsA) hlsInst.audioTrack = bestHlsA;
                                                   }
@@ -5407,7 +5596,6 @@ private fun extractVideoQualityOptions(
         .any { it.type == C.TRACK_TYPE_VIDEO }
     val heightOptions = mutableListOf<TrackOption>()
     val seenHeights = mutableSetOf<Int>()
-    val durationSec = if (durationMs >= 60_000L) durationMs / 1000.0 else runtimeMinutes * 60.0
     tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.forEach { group ->
         for (i in 0 until group.length) {
             if (!group.isTrackSupported(i)) continue
@@ -5415,21 +5603,10 @@ private fun extractVideoQualityOptions(
             val height = format.height
             if (height > 0 && seenHeights.add(height)) {
                 val resCode = if (height >= 2160) "4K" else "${height}p"
-                val sizeLabel = if (format.bitrate > 50_000 && durationSec >= 60.0) {
-                    val estBytes = ((format.bitrate.toDouble() / 8.0) * durationSec).toLong()
-                    val mb = estBytes / (1024.0 * 1024.0)
-                    if (mb >= 1024.0) {
-                        String.format(Locale.US, "~%.1f GB", mb / 1024.0)
-                    } else {
-                        "~${mb.toInt().coerceAtLeast(15)} MB"
-                    }
-                } else {
-                    PlaybackProvider.estimateMediaFileSizeLabel("${height}p", runtimeMinutes)
-                }
                 heightOptions.add(
                     TrackOption(
                         id = "v_$height",
-                        label = "$resCode · $sizeLabel",
+                        label = resCode,
                         group = group.mediaTrackGroup,
                         trackIndex = i,
                         isSelected = hasManualOverride && group.isTrackSelected(i)
@@ -5444,13 +5621,10 @@ private fun extractVideoQualityOptions(
     if (sortedHeights.size <= 1) {
         return sortedHeights.map { it.copy(isSelected = true) }
     }
-    val summaryTags = sortedHeights.joinToString("/") { opt ->
-        opt.label.substringBefore(" ·")
-    }
     return listOf(
         TrackOption(
             id = "auto_saver",
-            label = "Auto ($summaryTags)",
+            label = "Auto",
             isSelected = !hasManualOverride
         )
     ) + sortedHeights

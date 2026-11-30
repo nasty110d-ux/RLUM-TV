@@ -3,7 +3,7 @@ package com.example.service
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.StatFs
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -13,105 +13,91 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.example.data.local.AppDatabase
 import com.example.data.local.OfflineDownloadDao
 import com.example.data.local.OfflineDownloadEntity
-import com.example.data.playback.HlsManifestParser
+import com.example.data.playback.NxshaNetworkConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * WorkManager [CoroutineWorker] powering Lum-TV offline downloads:
- * - Enforces max 2 concurrent active downloads via Room queue pumping
- * - Propagates authorized CDN headers (`Referer`, `Origin`, `Cookie`, `User-Agent`)
- * - Direct MP4/MKV/WebM: HTTP `Range` resumable downloading into `.part` + atomic rename
- * - HLS (`.m3u8`): Fetches variant playlist + segments (+ optional AES-128 key) into a dedicated
- *   local directory and writes a local `index.m3u8` playable 100% offline in Media3 ExoPlayer
- * - Pre-checks free storage and reports live progress, speed, and ETA to Room + Notifications
+ * WorkManager background downloader for LUMTV.
+ * Supports:
+ * - Direct MP4/MKV HTTP Range (206 Partial Content) Pause/Resume via `.part` temp file + atomic rename
+ * - HLS (.m3u8) Master -> Media -> AES-128 Key + Segments Offline Download + local `index.m3u8` rewrite
+ * - Custom Referer/Cookie/Origin header propagation and HTTP 426 header profile recovery
  */
 class DownloadWorker(
-    appContext: Context,
+    private val appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    private val dao by lazy { AppDatabase.getInstance(applicationContext).offlineDownloadDao() }
-
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val downloadKey = inputData.getString(KEY_DOWNLOAD_KEY)
-            ?.takeIf { it.isNotBlank() }
+        val downloadKey = inputData.getString(KEY_DOWNLOAD_KEY)?.takeIf { it.isNotBlank() }
             ?: return@withContext Result.failure()
+        val dao = AppDatabase.getInstance(appContext).offlineDownloadDao()
+        val initialEntity = dao.getByKey(downloadKey) ?: return@withContext Result.failure()
 
-        val entity = dao.getByKey(downloadKey) ?: return@withContext Result.success()
-        if (entity.status == OfflineDownloadEntity.STATUS_COMPLETED) {
-            return@withContext Result.success()
-        }
-
-        // Foreground promotion for reliable background transfer (Play-compliant dataSync type)
         runCatching {
-            setForeground(createForegroundInfo(entity))
+            setForeground(buildForegroundInfo(initialEntity))
         }
 
-        executeDownloadTransfer(
-            context = applicationContext,
+        val result = executeDownloadTransfer(
+            context = appContext,
             dao = dao,
             downloadKey = downloadKey,
-            httpClient = sharedHttpClient,
-            isStoppedCheck = { isStopped },
-            pumpQueueAfter = true,
-            onProgressReport = { downloaded, total, percent, speed ->
-                runCatching {
-                    setProgress(
-                        Data.Builder()
-                            .putString(KEY_DOWNLOAD_KEY, downloadKey)
-                            .putInt(KEY_PROGRESS_PERCENT, percent.coerceIn(0, 100))
-                            .putLong(KEY_BYTES_DOWNLOADED, downloaded)
-                            .putLong(KEY_TOTAL_BYTES, total)
-                            .putLong(KEY_SPEED_BPS, speed)
-                            .build()
+            onProgressReport = { bytesDownloaded, totalBytes, pct, speed ->
+                setProgress(
+                    workDataOf(
+                        KEY_DOWNLOAD_KEY to downloadKey,
+                        "downloadKey" to downloadKey,
+                        "bytesDownloaded" to bytesDownloaded,
+                        "totalBytes" to totalBytes,
+                        KEY_PROGRESS_PERCENT to pct,
+                        KEY_SPEED_BPS to speed
                     )
-                }
+                )
             }
         )
+        pumpQueue(appContext)
+        result
     }
 
-    private fun createForegroundInfo(entity: OfflineDownloadEntity): ForegroundInfo {
-        val notification = DownloadNotificationHelper.buildProgressNotification(applicationContext, entity)
-        val notificationId = DownloadNotificationHelper.notificationIdFor(entity.downloadKey)
+    private fun buildForegroundInfo(entity: OfflineDownloadEntity): ForegroundInfo {
+        val notification = DownloadNotificationHelper.buildProgressNotification(appContext, entity)
+        val notifId = DownloadNotificationHelper.notificationIdFor(entity.downloadKey)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(
-                notificationId,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
+            ForegroundInfo(notifId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
-            ForegroundInfo(notificationId, notification)
+            ForegroundInfo(notifId, notification)
         }
     }
 
     companion object {
         const val KEY_DOWNLOAD_KEY = "download_key"
-        const val KEY_PROGRESS_PERCENT = "progress_percent"
-        const val KEY_BYTES_DOWNLOADED = "bytes_downloaded"
-        const val KEY_TOTAL_BYTES = "total_bytes"
-        const val KEY_SPEED_BPS = "speed_bps"
-        const val MAX_CONCURRENT_DOWNLOADS = 2
-        private const val MIN_BUFFER_STORAGE_BYTES = 20L * 1024L * 1024L
-        private const val DEFAULT_UA =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        const val KEY_PROGRESS_PERCENT = "progressPercent"
+        const val KEY_SPEED_BPS = "speedBytesPerSec"
+        private const val TAG_LUMTV_DOWNLOAD = "lumtv_download"
 
-        internal val sharedHttpClient: OkHttpClient by lazy {
+        private val defaultHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .dns(com.example.data.contentapi.ContentApiConfig.IPV4_FIRST_DNS)
-                .connectTimeout(20, TimeUnit.SECONDS)
+                .dns(NxshaNetworkConfig.IPV4_FIRST_DNS)
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .connectTimeout(25, TimeUnit.SECONDS)
                 .readTimeout(45, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
@@ -124,526 +110,416 @@ class DownloadWorker(
         fun encodeHeaders(headers: Map<String, String>): String {
             val obj = JSONObject()
             headers.forEach { (k, v) ->
-                if (k.isNotBlank() && v.isNotBlank()) obj.put(k, v)
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    obj.put(k, v)
+                }
             }
             return obj.toString()
         }
 
-        fun decodeHeaders(rawJson: String): Map<String, String> = runCatching {
-            val clean = rawJson.trim()
-            if (clean.isBlank() || !clean.startsWith("{")) return@runCatching emptyMap()
-            val obj = JSONObject(clean)
-            buildMap {
+        fun decodeHeaders(rawJson: String?): Map<String, String> {
+            if (rawJson.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val obj = JSONObject(rawJson)
+                val out = linkedMapOf<String, String>()
                 val keys = obj.keys()
                 while (keys.hasNext()) {
-                    val key = keys.next()
-                    val v = obj.optString(key)
-                    if (v.isNotBlank()) put(key, v)
+                    val k = keys.next()
+                    val v = obj.optString(k, "")
+                    if (k.isNotBlank() && v.isNotBlank()) {
+                        out[k] = v
+                    }
                 }
-            }
-        }.getOrDefault(emptyMap())
-
-        fun resolveRelativeUrl(baseUrl: String, relative: String): String {
-            val trimmed = relative.trim()
-            if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
-            return runCatching {
-                URI(baseUrl).resolve(trimmed).toString()
-            }.getOrDefault(trimmed)
+                out
+            }.getOrDefault(emptyMap())
         }
 
-        private suspend fun tryRefreshExpiredDownloadUrl(
-            entity: OfflineDownloadEntity
-        ): Pair<String, Map<String, String>>? = runCatching {
-            val repo = com.example.data.contentapi.ContentApiRepository()
-            val provider = com.example.data.contentapi.ContentApiProvider(repo)
-            val mediaType = if (entity.mediaType.equals("series", ignoreCase = true)) {
-                com.example.model.MediaType.SERIES
-            } else {
-                com.example.model.MediaType.MOVIE
-            }
-            val probeMedia = com.example.model.MediaItem(
-                id = entity.mediaId,
-                title = entity.title,
-                mediaType = mediaType,
-                overview = "",
-                posterUrl = entity.posterUrl,
-                backdropUrl = entity.backdropUrl,
-                rating = 0.0,
-                releaseYear = ""
+        fun enqueueOrQueue(context: Context, downloadKey: String) {
+            val appCtx = context.applicationContext
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val input = Data.Builder()
+                .putString(KEY_DOWNLOAD_KEY, downloadKey)
+                .build()
+            val req = OneTimeWorkRequestBuilder<DownloadWorker>()
+                .setConstraints(constraints)
+                .setInputData(input)
+                .addTag(TAG_LUMTV_DOWNLOAD)
+                .addTag(uniqueWorkName(downloadKey))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(appCtx).enqueueUniqueWork(
+                uniqueWorkName(downloadKey),
+                ExistingWorkPolicy.REPLACE,
+                req
             )
-            val audioFromKey = entity.downloadKey.substringAfterLast("_", "hindi")
-            val audioCode = com.example.data.contentapi.ContentApiMapper.mapDubLanguageToCode(audioFromKey)
-            val options = provider.resolveDownloads(
-                media = probeMedia,
-                seasonNumber = entity.seasonNumber ?: 0,
-                episodeNumber = entity.episodeNumber ?: 0,
-                preferredAudioLang = audioCode
-            ).getOrNull().orEmpty()
-            val targetRes = entity.qualityLabel.trim().lowercase()
-            val best = options.firstOrNull {
-                it.isAuthorizedDirect &&
-                    it.downloadUrl.isNotBlank() &&
-                    it.resolutionCode.equals(targetRes, ignoreCase = true)
-            } ?: options.firstOrNull {
-                it.isAuthorizedDirect && it.downloadUrl.isNotBlank()
-            } ?: return@runCatching null
-            val refreshedHeaders = decodeHeaders(best.fallbackUrl).ifEmpty {
-                com.example.data.contentapi.ContentApiConfig.playbackHeaders()
-            }
-            best.downloadUrl to refreshedHeaders
-        }.getOrNull()
+        }
 
-        /**
-         * Core production transfer executor used directly by [doWork] and verified by unit/Robolectric tests.
-         */
-        internal suspend fun executeDownloadTransfer(
+        suspend fun pumpQueue(context: Context) = withContext(Dispatchers.IO) {
+            val appCtx = context.applicationContext
+            val dao = AppDatabase.getInstance(appCtx).offlineDownloadDao()
+            val activeCount = dao.countCurrentlyDownloading()
+            if (activeCount >= 2) return@withContext
+            val slots = (2 - activeCount).coerceAtLeast(1)
+            val nextQueued = dao.getOldestQueued(slots)
+            nextQueued.forEach { item ->
+                enqueueOrQueue(appCtx, item.downloadKey)
+            }
+        }
+
+        suspend fun executeDownloadTransfer(
             context: Context,
             dao: OfflineDownloadDao,
             downloadKey: String,
-            httpClient: OkHttpClient = sharedHttpClient,
-            isStoppedCheck: () -> Boolean = { false },
-            pumpQueueAfter: Boolean = false,
-            onProgressReport: (suspend (downloadedBytes: Long, totalBytes: Long, percent: Int, speedBytesPerSec: Long) -> Unit)? = null
+            httpClient: OkHttpClient? = null,
+            onProgressReport: (suspend (
+                bytesDownloaded: Long,
+                totalBytes: Long,
+                progressPercent: Int,
+                speedBytesPerSec: Long
+            ) -> Unit)? = null
         ): Result = withContext(Dispatchers.IO) {
-            val appContext = context.applicationContext
-            val entity = dao.getByKey(downloadKey) ?: return@withContext Result.success()
-            if (entity.status == OfflineDownloadEntity.STATUS_COMPLETED) {
-                return@withContext Result.success()
-            }
-
-            val decodedHeaders = decodeHeaders(entity.headersJson)
-            val headers = if (decodedHeaders.isEmpty() &&
-                com.example.data.contentapi.ContentApiConfig.isContentApiHost(entity.sourceUrl)
-            ) {
-                com.example.data.contentapi.ContentApiConfig.playbackHeaders()
-            } else {
-                decodedHeaders
-            }
+            val client = httpClient ?: defaultHttpClient
+            val entity = dao.getByKey(downloadKey) ?: return@withContext Result.failure()
+            val customHeaders = decodeHeaders(entity.headersJson)
             val isHls = entity.sourceUrl.contains(".m3u8", ignoreCase = true) ||
-                entity.mimeType.contains("mpegurl", ignoreCase = true)
+                entity.mimeType.contains("mpegurl", ignoreCase = true) ||
+                entity.localFilePath.endsWith(".m3u8", ignoreCase = true)
 
-            return@withContext try {
-                dao.updateStatus(downloadKey, OfflineDownloadEntity.STATUS_DOWNLOADING, null)
-                onProgressReport?.invoke(entity.bytesDownloaded, entity.totalBytes, entity.progressPercent, 0L)
-                dao.getByKey(downloadKey)?.let {
-                    runCatching { DownloadNotificationHelper.notifyStatus(appContext, it) }
-                }
+            try {
+                dao.updateStatus(
+                    downloadKey = downloadKey,
+                    status = OfflineDownloadEntity.STATUS_DOWNLOADING,
+                    errorMessage = null
+                )
+                onProgressReport?.invoke(entity.bytesDownloaded, entity.totalBytes, 0, 0L)
 
                 if (isHls) {
-                    downloadHlsStream(appContext, dao, httpClient, entity, headers, isStoppedCheck, onProgressReport)
-                } else {
-                    downloadDirectFileWithRange(appContext, dao, httpClient, entity, headers, isStoppedCheck, onProgressReport)
-                }
-
-                dao.getByKey(downloadKey)?.let { completedEntity ->
-                    onProgressReport?.invoke(
-                        completedEntity.bytesDownloaded,
-                        completedEntity.totalBytes.coerceAtLeast(completedEntity.bytesDownloaded),
-                        100,
-                        0L
+                    transferHlsPlaylist(
+                        context = context,
+                        dao = dao,
+                        entity = entity,
+                        client = client,
+                        customHeaders = customHeaders,
+                        onProgressReport = onProgressReport
                     )
-                    runCatching { DownloadNotificationHelper.notifyStatus(appContext, completedEntity) }
+                } else {
+                    transferDirectBinary(
+                        context = context,
+                        dao = dao,
+                        entity = entity,
+                        client = client,
+                        customHeaders = customHeaders,
+                        onProgressReport = onProgressReport
+                    )
                 }
-                if (pumpQueueAfter) runCatching { pumpQueue(appContext) }
                 Result.success()
             } catch (ce: CancellationException) {
-                val latest = dao.getByKey(downloadKey)
-                if (latest != null && latest.status == OfflineDownloadEntity.STATUS_DOWNLOADING) {
-                    dao.updateStatus(downloadKey, OfflineDownloadEntity.STATUS_PAUSED, null)
-                    dao.getByKey(downloadKey)?.let {
-                        runCatching { DownloadNotificationHelper.notifyStatus(appContext, it) }
-                    }
-                }
-                if (pumpQueueAfter) runCatching { pumpQueue(appContext) }
                 throw ce
-            } catch (e: Throwable) {
-                val errMsg = e.localizedMessage?.take(140) ?: "Download failed"
-                dao.updateStatus(downloadKey, OfflineDownloadEntity.STATUS_FAILED, errMsg)
-                dao.getByKey(downloadKey)?.let {
-                    runCatching { DownloadNotificationHelper.notifyStatus(appContext, it) }
-                }
-                if (pumpQueueAfter) runCatching { pumpQueue(appContext) }
-                Result.failure(Data.Builder().putString("error", errMsg).build())
+            } catch (e: Exception) {
+                dao.updateStatus(
+                    downloadKey = downloadKey,
+                    status = OfflineDownloadEntity.STATUS_FAILED,
+                    errorMessage = e.localizedMessage?.take(120) ?: "Download failed"
+                )
+                dao.getByKey(downloadKey)?.let { DownloadNotificationHelper.notifyStatus(context, it) }
+                Result.failure()
             }
         }
 
-        private suspend fun downloadDirectFileWithRange(
-            appContext: Context,
+        private suspend fun transferDirectBinary(
+            context: Context,
             dao: OfflineDownloadDao,
-            httpClient: OkHttpClient,
             entity: OfflineDownloadEntity,
-            headers: Map<String, String>,
-            isStoppedCheck: () -> Boolean,
-            onProgressReport: (suspend (downloadedBytes: Long, totalBytes: Long, percent: Int, speedBytesPerSec: Long) -> Unit)? = null,
-            hasRetriedWithFreshLink: Boolean = false
+            client: OkHttpClient,
+            customHeaders: Map<String, String>,
+            onProgressReport: (suspend (Long, Long, Int, Long) -> Unit)?
         ) {
-            val targetFile = File(entity.localFilePath)
-            targetFile.parentFile?.mkdirs()
-            val partFile = File("${entity.localFilePath}.part")
-            var existingBytes = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+            val finalFile = File(entity.localFilePath)
+            finalFile.parentFile?.mkdirs()
+            val partFile = File("${finalFile.absolutePath}.part")
+            val existingOffset = if (partFile.exists()) partFile.length() else 0L
 
-            val reqBuilder = Request.Builder()
-                .url(entity.sourceUrl)
-                .get()
-            applyHeaders(reqBuilder, headers)
-            if (existingBytes > 0L) {
-                reqBuilder.header("Range", "bytes=$existingBytes-")
-            }
+            executeRequestWith426Recovery(
+                client = client,
+                url = entity.sourceUrl,
+                customHeaders = customHeaders,
+                rangeStart = existingOffset
+            ).use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) {
+                    throw IOException("HTTP ${resp.code} while downloading video")
+                }
+                val body = resp.body ?: throw IOException("Empty download response body")
+                val isPartial = resp.code == 206 && existingOffset > 0L
+                val bodyLen = body.contentLength()
+                val totalBytes = when {
+                    isPartial && bodyLen > 0L -> existingOffset + bodyLen
+                    bodyLen > 0L -> bodyLen
+                    entity.totalBytes > 0L -> entity.totalBytes
+                    else -> maxOf(existingOffset + 64L * 1024L, 1024L)
+                }
 
-            var needsFreshLinkRetry = false
-            var lastHttpCode = 0
+                var downloaded = if (isPartial) existingOffset else 0L
+                var lastReportMs = System.currentTimeMillis()
+                var bytesSinceReport = 0L
+                val buffer = ByteArray(32 * 1024)
 
-            httpClient.newCall(reqBuilder.build()).execute().use { response ->
-                lastHttpCode = response.code
-                if (!response.isSuccessful && response.code != 206) {
-                    if (!hasRetriedWithFreshLink && response.code in setOf(401, 403, 410, 416, 426)) {
-                        needsFreshLinkRetry = true
-                        return@use
+                RandomAccessFile(partFile, "rw").use { raf ->
+                    if (isPartial) {
+                        raf.seek(existingOffset)
+                    } else {
+                        raf.setLength(0L)
                     }
-                    throw IllegalStateException("Server returned HTTP ${response.code}")
-                }
-                val body = response.body ?: throw IllegalStateException("Empty response body")
-                val isResumed = response.code == 206 && existingBytes > 0L
-                if (!isResumed) {
-                    existingBytes = 0L
-                    if (partFile.exists()) partFile.delete()
-                }
-
-                val contentLength = body.contentLength().coerceAtLeast(-1L)
-                val totalBytes = if (contentLength > 0L) existingBytes + contentLength else entity.totalBytes
-
-                val remainingBytes = (totalBytes - existingBytes).coerceAtLeast(MIN_BUFFER_STORAGE_BYTES)
-                val freeBytes = queryFreeBytes(appContext, targetFile.parentFile ?: appContext.filesDir)
-                if (freeBytes in 1L until remainingBytes) {
-                    throw IllegalStateException("Not enough storage space available.")
-                }
-
-                var downloaded = existingBytes
-                var lastTickMs = System.currentTimeMillis()
-                var bytesSinceTick = 0L
-
-                FileOutputStream(partFile, isResumed).use { fos ->
                     body.byteStream().use { input ->
-                        val buffer = ByteArray(32 * 1024)
                         while (true) {
-                            if (isStoppedCheck()) throw CancellationException("Download stopped")
                             val read = input.read(buffer)
                             if (read == -1) break
-                            fos.write(buffer, 0, read)
+                            raf.write(buffer, 0, read)
                             downloaded += read
-                            bytesSinceTick += read
+                            bytesSinceReport += read
 
                             val now = System.currentTimeMillis()
-                            val elapsedMs = now - lastTickMs
-                            if (elapsedMs >= 600L) {
-                                val speed = ((bytesSinceTick * 1000L) / elapsedMs.coerceAtLeast(1L)).coerceAtLeast(0L)
-                                val safeTotal = totalBytes.coerceAtLeast(downloaded)
-                                val eta = if (safeTotal > downloaded && speed > 0L) {
-                                    (safeTotal - downloaded) / speed
-                                } else {
-                                    0L
-                                }
-                                val pct = if (safeTotal > 0L) ((downloaded * 100L) / safeTotal).toInt().coerceIn(0, 99) else 0
+                            val elapsed = now - lastReportMs
+                            if (elapsed >= 350L) {
+                                val speed = if (elapsed > 0L) (bytesSinceReport * 1000L) / elapsed else 0L
+                                val remaining = (totalBytes - downloaded).coerceAtLeast(0L)
+                                val eta = if (speed > 0L) remaining / speed else 0L
+                                val pct = ((downloaded * 100L) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
                                 dao.updateProgress(
                                     downloadKey = entity.downloadKey,
                                     status = OfflineDownloadEntity.STATUS_DOWNLOADING,
                                     bytesDownloaded = downloaded,
-                                    totalBytes = safeTotal,
+                                    totalBytes = totalBytes,
                                     speedBytesPerSec = speed,
                                     etaSeconds = eta,
                                     errorMessage = null
                                 )
-                                onProgressReport?.invoke(downloaded, safeTotal, pct, speed)
-                                dao.getByKey(entity.downloadKey)?.let {
-                                    runCatching { DownloadNotificationHelper.notifyStatus(appContext, it) }
-                                }
-                                lastTickMs = now
-                                bytesSinceTick = 0L
+                                onProgressReport?.invoke(downloaded, totalBytes, pct, speed)
+                                lastReportMs = now
+                                bytesSinceReport = 0L
                             }
                         }
-                        fos.flush()
                     }
                 }
 
-                if (targetFile.exists()) targetFile.delete()
-                if (!partFile.renameTo(targetFile)) {
-                    partFile.copyTo(targetFile, overwrite = true)
+                if (finalFile.exists()) finalFile.delete()
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
                     partFile.delete()
                 }
 
-                val finalSize = targetFile.length().coerceAtLeast(downloaded)
-                if (finalSize <= 0L) {
-                    throw IllegalStateException("Downloaded file is empty")
-                }
+                val finalLength = finalFile.length()
                 dao.updateProgress(
                     downloadKey = entity.downloadKey,
                     status = OfflineDownloadEntity.STATUS_COMPLETED,
-                    bytesDownloaded = finalSize,
-                    totalBytes = finalSize,
+                    bytesDownloaded = finalLength,
+                    totalBytes = finalLength,
                     speedBytesPerSec = 0L,
                     etaSeconds = 0L,
                     errorMessage = null
                 )
-            }
-
-            if (needsFreshLinkRetry) {
-                if (lastHttpCode == 416 && partFile.exists()) {
-                    partFile.delete()
-                }
-                val refreshed = tryRefreshExpiredDownloadUrl(entity)
-                if (refreshed != null && refreshed.first.isNotBlank()) {
-                    val refreshedEntity = entity.copy(
-                        sourceUrl = refreshed.first,
-                        headersJson = encodeHeaders(refreshed.second),
-                        updatedAtEpochMs = System.currentTimeMillis()
-                    )
-                    dao.upsert(refreshedEntity)
-                    downloadDirectFileWithRange(
-                        appContext = appContext,
-                        dao = dao,
-                        httpClient = httpClient,
-                        entity = refreshedEntity,
-                        headers = refreshed.second,
-                        isStoppedCheck = isStoppedCheck,
-                        onProgressReport = onProgressReport,
-                        hasRetriedWithFreshLink = true
-                    )
-                    return
-                }
-                throw IllegalStateException("Server returned HTTP $lastHttpCode")
+                onProgressReport?.invoke(finalLength, finalLength, 100, 0L)
+                dao.getByKey(entity.downloadKey)?.let { DownloadNotificationHelper.notifyStatus(context, it) }
             }
         }
 
-        private suspend fun downloadHlsStream(
-            appContext: Context,
+        private suspend fun transferHlsPlaylist(
+            context: Context,
             dao: OfflineDownloadDao,
-            httpClient: OkHttpClient,
             entity: OfflineDownloadEntity,
-            headers: Map<String, String>,
-            isStoppedCheck: () -> Boolean,
-            onProgressReport: (suspend (downloadedBytes: Long, totalBytes: Long, percent: Int, speedBytesPerSec: Long) -> Unit)? = null
+            client: OkHttpClient,
+            customHeaders: Map<String, String>,
+            onProgressReport: (suspend (Long, Long, Int, Long) -> Unit)?
         ) {
             val localPlaylistFile = File(entity.localFilePath)
-            val hlsDir = localPlaylistFile.parentFile
-                ?: File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "hls_${entity.downloadKey}")
+            val hlsDir = localPlaylistFile.parentFile ?: File(context.cacheDir, "hls_${entity.downloadKey}")
             hlsDir.mkdirs()
 
-            val initialPlaylistText = fetchText(httpClient, entity.sourceUrl, headers)
-            val mediaPlaylistUrl: String
-            val mediaPlaylistText: String
+            val masterBody = fetchText(client, entity.sourceUrl, customHeaders)
+                ?: throw IOException("Unable to fetch HLS master playlist")
 
-            if (initialPlaylistText.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                val master = HlsManifestParser.parseMasterPlaylist(entity.sourceUrl, initialPlaylistText)
-                val chosen = HlsManifestParser.selectBestVideoVariant(
-                    variants = master.variants,
-                    requestedResolutionCode = entity.qualityLabel
-                ) ?: master.variants.maxByOrNull { it.height }
-                mediaPlaylistUrl = chosen?.uri ?: entity.sourceUrl
-                mediaPlaylistText = if (mediaPlaylistUrl == entity.sourceUrl) {
-                    initialPlaylistText
-                } else {
-                    fetchText(httpClient, mediaPlaylistUrl, headers)
-                }
+            val targetHeight = Regex("(\\d{3,4})").find(entity.qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 720
+            val mediaPlaylistUrl = if (masterBody.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                selectVariantUrl(entity.sourceUrl, masterBody, targetHeight)
             } else {
-                mediaPlaylistUrl = entity.sourceUrl
-                mediaPlaylistText = initialPlaylistText
+                entity.sourceUrl
             }
 
-            val lines = mediaPlaylistText.lines()
-            val segmentEntries = mutableListOf<Pair<Int, String>>()
-            lines.forEachIndexed { idx, rawLine ->
-                val trimmed = rawLine.trim()
-                if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
-                    segmentEntries.add(idx to resolveRelativeUrl(mediaPlaylistUrl, trimmed))
-                }
+            val mediaBody = if (mediaPlaylistUrl == entity.sourceUrl) {
+                masterBody
+            } else {
+                fetchText(client, mediaPlaylistUrl, customHeaders)
+                    ?: throw IOException("Unable to fetch HLS media variant playlist")
             }
 
-            if (segmentEntries.isEmpty()) {
-                throw IllegalStateException("HLS playlist contained no downloadable media segments.")
-            }
+            val rewrittenLines = mutableListOf<String>()
+            val segmentTasks = mutableListOf<Pair<String, File>>()
+            var keyIndex = 0
+            var segIndex = 0
 
-            val rewrittenLines = lines.toMutableList()
-            lines.forEachIndexed { idx, rawLine ->
-                if (rawLine.startsWith("#EXT-X-KEY", ignoreCase = true) && rawLine.contains("URI=\"")) {
-                    val uriMatch = Regex("""URI="([^"]+)"""").find(rawLine)
-                    val keyUri = uriMatch?.groupValues?.getOrNull(1)
-                    if (!keyUri.isNullOrBlank()) {
-                        val resolvedKeyUrl = resolveRelativeUrl(mediaPlaylistUrl, keyUri)
-                        val keyFile = File(hlsDir, "enc_$idx.key")
-                        if (!keyFile.exists() || keyFile.length() == 0L) {
-                            downloadBytesToFile(httpClient, resolvedKeyUrl, headers, keyFile, isStoppedCheck)
+            mediaBody.lineSequence().forEach { rawLine ->
+                val line = rawLine.trim()
+                when {
+                    line.isBlank() -> Unit
+                    line.startsWith("#EXT-X-KEY", ignoreCase = true) && line.contains("URI=\"") -> {
+                        val uriMatch = Regex("URI=\"([^\"]+)\"").find(line)
+                        val keyRelUrl = uriMatch?.groupValues?.getOrNull(1).orEmpty()
+                        if (keyRelUrl.isNotBlank()) {
+                            val keyAbsUrl = resolveRelativeUrl(mediaPlaylistUrl, keyRelUrl)
+                            val localKeyName = String.format(Locale.US, "enc_%03d.key", keyIndex++)
+                            val localKeyFile = File(hlsDir, localKeyName)
+                            executeRequestWith426Recovery(client, keyAbsUrl, customHeaders).use { resp ->
+                                if (!resp.isSuccessful) throw IOException("Failed to fetch HLS key HTTP ${resp.code}")
+                                val keyBytes = resp.body?.bytes() ?: throw IOException("Empty HLS key")
+                                localKeyFile.writeBytes(keyBytes)
+                            }
+                            rewrittenLines.add(line.replace("URI=\"$keyRelUrl\"", "URI=\"$localKeyName\""))
+                        } else {
+                            rewrittenLines.add(line)
                         }
-                        rewrittenLines[idx] = rawLine.replace(keyUri, keyFile.name)
+                    }
+                    line.startsWith("#") -> {
+                        rewrittenLines.add(line)
+                    }
+                    else -> {
+                        val segAbsUrl = resolveRelativeUrl(mediaPlaylistUrl, line)
+                        val localSegName = String.format(Locale.US, "seg_%05d.ts", segIndex++)
+                        val localSegFile = File(hlsDir, localSegName)
+                        segmentTasks.add(segAbsUrl to localSegFile)
+                        rewrittenLines.add(localSegName)
                     }
                 }
             }
 
-            var downloadedBytes = 0L
-            val totalSegments = segmentEntries.size
-            var lastTickMs = System.currentTimeMillis()
-            var bytesSinceTick = 0L
+            if (segmentTasks.isEmpty()) {
+                throw IOException("HLS playlist contained zero media segments")
+            }
 
-            segmentEntries.forEachIndexed { segIndex, (lineIdx, segUrl) ->
-                if (isStoppedCheck()) throw CancellationException("HLS download stopped")
-                val ext = segUrl.substringBefore("?").substringAfterLast('.', "ts")
-                    .takeIf { it.length in 2..4 } ?: "ts"
-                val segFile = File(hlsDir, String.format(Locale.US, "seg_%05d.%s", segIndex, ext))
-                rewrittenLines[lineIdx] = segFile.name
+            var totalBytesDownloaded = 0L
+            val buffer = ByteArray(32 * 1024)
+            val totalSegs = segmentTasks.size
 
-                if (segFile.exists() && segFile.length() > 0L) {
-                    downloadedBytes += segFile.length()
+            segmentTasks.forEachIndexed { idx, (segUrl, segFile) ->
+                executeRequestWith426Recovery(client, segUrl, customHeaders).use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("HLS segment $idx failed with HTTP ${resp.code}")
+                    }
+                    val body = resp.body ?: throw IOException("Empty HLS segment $idx")
+                    FileOutputStream(segFile, false).use { out ->
+                        body.byteStream().use { input ->
+                            while (true) {
+                                val r = input.read(buffer)
+                                if (r == -1) break
+                                out.write(buffer, 0, r)
+                                totalBytesDownloaded += r
+                            }
+                        }
+                    }
+                }
+                val pct = (((idx + 1) * 100) / totalSegs).coerceIn(1, 99)
+                val estTotal = if (idx < totalSegs - 1) {
+                    (totalBytesDownloaded * totalSegs) / (idx + 1)
                 } else {
-                    val partSeg = File(hlsDir, "${segFile.name}.part")
-                    val segBytes = downloadBytesToFile(httpClient, segUrl, headers, partSeg, isStoppedCheck)
-                    if (segFile.exists()) segFile.delete()
-                    if (!partSeg.renameTo(segFile)) {
-                        partSeg.copyTo(segFile, overwrite = true)
-                        partSeg.delete()
-                    }
-                    downloadedBytes += segBytes
-                    bytesSinceTick += segBytes
+                    totalBytesDownloaded
                 }
-
-                val completedSegs = segIndex + 1
-                val avgSegSize = (downloadedBytes / completedSegs.coerceAtLeast(1)).coerceAtLeast(1L)
-                val estimatedTotal = (avgSegSize * totalSegments).coerceAtLeast(downloadedBytes)
-
-                val now = System.currentTimeMillis()
-                val elapsedMs = now - lastTickMs
-                if (elapsedMs >= 500L || completedSegs == totalSegments) {
-                    val speed = ((bytesSinceTick * 1000L) / elapsedMs.coerceAtLeast(1L)).coerceAtLeast(0L)
-                    val eta = if (estimatedTotal > downloadedBytes && speed > 0L) {
-                        (estimatedTotal - downloadedBytes) / speed
-                    } else {
-                        0L
-                    }
-                    val pct = ((completedSegs * 100L) / totalSegments.coerceAtLeast(1)).toInt().coerceIn(0, 100)
-                    dao.updateProgress(
-                        downloadKey = entity.downloadKey,
-                        status = OfflineDownloadEntity.STATUS_DOWNLOADING,
-                        bytesDownloaded = downloadedBytes,
-                        totalBytes = estimatedTotal,
-                        speedBytesPerSec = speed,
-                        etaSeconds = eta,
-                        errorMessage = null
-                    )
-                    onProgressReport?.invoke(downloadedBytes, estimatedTotal, pct, speed)
-                    dao.getByKey(entity.downloadKey)?.let {
-                        runCatching { DownloadNotificationHelper.notifyStatus(appContext, it) }
-                    }
-                    lastTickMs = now
-                    bytesSinceTick = 0L
-                }
+                dao.updateProgress(
+                    downloadKey = entity.downloadKey,
+                    status = OfflineDownloadEntity.STATUS_DOWNLOADING,
+                    bytesDownloaded = totalBytesDownloaded,
+                    totalBytes = estTotal,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = 0L,
+                    errorMessage = null
+                )
+                onProgressReport?.invoke(totalBytesDownloaded, estTotal, pct, 0L)
             }
 
-            localPlaylistFile.writeText(rewrittenLines.joinToString("\n"))
+            localPlaylistFile.writeText(rewrittenLines.joinToString("\n") + "\n")
 
             dao.updateProgress(
                 downloadKey = entity.downloadKey,
                 status = OfflineDownloadEntity.STATUS_COMPLETED,
-                bytesDownloaded = downloadedBytes,
-                totalBytes = downloadedBytes,
+                bytesDownloaded = totalBytesDownloaded,
+                totalBytes = totalBytesDownloaded,
                 speedBytesPerSec = 0L,
                 etaSeconds = 0L,
                 errorMessage = null
             )
+            onProgressReport?.invoke(totalBytesDownloaded, totalBytesDownloaded, 100, 0L)
+            dao.getByKey(entity.downloadKey)?.let { DownloadNotificationHelper.notifyStatus(context, it) }
         }
 
-        private fun fetchText(httpClient: OkHttpClient, url: String, headers: Map<String, String>): String {
-            val reqBuilder = Request.Builder().url(url).get()
-            applyHeaders(reqBuilder, headers)
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("HLS playlist fetch failed (HTTP ${resp.code})")
-                }
-                return resp.body?.string().orEmpty()
-            }
-        }
-
-        private fun downloadBytesToFile(
-            httpClient: OkHttpClient,
+        private fun fetchText(
+            client: OkHttpClient,
             url: String,
-            headers: Map<String, String>,
-            dest: File,
-            isStoppedCheck: () -> Boolean
-        ): Long {
-            val reqBuilder = Request.Builder().url(url).get()
-            applyHeaders(reqBuilder, headers)
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Segment fetch failed (HTTP ${resp.code})")
+            customHeaders: Map<String, String>
+        ): String? = runCatching {
+            executeRequestWith426Recovery(client, url, customHeaders).use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        }.getOrNull()
+
+        private fun executeRequestWith426Recovery(
+            client: OkHttpClient,
+            url: String,
+            customHeaders: Map<String, String>,
+            rangeStart: Long = 0L
+        ): Response {
+            val profiles = NxshaNetworkConfig.fallbackPlaybackHeaderProfiles(customHeaders)
+            var lastResp: Response? = null
+            for (profile in profiles) {
+                val reqBuilder = Request.Builder().url(url)
+                profile.forEach { (k, v) -> reqBuilder.header(k, v) }
+                customHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+                if (rangeStart > 0L) {
+                    reqBuilder.header("Range", "bytes=$rangeStart-")
                 }
-                val body = resp.body ?: throw IllegalStateException("Empty segment body")
-                var written = 0L
-                FileOutputStream(dest).use { fos ->
-                    body.byteStream().use { input ->
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            if (isStoppedCheck()) throw CancellationException("Segment download stopped")
-                            val read = input.read(buf)
-                            if (read == -1) break
-                            fos.write(buf, 0, read)
-                            written += read
-                        }
-                        fos.flush()
+                val resp = client.newCall(reqBuilder.build()).execute()
+                if (resp.code != 426) {
+                    return resp
+                }
+                lastResp?.close()
+                lastResp = resp
+            }
+            return lastResp ?: throw IOException("HTTP 426 Upgrade Required")
+        }
+
+        private fun selectVariantUrl(baseUrl: String, masterPlaylist: String, targetHeight: Int): String {
+            val lines = masterPlaylist.lines().map { it.trim() }
+            val variants = mutableListOf<Pair<Int, String>>()
+            var i = 0
+            while (i < lines.size) {
+                val line = lines[i]
+                if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                    val height = Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE)
+                        .find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 480
+                    var j = i + 1
+                    while (j < lines.size && (lines[j].isBlank() || lines[j].startsWith("#"))) {
+                        j++
                     }
+                    if (j < lines.size) {
+                        variants.add(height to resolveRelativeUrl(baseUrl, lines[j]))
+                    }
+                    i = j
                 }
-                return written
+                i++
             }
+            if (variants.isEmpty()) return baseUrl
+            val exactOrClosest = variants.minByOrNull { kotlin.math.abs(it.first - targetHeight) }
+            return exactOrClosest?.second ?: baseUrl
         }
 
-        private fun applyHeaders(builder: Request.Builder, headers: Map<String, String>) {
-            if (headers.none { it.key.equals("User-Agent", ignoreCase = true) }) {
-                builder.header("User-Agent", DEFAULT_UA)
+        private fun resolveRelativeUrl(baseUrl: String, target: String): String {
+            if (target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true)) {
+                return target
             }
-            headers.forEach { (k, v) ->
-                if (k.isNotBlank() && v.isNotBlank()) {
-                    builder.header(k, v)
-                }
+            return runCatching {
+                URI(baseUrl).resolve(target).toString()
+            }.getOrElse {
+                val baseDir = baseUrl.substringBeforeLast('/')
+                "$baseDir/${target.trimStart('/')}"
             }
-        }
-
-        private fun queryFreeBytes(appContext: Context, dir: File): Long = runCatching {
-            if (!dir.exists()) dir.mkdirs()
-            StatFs(dir.absolutePath).availableBytes
-        }.getOrDefault(Long.MAX_VALUE)
-
-        suspend fun enqueueOrQueue(context: Context, downloadKey: String) {
-            val appContext = context.applicationContext
-            val dao = AppDatabase.getInstance(appContext).offlineDownloadDao()
-            val activeCount = dao.countCurrentlyDownloading()
-            if (activeCount < MAX_CONCURRENT_DOWNLOADS) {
-                enqueueWorkRequest(appContext, downloadKey)
-            }
-        }
-
-        suspend fun pumpQueue(context: Context) {
-            val appContext = context.applicationContext
-            val dao = AppDatabase.getInstance(appContext).offlineDownloadDao()
-            val activeCount = dao.countCurrentlyDownloading()
-            val availableSlots = (MAX_CONCURRENT_DOWNLOADS - activeCount).coerceAtLeast(0)
-            if (availableSlots <= 0) return
-            val nextItems = dao.getOldestQueued(availableSlots)
-            nextItems.forEach { item ->
-                enqueueWorkRequest(appContext, item.downloadKey)
-            }
-        }
-
-        private fun enqueueWorkRequest(context: Context, downloadKey: String) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-                .setInputData(Data.Builder().putString(KEY_DOWNLOAD_KEY, downloadKey).build())
-                .setConstraints(constraints)
-                .addTag("lumtv_download")
-                .addTag(uniqueWorkName(downloadKey))
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                uniqueWorkName(downloadKey),
-                ExistingWorkPolicy.REPLACE,
-                request
-            )
         }
     }
 }

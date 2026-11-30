@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,6 +40,9 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,7 +51,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +95,13 @@ enum class LibraryTab(val label: String) {
     HISTORY("History")
 }
 
+private enum class DownloadStatusFilter(val label: String) {
+    ALL("All"),
+    DOWNLOADING("Downloading"),
+    COMPLETED("Completed"),
+    FAILED("Failed")
+}
+
 @Composable
 fun MyListScreen(
     selectedTab: LibraryTab,
@@ -96,8 +110,12 @@ fun MyListScreen(
     watchHistoryState: UiState<List<WatchHistoryItem>>,
     continueWatching: List<WatchHistoryItem>,
     downloads: List<DownloadRecord> = emptyList(),
+    availableStorageBytes: Long = 0L,
+    showLibraryTabs: Boolean = true,
     onSelectTab: (LibraryTab) -> Unit,
+    onExploreContent: () -> Unit = {},
     onOpenDetails: (MediaItem, String) -> Unit,
+    onRemoveWatchlist: (MediaItem) -> Unit = {},
     onResumeHistory: (WatchHistoryItem) -> Unit,
     onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
@@ -112,6 +130,10 @@ fun MyListScreen(
     onOpenProfileForSync: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var pendingDeleteDownload by remember { mutableStateOf<DownloadRecord?>(null) }
+    var showClearDownloadsConfirm by remember { mutableStateOf(false) }
+    var selectedDownloadFilter by remember { mutableStateOf(DownloadStatusFilter.ALL) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -126,7 +148,7 @@ fun MyListScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "My Library",
+                text = if (!showLibraryTabs && selectedTab == LibraryTab.DOWNLOADS) "Downloads" else "Watchlist",
                 style = MaterialTheme.typography.headlineLarge,
                 color = TextPrimary
             )
@@ -159,33 +181,38 @@ fun MyListScreen(
             }
         }
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(LibraryTab.entries) { tab ->
-                val active = tab == selectedTab
-                val countBadge = when (tab) {
-                    LibraryTab.WATCHLIST -> (watchlistState as? UiState.Success)?.data?.size ?: 0
-                    LibraryTab.DOWNLOADS -> downloads.size
-                    LibraryTab.CONTINUE -> continueWatching.size
-                    LibraryTab.HISTORY -> (watchHistoryState as? UiState.Success)?.data?.size ?: 0
-                }
-                Surface(
-                    onClick = { onSelectTab(tab) },
-                    shape = CircleShape,
-                    color = if (active) LumGold else CardSurface,
-                    border = if (active) null else BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier.testTag("library_tab_${tab.name.lowercase()}")
-                ) {
-                    Text(
-                        text = if (countBadge > 0) "${tab.label} ($countBadge)" else tab.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                        ),
-                        color = if (active) Color.White else TextPrimary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
-                    )
+        if (showLibraryTabs) {
+            val visibleTabs = remember {
+                listOf(LibraryTab.WATCHLIST, LibraryTab.CONTINUE, LibraryTab.HISTORY)
+            }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(visibleTabs) { tab ->
+                    val active = tab == selectedTab
+                    val countBadge = when (tab) {
+                        LibraryTab.WATCHLIST -> (watchlistState as? UiState.Success)?.data?.size ?: 0
+                        LibraryTab.DOWNLOADS -> downloads.size
+                        LibraryTab.CONTINUE -> continueWatching.size
+                        LibraryTab.HISTORY -> (watchHistoryState as? UiState.Success)?.data?.size ?: 0
+                    }
+                    Surface(
+                        onClick = { onSelectTab(tab) },
+                        shape = CircleShape,
+                        color = if (active) LumGold else CardSurface,
+                        border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier.testTag("library_tab_${tab.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = if (countBadge > 0) "${tab.label} ($countBadge)" else tab.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (active) Color.White else TextPrimary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                        )
+                    }
                 }
             }
         }
@@ -205,7 +232,9 @@ fun MyListScreen(
                             EmptyLibraryState(
                                 icon = Icons.Rounded.BookmarkBorder,
                                 title = "My List is Empty",
-                                subtitle = "Bookmark films or series to watch later."
+                                subtitle = "Bookmark films or series to watch later.",
+                                actionLabel = "Explore Content",
+                                onActionClick = onExploreContent
                             )
                         } else {
                             val uniqueWatchlist = remember(watchlistState.data) {
@@ -221,11 +250,35 @@ fun MyListScreen(
                                 items(uniqueWatchlist, key = { it.id }) { saved ->
                                     val media = saved.toMediaItem()
                                     val transitionKey = "poster_watchlist_${media.mediaKey}"
-                                    PosterCard(
-                                        media = media,
-                                        transitionKey = transitionKey,
-                                        onClick = { onOpenDetails(media, transitionKey) }
-                                    )
+                                    Box {
+                                        PosterCard(
+                                            media = media,
+                                            transitionKey = transitionKey,
+                                            onClick = { onOpenDetails(media, transitionKey) }
+                                        )
+                                        IconButton(
+                                            onClick = { onRemoveWatchlist(media) },
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(48.dp)
+                                                .testTag("remove_watchlist_${media.mediaKey}")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .background(ObsidianBlack.copy(alpha = 0.80f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Remove ${media.title} from Watchlist",
+                                                    tint = TextPrimary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -238,21 +291,43 @@ fun MyListScreen(
                     EmptyLibraryState(
                         icon = Icons.Rounded.DownloadDone,
                         title = "No Downloads Yet",
-                        subtitle = "Save any movie, web series, or anime in 360p–4K with your preferred audio."
+                        subtitle = if (availableStorageBytes > 0L) {
+                            "Offline downloads appear here · Free space: ${DownloadRecord.formatBytes(availableStorageBytes)}"
+                        } else {
+                            "Offline and Nxsha downloads appear here."
+                        },
+                        actionLabel = "Explore Content",
+                        onActionClick = onExploreContent
                     )
                 } else {
-                    val activeTransfers = remember(downloads) {
-                        downloads.filter { rec ->
-                            rec.state in setOf(
-                                DownloadState.DOWNLOADING,
-                                DownloadState.QUEUED,
-                                DownloadState.PAUSED,
-                                DownloadState.FAILED
-                            )
+                    val filteredDownloads = remember(downloads, selectedDownloadFilter) {
+                        when (selectedDownloadFilter) {
+                            DownloadStatusFilter.ALL -> downloads
+                            DownloadStatusFilter.DOWNLOADING -> downloads.filter {
+                                it.state == DownloadState.DOWNLOADING ||
+                                    it.state == DownloadState.QUEUED ||
+                                    it.state == DownloadState.PAUSED
+                            }
+                            DownloadStatusFilter.COMPLETED -> downloads.filter { it.state == DownloadState.COMPLETED }
+                            DownloadStatusFilter.FAILED -> downloads.filter {
+                                it.state == DownloadState.FAILED || it.state == DownloadState.EXTERNAL_LINK
+                            }
                         }
                     }
-                    val completedSeriesGroups = remember(downloads) {
-                        downloads
+                    val downloadingTransfers = remember(filteredDownloads) {
+                        filteredDownloads.filter { rec ->
+                            rec.state == DownloadState.DOWNLOADING ||
+                                rec.state == DownloadState.QUEUED ||
+                                rec.state == DownloadState.PAUSED
+                        }
+                    }
+                    val failedTransfers = remember(filteredDownloads) {
+                        filteredDownloads.filter { rec ->
+                            rec.state == DownloadState.FAILED || rec.state == DownloadState.EXTERNAL_LINK
+                        }
+                    }
+                    val completedSeriesGroups = remember(filteredDownloads) {
+                        filteredDownloads
                             .filter { rec ->
                                 rec.state == DownloadState.COMPLETED &&
                                     (rec.seasonNumber > 0 || rec.episodeNumber > 0 || rec.mediaType.equals("series", ignoreCase = true))
@@ -267,16 +342,16 @@ fun MyListScreen(
                                 groupKey to sortedEpisodes
                             }
                     }
-                    val completedMovies = remember(downloads) {
-                        downloads.filter { rec ->
+                    val completedMovies = remember(filteredDownloads) {
+                        filteredDownloads.filter { rec ->
                             rec.state == DownloadState.COMPLETED &&
                                 rec.seasonNumber <= 0 &&
                                 rec.episodeNumber <= 0 &&
                                 !rec.mediaType.equals("series", ignoreCase = true)
                         }
                     }
-                    val totalSpeedBps = remember(activeTransfers) {
-                        activeTransfers.filter { it.state == DownloadState.DOWNLOADING }.sumOf { it.speedBytesPerSec }
+                    val totalSpeedBps = remember(downloads) {
+                        downloads.filter { it.state == DownloadState.DOWNLOADING }.sumOf { it.speedBytesPerSec }
                     }
                     val totalSavedBytes = remember(downloads) {
                         downloads.sumOf { rec ->
@@ -292,31 +367,46 @@ fun MyListScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            LazyRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Surface(
-                                    color = CardSurface,
-                                    shape = CircleShape,
-                                    border = BorderStroke(1.dp, SubtleBorder)
-                                ) {
-                                    Text(
-                                        text = buildString {
-                                            append("${downloads.size} item${if (downloads.size == 1) "" else "s"}")
-                                            if (totalSavedBytes >= 1_048_576L) {
-                                                val mb = totalSavedBytes / 1_048_576.0
-                                                if (mb >= 1024.0) {
-                                                    append(String.format(java.util.Locale.US, " · %.2f GB", mb / 1024.0))
-                                                } else {
-                                                    append(String.format(java.util.Locale.US, " · %.0f MB", mb))
+                                item {
+                                    Surface(
+                                        color = CardSurface,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, SubtleBorder)
+                                    ) {
+                                        Text(
+                                            text = buildString {
+                                                append("${downloads.size} item${if (downloads.size == 1) "" else "s"}")
+                                                if (totalSavedBytes > 0L) {
+                                                    append(" · ${DownloadRecord.formatBytes(totalSavedBytes)}")
                                                 }
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = TextSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TextSecondary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                                if (availableStorageBytes > 0L) {
+                                    item {
+                                        Surface(
+                                            color = CardSurface,
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, SubtleBorder),
+                                            modifier = Modifier.testTag("downloads_available_storage_badge")
+                                        ) {
+                                            Text(
+                                                text = "Free: ${DownloadRecord.formatBytes(availableStorageBytes)}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = TextPrimary,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 if (totalSpeedBps > 0L) {
                                     val speedChip = when {
@@ -324,159 +414,229 @@ fun MyListScreen(
                                         totalSpeedBps >= 1_024L -> "${totalSpeedBps / 1_024L} KB/s"
                                         else -> "${totalSpeedBps} B/s"
                                     }
-                                    Surface(
-                                        color = LumGold.copy(alpha = 0.16f),
-                                        shape = CircleShape,
-                                        border = BorderStroke(1.dp, LumGold.copy(alpha = 0.45f))
-                                    ) {
-                                        Text(
-                                            text = speedChip,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = LumYellow,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            TextButton(
-                                onClick = onClearDownloads,
-                                modifier = Modifier.testTag("clear_downloads_button")
-                            ) {
-                                Text("Clear Downloads", color = LumGold)
-                            }
-                        }
-
-                        LazyColumn(
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            if (activeTransfers.isNotEmpty()) {
-                                item(key = "header_active_transfers") {
-                                    Text(
-                                        text = "Active Transfers (${activeTransfers.size})",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = LumYellow,
-                                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                                    )
-                                }
-                                items(activeTransfers, key = { it.id }) { item ->
-                                    DownloadRowCard(
-                                        record = item,
-                                        onOpenClick = { onOpenDownload(item) },
-                                        onCopyClick = { onCopyDownloadLink(item) },
-                                        onPauseClick = { onPauseDownload(item) },
-                                        onResumeClick = { onResumeDownload(item) },
-                                        onRetryClick = { onRetryDownload(item) },
-                                        onCancelClick = { onCancelDownload(item) },
-                                        onDeleteClick = { onRemoveDownload(item) }
-                                    )
-                                }
-                            }
-
-                            if (completedSeriesGroups.isNotEmpty()) {
-                                item(key = "header_series_downloads") {
-                                    Text(
-                                        text = "Series (${completedSeriesGroups.size})",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = TextSecondary,
-                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                                    )
-                                }
-                                completedSeriesGroups.forEach { (groupKey, episodes) ->
-                                    val firstEp = episodes.first()
-                                    val seasonsMap = episodes.groupBy { it.seasonNumber.coerceAtLeast(1) }.toSortedMap()
-                                    item(key = "series_header_$groupKey") {
+                                    item {
                                         Surface(
-                                            color = ElevatedSurface.copy(alpha = 0.65f),
-                                            shape = RoundedCornerShape(14.dp),
-                                            border = BorderStroke(1.dp, SubtleBorder),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("download_series_group_$groupKey")
+                                            color = LumGold.copy(alpha = 0.16f),
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, LumGold.copy(alpha = 0.45f))
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = firstEp.title,
-                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                        color = TextPrimary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = "${seasonsMap.size} Season${if (seasonsMap.size == 1) "" else "s"} · ${episodes.size} Episode${if (episodes.size == 1) "" else "s"}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = LumYellow
-                                                    )
-                                                }
-                                                Surface(
-                                                    color = SuccessGreen.copy(alpha = 0.16f),
-                                                    shape = CircleShape
-                                                ) {
-                                                    Text(
-                                                        text = "Ready Offline",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                        color = SuccessGreen,
-                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    seasonsMap.forEach { (seasonNum, seasonEps) ->
-                                        if (seasonsMap.size > 1) {
-                                            item(key = "series_${groupKey}_season_$seasonNum") {
-                                                Text(
-                                                    text = "Season $seasonNum",
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                    color = LumYellow,
-                                                    modifier = Modifier.padding(start = 6.dp, top = 2.dp)
-                                                )
-                                            }
-                                        }
-                                        items(seasonEps, key = { it.id }) { epRecord ->
-                                            DownloadRowCard(
-                                                record = epRecord,
-                                                onOpenClick = { onOpenDownload(epRecord) },
-                                                onCopyClick = { onCopyDownloadLink(epRecord) },
-                                                onPauseClick = { onPauseDownload(epRecord) },
-                                                onResumeClick = { onResumeDownload(epRecord) },
-                                                onRetryClick = { onRetryDownload(epRecord) },
-                                                onCancelClick = { onCancelDownload(epRecord) },
-                                                onDeleteClick = { onRemoveDownload(epRecord) }
+                                            Text(
+                                                text = speedChip,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = LumYellow,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                             )
                                         }
                                     }
                                 }
                             }
+                            TextButton(
+                                onClick = { showClearDownloadsConfirm = true },
+                                modifier = Modifier.testTag("clear_downloads_button")
+                            ) {
+                                Text("Clear All", color = LumGold)
+                            }
+                        }
 
-                            if (completedMovies.isNotEmpty()) {
-                                if (activeTransfers.isNotEmpty() || completedSeriesGroups.isNotEmpty()) {
-                                    item(key = "header_movies_downloads") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(DownloadStatusFilter.entries) { filter ->
+                                val active = filter == selectedDownloadFilter
+                                val filterCount = when (filter) {
+                                    DownloadStatusFilter.ALL -> downloads.size
+                                    DownloadStatusFilter.DOWNLOADING -> downloads.count {
+                                        it.state == DownloadState.DOWNLOADING ||
+                                            it.state == DownloadState.QUEUED ||
+                                            it.state == DownloadState.PAUSED
+                                    }
+                                    DownloadStatusFilter.COMPLETED -> downloads.count { it.state == DownloadState.COMPLETED }
+                                    DownloadStatusFilter.FAILED -> downloads.count {
+                                        it.state == DownloadState.FAILED || it.state == DownloadState.EXTERNAL_LINK
+                                    }
+                                }
+                                Surface(
+                                    onClick = { selectedDownloadFilter = filter },
+                                    shape = CircleShape,
+                                    color = if (active) LumGold else CardSurface,
+                                    border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                                    modifier = Modifier.testTag("download_filter_${filter.name.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = if (filterCount > 0) "${filter.label} ($filterCount)" else filter.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (active) Color.White else TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (filteredDownloads.isEmpty()) {
+                            EmptyLibraryState(
+                                icon = Icons.Rounded.DownloadDone,
+                                title = "No ${selectedDownloadFilter.label} Downloads",
+                                subtitle = "Switch filter above to view your other saved or active downloads."
+                            )
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                if (downloadingTransfers.isNotEmpty()) {
+                                    item(key = "header_downloading_section") {
                                         Text(
-                                            text = "Movies (${completedMovies.size})",
+                                            text = "Downloading (${downloadingTransfers.size})",
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = TextSecondary,
-                                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                            color = LumYellow,
+                                            modifier = Modifier
+                                                .padding(top = 4.dp, bottom = 2.dp)
+                                                .testTag("downloads_section_downloading")
+                                        )
+                                    }
+                                    items(downloadingTransfers, key = { it.id }) { item ->
+                                        DownloadRowCard(
+                                            record = item,
+                                            onOpenClick = { onOpenDownload(item) },
+                                            onCopyClick = { onCopyDownloadLink(item) },
+                                            onPauseClick = { onPauseDownload(item) },
+                                            onResumeClick = { onResumeDownload(item) },
+                                            onRetryClick = { onRetryDownload(item) },
+                                            onCancelClick = { onCancelDownload(item) },
+                                            onDeleteClick = { pendingDeleteDownload = item }
                                         )
                                     }
                                 }
-                                items(completedMovies, key = { it.id }) { item ->
-                                    DownloadRowCard(
-                                        record = item,
-                                        onOpenClick = { onOpenDownload(item) },
-                                        onCopyClick = { onCopyDownloadLink(item) },
-                                        onPauseClick = { onPauseDownload(item) },
-                                        onResumeClick = { onResumeDownload(item) },
-                                        onRetryClick = { onRetryDownload(item) },
-                                        onCancelClick = { onCancelDownload(item) },
-                                        onDeleteClick = { onRemoveDownload(item) }
-                                    )
+
+                                val totalCompletedCount = completedMovies.size + completedSeriesGroups.sumOf { it.second.size }
+                                if (totalCompletedCount > 0) {
+                                    item(key = "header_completed_section") {
+                                        Text(
+                                            text = "Completed ($totalCompletedCount)",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = SuccessGreen,
+                                            modifier = Modifier
+                                                .padding(top = 6.dp, bottom = 2.dp)
+                                                .testTag("downloads_section_completed")
+                                        )
+                                    }
+                                }
+
+                                if (completedSeriesGroups.isNotEmpty()) {
+                                    completedSeriesGroups.forEach { (groupKey, episodes) ->
+                                        val firstEp = episodes.first()
+                                        val seasonsMap = episodes.groupBy { it.seasonNumber.coerceAtLeast(1) }.toSortedMap()
+                                        item(key = "series_header_$groupKey") {
+                                            Surface(
+                                                color = ElevatedSurface.copy(alpha = 0.65f),
+                                                shape = RoundedCornerShape(14.dp),
+                                                border = BorderStroke(1.dp, SubtleBorder),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("download_series_group_$groupKey")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = firstEp.title,
+                                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = TextPrimary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "${seasonsMap.size} Season${if (seasonsMap.size == 1) "" else "s"} · ${episodes.size} Episode${if (episodes.size == 1) "" else "s"}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = LumYellow
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        color = SuccessGreen.copy(alpha = 0.16f),
+                                                        shape = CircleShape
+                                                    ) {
+                                                        Text(
+                                                            text = "Ready Offline",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = SuccessGreen,
+                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        seasonsMap.forEach { (seasonNum, seasonEps) ->
+                                            if (seasonsMap.size > 1) {
+                                                item(key = "series_${groupKey}_season_$seasonNum") {
+                                                    Text(
+                                                        text = "Season $seasonNum",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                        color = LumYellow,
+                                                        modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            items(seasonEps, key = { it.id }) { epRecord ->
+                                                DownloadRowCard(
+                                                    record = epRecord,
+                                                    onOpenClick = { onOpenDownload(epRecord) },
+                                                    onCopyClick = { onCopyDownloadLink(epRecord) },
+                                                    onPauseClick = { onPauseDownload(epRecord) },
+                                                    onResumeClick = { onResumeDownload(epRecord) },
+                                                    onRetryClick = { onRetryDownload(epRecord) },
+                                                    onCancelClick = { onCancelDownload(epRecord) },
+                                                    onDeleteClick = { pendingDeleteDownload = epRecord }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (completedMovies.isNotEmpty()) {
+                                    items(completedMovies, key = { it.id }) { item ->
+                                        DownloadRowCard(
+                                            record = item,
+                                            onOpenClick = { onOpenDownload(item) },
+                                            onCopyClick = { onCopyDownloadLink(item) },
+                                            onPauseClick = { onPauseDownload(item) },
+                                            onResumeClick = { onResumeDownload(item) },
+                                            onRetryClick = { onRetryDownload(item) },
+                                            onCancelClick = { onCancelDownload(item) },
+                                            onDeleteClick = { pendingDeleteDownload = item }
+                                        )
+                                    }
+                                }
+
+                                if (failedTransfers.isNotEmpty()) {
+                                    item(key = "header_failed_section") {
+                                        Text(
+                                            text = "Failed (${failedTransfers.size})",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = ErrorCrimson,
+                                            modifier = Modifier
+                                                .padding(top = 6.dp, bottom = 2.dp)
+                                                .testTag("downloads_section_failed")
+                                        )
+                                    }
+                                    items(failedTransfers, key = { it.id }) { item ->
+                                        DownloadRowCard(
+                                            record = item,
+                                            onOpenClick = { onOpenDownload(item) },
+                                            onCopyClick = { onCopyDownloadLink(item) },
+                                            onPauseClick = { onPauseDownload(item) },
+                                            onResumeClick = { onResumeDownload(item) },
+                                            onRetryClick = { onRetryDownload(item) },
+                                            onCancelClick = { onCancelDownload(item) },
+                                            onDeleteClick = { pendingDeleteDownload = item }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -489,7 +649,9 @@ fun MyListScreen(
                     EmptyLibraryState(
                         icon = Icons.Rounded.PlayArrow,
                         title = "Nothing in Progress",
-                        subtitle = "Paused movies and episodes appear here."
+                        subtitle = "Paused movies and episodes appear here.",
+                        actionLabel = "Explore Content",
+                        onActionClick = onExploreContent
                     )
                 } else {
                     val uniqueContinue = remember(continueWatching) {
@@ -523,7 +685,9 @@ fun MyListScreen(
                             EmptyLibraryState(
                                 icon = Icons.Rounded.History,
                                 title = "No Watch History",
-                                subtitle = "Recently watched titles show up here."
+                                subtitle = "Recently watched titles show up here.",
+                                actionLabel = "Explore Content",
+                                onActionClick = onExploreContent
                             )
                         } else {
                             Column(modifier = Modifier.fillMaxSize()) {
@@ -562,6 +726,73 @@ fun MyListScreen(
                 }
             }
         }
+    }
+
+    val recordToDelete = pendingDeleteDownload
+    if (recordToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteDownload = null },
+            containerColor = CardSurface,
+            title = {
+                Text("Delete downloaded file?", color = TextPrimary)
+            },
+            text = {
+                Text(
+                    text = "Remove \"${recordToDelete.title}\" (${recordToDelete.resolution}) and delete its saved media file from device storage?",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveDownload(recordToDelete)
+                        pendingDeleteDownload = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorCrimson, contentColor = Color.White),
+                    modifier = Modifier.testTag("confirm_delete_download_button")
+                ) {
+                    Text("Delete File")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteDownload = null }) {
+                    Text("Keep", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showClearDownloadsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearDownloadsConfirm = false },
+            containerColor = CardSurface,
+            title = {
+                Text("Clear all downloads?", color = TextPrimary)
+            },
+            text = {
+                Text(
+                    text = "Cancel active transfers and delete all offline files stored by LUMTV?",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearDownloads()
+                        showClearDownloadsConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorCrimson, contentColor = Color.White),
+                    modifier = Modifier.testTag("confirm_clear_downloads_button")
+                ) {
+                    Text("Clear All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDownloadsConfirm = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -602,7 +833,7 @@ private fun HistoryRowCard(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(3.dp),
+                        .height(4.dp),
                     color = LumGold,
                     trackColor = Color.White.copy(alpha = 0.25f)
                 )
@@ -617,16 +848,22 @@ private fun HistoryRowCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(3.dp))
+                val pct = (item.progressFraction * 100f).toInt().coerceIn(0, 100)
                 val detail = buildString {
                     if (item.seasonNumber > 0 && item.episodeNumber > 0) {
                         append("S${item.seasonNumber} E${item.episodeNumber}")
                         if (item.episodeTitle.isNotBlank()) append(" · ${item.episodeTitle}")
+                        if (!item.completed && pct > 0) append(" · $pct% watched")
                     } else if (item.completed) {
-                        append("Watched")
-                    } else if (item.remainingMinutes > 0) {
-                        append("${item.remainingMinutes}m left")
+                        append("Completed")
                     } else {
-                        append("Resume")
+                        if (pct > 0) append("$pct% watched")
+                        if (item.remainingMinutes > 0) {
+                            if (isNotEmpty()) append(" · ")
+                            append("${item.remainingMinutes}m left")
+                        } else if (isEmpty()) {
+                            append("Resume")
+                        }
                     }
                 }
                 Text(
@@ -767,16 +1004,31 @@ private fun DownloadRowCard(
                                 )
                             }
                         }
-                        if (record.formattedFileSize.isNotBlank()) {
-                            Text(
-                                text = record.formattedFileSize,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (record.providerName.isNotBlank()) {
+                                Surface(
+                                    color = ElevatedSurface,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(0.5.dp, SubtleBorder)
+                                ) {
+                                    Text(
+                                        text = record.providerName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LumYellow,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (record.formattedFileSize.isNotBlank()) {
+                                Text(
+                                    text = record.formattedFileSize,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                    }
                     val showStoragePill = record.storageTarget != com.example.model.DownloadStorageTarget.APP_PRIVATE
                     val showYieldingPill = record.isThrottledForPlayback && record.state == DownloadState.DOWNLOADING
                     if (showStoragePill || showYieldingPill) {
@@ -947,7 +1199,9 @@ private fun DownloadRowCard(
 private fun EmptyLibraryState(
     icon: ImageVector,
     title: String,
-    subtitle: String
+    subtitle: String,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null
 ) {
     Box(
         modifier = Modifier
@@ -983,6 +1237,25 @@ private fun EmptyLibraryState(
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary
             )
+            if (!actionLabel.isNullOrBlank() && onActionClick != null) {
+                Spacer(modifier = Modifier.height(18.dp))
+                Button(
+                    onClick = onActionClick,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LumGold,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("empty_explore_button")
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
         }
     }
 }

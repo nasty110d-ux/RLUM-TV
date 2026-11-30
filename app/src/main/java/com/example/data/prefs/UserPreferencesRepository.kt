@@ -5,6 +5,8 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.playback.NxshaProvider
+import com.example.model.AudioLanguageResolver
 import com.example.model.DownloadStorageTarget
 import com.example.model.MediaItem
 import com.example.model.MediaType
@@ -14,16 +16,17 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Context.lumTvPrefsStore by preferencesDataStore(name = "lumtv_preferences")
+private val Context.dataStore by preferencesDataStore(name = "lumtv_preferences")
 
-class UserPreferencesRepository(context: Context) {
+class UserPreferencesRepository(private val context: Context) {
 
-    private val appContext = context.applicationContext
-
-    private val autoPlayKey = booleanPreferencesKey("auto_play_next_episode")
-    private val preferredAudioLangKey = stringPreferencesKey("preferred_audio_language")
-    private val preferredStreamQualityKey = stringPreferencesKey("preferred_stream_quality")
-    private val dataSaverEnabledKey = booleanPreferencesKey("data_saver_enabled")
+    private val autoPlayNextKey = booleanPreferencesKey("auto_play_next_episode")
+    private val autoAudioSelectionKey = booleanPreferencesKey("auto_audio_selection_enabled")
+    private val preferredAudioKey = stringPreferencesKey("preferred_audio_language")
+    private val fallbackAudioKey = stringPreferencesKey("fallback_audio_language")
+    private val preferredSubtitleKey = stringPreferencesKey("preferred_subtitle_language")
+    private val preferredQualityKey = stringPreferencesKey("preferred_stream_quality")
+    private val dataSaverKey = booleanPreferencesKey("data_saver_enabled")
     private val preferredMaxQualityKey = stringPreferencesKey("preferred_max_quality")
     private val autoSourceSelectionKey = booleanPreferencesKey("auto_source_selection")
     private val autoProviderFallbackKey = booleanPreferencesKey("auto_provider_fallback")
@@ -34,40 +37,48 @@ class UserPreferencesRepository(context: Context) {
     private val downloadStorageTargetKey = stringPreferencesKey("download_storage_target")
     private val watchmodeEnabledKey = booleanPreferencesKey("watchmode_enabled")
     private val preferredProviderKey = stringPreferencesKey("preferred_provider")
-    private val subtitlesDefaultEnabledKey = booleanPreferencesKey("subtitles_default_enabled")
+    private val preferredNxshaServerKey = stringPreferencesKey("preferred_nxsha_server")
+    private val nxshaOneServerOnlyKey = booleanPreferencesKey("nxsha_one_server_only")
+    private val nxshaDisableDownloadButtonKey = booleanPreferencesKey("nxsha_disable_dl_button")
+    private val nxshaDisableAppAdKey = booleanPreferencesKey("nxsha_disable_app_ad")
+    private val subtitlesDefaultKey = booleanPreferencesKey("subtitles_default_enabled")
     private val darkThemeModeKey = stringPreferencesKey("dark_theme_mode")
-    private val recentSearchesKey = stringPreferencesKey("recent_searches_json")
-    private val recentSearchedItemsKey = stringPreferencesKey("recent_searched_items_json")
+    private val recentSearchesKey = stringPreferencesKey("recent_searches_delimited")
+    private val recentSearchedItemsJsonKey = stringPreferencesKey("recent_searched_items_json")
 
-    val preferences: Flow<UserPreferences> = appContext.lumTvPrefsStore.data.map { prefs ->
-        val searches = decodeRecentSearches(prefs[recentSearchesKey])
-        val recentItems = decodeRecentItems(prefs[recentSearchedItemsKey])
-
-        val rawPriority = prefs[preferredServerPriorityKey]
-        val normalizedPriority = when {
-            rawPriority.isNullOrBlank() ||
-                rawPriority == "nxsha_first" ||
-                rawPriority == "movix_first" -> com.example.data.playback.PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST
-            else -> rawPriority
+    val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
+        val rawSearches = prefs[recentSearchesKey].orEmpty()
+        val searches = if (rawSearches.isBlank()) {
+            emptyList()
+        } else {
+            rawSearches.split("||").map { it.trim() }.filter { it.isNotEmpty() }
         }
+        val rawItemsJson = prefs[recentSearchedItemsJsonKey].orEmpty()
+        val recentItems = decodeRecentMediaItems(rawItemsJson).filter { it.hasNxshaPlayableId }
 
         UserPreferences(
-            autoPlayNextEpisode = prefs[autoPlayKey] ?: true,
-            preferredAudioLanguage = prefs[preferredAudioLangKey] ?: "hi",
-            fallbackAudioLanguage = "en",
-            preferredStreamQuality = prefs[preferredStreamQualityKey] ?: "Auto",
-            dataSaverEnabled = prefs[dataSaverEnabledKey] ?: true,
-            preferredMaxQuality = prefs[preferredMaxQualityKey] ?: "480p",
+            autoPlayNextEpisode = prefs[autoPlayNextKey] ?: true,
+            autoAudioSelectionEnabled = prefs[autoAudioSelectionKey] ?: true,
+            preferredAudioLanguage = prefs[preferredAudioKey] ?: "hi",
+            fallbackAudioLanguage = prefs[fallbackAudioKey] ?: "en",
+            preferredSubtitleLanguage = prefs[preferredSubtitleKey] ?: "en",
+            preferredStreamQuality = prefs[preferredQualityKey] ?: "480p",
+            dataSaverEnabled = prefs[dataSaverKey] ?: false,
+            preferredMaxQuality = prefs[preferredMaxQualityKey] ?: "1080p",
             autoSourceSelection = prefs[autoSourceSelectionKey] ?: true,
             autoProviderFallback = prefs[autoProviderFallbackKey] ?: true,
-            preferredServerPriority = normalizedPriority,
+            preferredServerPriority = prefs[preferredServerPriorityKey] ?: "auto_hindi_first",
             pipEnabledByDefault = prefs[pipEnabledKey] ?: true,
             guestAvatarId = prefs[guestAvatarKey] ?: "cyber_fox",
             guestModeEnabled = prefs[guestModeKey] ?: false,
             downloadStorageTarget = DownloadStorageTarget.fromWire(prefs[downloadStorageTargetKey]),
             watchmodeEnabled = prefs[watchmodeEnabledKey] ?: false,
-            preferredProvider = "nxsha",
-            subtitlesDefaultEnabled = prefs[subtitlesDefaultEnabledKey] ?: false,
+            preferredProvider = NxshaProvider.PROVIDER_ID,
+            preferredNxshaServer = prefs[preferredNxshaServerKey] ?: "",
+            nxshaOneServerOnly = prefs[nxshaOneServerOnlyKey] ?: false,
+            nxshaDisableDownloadButton = prefs[nxshaDisableDownloadButtonKey] ?: true,
+            nxshaDisableAppAd = prefs[nxshaDisableAppAdKey] ?: true,
+            subtitlesDefaultEnabled = prefs[subtitlesDefaultKey] ?: true,
             darkThemeMode = prefs[darkThemeModeKey] ?: "dark",
             recentSearches = searches,
             recentSearchedItems = recentItems
@@ -75,185 +86,203 @@ class UserPreferencesRepository(context: Context) {
     }
 
     suspend fun setAutoPlayNextEpisode(enabled: Boolean) {
-        appContext.lumTvPrefsStore.edit { it[autoPlayKey] = enabled }
+        context.dataStore.edit { it[autoPlayNextKey] = enabled }
+    }
+
+    suspend fun setAutoAudioSelectionEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[autoAudioSelectionKey] = enabled }
     }
 
     suspend fun setPreferredAudioLanguage(langCode: String) {
-        appContext.lumTvPrefsStore.edit { it[preferredAudioLangKey] = langCode }
+        context.dataStore.edit { it[preferredAudioKey] = langCode }
+    }
+
+    suspend fun setPreferredSubtitleLanguage(langCode: String) {
+        context.dataStore.edit { it[preferredSubtitleKey] = langCode }
     }
 
     suspend fun setPreferredStreamQuality(quality: String) {
-        appContext.lumTvPrefsStore.edit { it[preferredStreamQualityKey] = quality }
+        context.dataStore.edit { it[preferredQualityKey] = quality }
     }
 
     suspend fun setDataSaverEnabled(enabled: Boolean) {
-        appContext.lumTvPrefsStore.edit { it[dataSaverEnabledKey] = enabled }
+        context.dataStore.edit { it[dataSaverKey] = enabled }
     }
 
     suspend fun setPreferredMaxQuality(maxQuality: String) {
-        appContext.lumTvPrefsStore.edit { it[preferredMaxQualityKey] = maxQuality }
+        context.dataStore.edit { it[preferredMaxQualityKey] = maxQuality }
     }
 
     suspend fun setAutoSourceSelection(enabled: Boolean) {
-        appContext.lumTvPrefsStore.edit { it[autoSourceSelectionKey] = enabled }
+        context.dataStore.edit { it[autoSourceSelectionKey] = enabled }
     }
 
     suspend fun setAutoProviderFallback(enabled: Boolean) {
-        appContext.lumTvPrefsStore.edit { it[autoProviderFallbackKey] = enabled }
+        context.dataStore.edit { it[autoProviderFallbackKey] = enabled }
     }
 
     suspend fun setPreferredServerPriority(priority: String) {
-        appContext.lumTvPrefsStore.edit { it[preferredServerPriorityKey] = priority }
+        context.dataStore.edit { it[preferredServerPriorityKey] = priority }
     }
 
     suspend fun setPipEnabledByDefault(enabled: Boolean) {
-        appContext.lumTvPrefsStore.edit { it[pipEnabledKey] = enabled }
+        context.dataStore.edit { it[pipEnabledKey] = enabled }
     }
 
     suspend fun setGuestAvatarId(avatarId: String) {
-        appContext.lumTvPrefsStore.edit { it[guestAvatarKey] = avatarId }
+        context.dataStore.edit { it[guestAvatarKey] = avatarId }
     }
 
     suspend fun setGuestModeEnabled(enabled: Boolean) {
-        appContext.lumTvPrefsStore.edit { it[guestModeKey] = enabled }
+        context.dataStore.edit { it[guestModeKey] = enabled }
     }
 
     suspend fun setDownloadStorageTarget(target: DownloadStorageTarget) {
-        appContext.lumTvPrefsStore.edit { it[downloadStorageTargetKey] = target.name }
+        context.dataStore.edit { it[downloadStorageTargetKey] = target.name }
     }
 
     suspend fun setWatchmodeEnabled(enabled: Boolean) {
-        appContext.lumTvPrefsStore.edit { it[watchmodeEnabledKey] = enabled }
+        context.dataStore.edit { it[watchmodeEnabledKey] = enabled }
     }
 
-    suspend fun setPreferredProvider(provider: String) {
-        appContext.lumTvPrefsStore.edit { it[preferredProviderKey] = provider.lowercase() }
+    suspend fun setPreferredProvider(@Suppress("UNUSED_PARAMETER") providerId: String) {
+        context.dataStore.edit { it[preferredProviderKey] = NxshaProvider.PROVIDER_ID }
     }
 
-    suspend fun setSubtitlesDefaultEnabled(enabled: Boolean) {
-        appContext.lumTvPrefsStore.edit { it[subtitlesDefaultEnabledKey] = enabled }
+    suspend fun setPreferredNxshaServer(server: String) {
+        context.dataStore.edit { it[preferredNxshaServerKey] = server.trim() }
     }
 
-    suspend fun setDarkThemeMode(mode: String) {
-        appContext.lumTvPrefsStore.edit { it[darkThemeModeKey] = mode.lowercase() }
+    suspend fun setNxshaOneServerOnly(enabled: Boolean) {
+        context.dataStore.edit { it[nxshaOneServerOnlyKey] = enabled }
+    }
+
+    suspend fun setNxshaDisableDownloadButton(disabled: Boolean) {
+        context.dataStore.edit { it[nxshaDisableDownloadButtonKey] = disabled }
+    }
+
+    suspend fun setNxshaDisableAppAd(disabled: Boolean) {
+        context.dataStore.edit { it[nxshaDisableAppAdKey] = disabled }
     }
 
     suspend fun addRecentSearch(query: String) {
         val clean = query.trim()
-        if (clean.length < 2) return
-        appContext.lumTvPrefsStore.edit { prefs ->
-            val current = decodeRecentSearches(prefs[recentSearchesKey])
-            val updated = (listOf(clean) + current.filterNot { it.equals(clean, true) }).take(8)
-            prefs[recentSearchesKey] = JSONArray(updated).toString()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[recentSearchesKey].orEmpty()
+                .split("||")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(clean, ignoreCase = true) }
+            val updated = (listOf(clean) + current).take(12)
+            prefs[recentSearchesKey] = updated.joinToString("||")
         }
     }
 
     suspend fun removeRecentSearch(query: String) {
-        appContext.lumTvPrefsStore.edit { prefs ->
-            val current = decodeRecentSearches(prefs[recentSearchesKey])
-            val updated = current.filterNot { it.equals(query, ignoreCase = true) }
-            prefs[recentSearchesKey] = JSONArray(updated).toString()
+        context.dataStore.edit { prefs ->
+            val current = prefs[recentSearchesKey].orEmpty()
+                .split("||")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(query.trim(), ignoreCase = true) }
+            prefs[recentSearchesKey] = current.joinToString("||")
         }
     }
 
     suspend fun clearRecentSearches() {
-        appContext.lumTvPrefsStore.edit { it[recentSearchesKey] = "[]" }
+        context.dataStore.edit { prefs ->
+            prefs.remove(recentSearchesKey)
+        }
     }
 
     suspend fun addRecentSearchedMedia(item: MediaItem) {
-        if (item.id.isBlank() || item.title.isBlank()) return
-        appContext.lumTvPrefsStore.edit { prefs ->
-            val current = decodeRecentItems(prefs[recentSearchedItemsKey])
-            val updated = (listOf(item) + current.filterNot { it.mediaKey == item.mediaKey }).take(12)
-            prefs[recentSearchedItemsKey] = encodeRecentItems(updated)
+        if (!item.hasNxshaPlayableId) return
+        context.dataStore.edit { prefs ->
+            val existing = decodeRecentMediaItems(prefs[recentSearchedItemsJsonKey].orEmpty())
+                .filterNot { it.mediaKey == item.mediaKey }
+            val updated = (listOf(item) + existing).take(16)
+            prefs[recentSearchedItemsJsonKey] = encodeRecentMediaItems(updated)
         }
     }
 
     suspend fun removeRecentSearchedMedia(mediaKey: String) {
-        appContext.lumTvPrefsStore.edit { prefs ->
-            val current = decodeRecentItems(prefs[recentSearchedItemsKey])
-            val updated = current.filterNot { it.mediaKey == mediaKey }
-            prefs[recentSearchedItemsKey] = encodeRecentItems(updated)
+        context.dataStore.edit { prefs ->
+            val existing = decodeRecentMediaItems(prefs[recentSearchedItemsJsonKey].orEmpty())
+                .filterNot { it.mediaKey == mediaKey }
+            prefs[recentSearchedItemsJsonKey] = encodeRecentMediaItems(existing)
         }
     }
 
     suspend fun clearRecentSearchedMedia() {
-        appContext.lumTvPrefsStore.edit { it[recentSearchedItemsKey] = "[]" }
+        context.dataStore.edit { prefs ->
+            prefs.remove(recentSearchedItemsJsonKey)
+        }
     }
 
-    private fun decodeRecentSearches(raw: String?): List<String> = runCatching {
-        if (raw.isNullOrBlank()) emptyList()
-        else {
-            val arr = JSONArray(raw)
-            List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
-        }
-    }.getOrDefault(emptyList())
-
-    private fun decodeRecentItems(raw: String?): List<MediaItem> = runCatching {
-        if (raw.isNullOrBlank()) return@runCatching emptyList()
-        val arr = JSONArray(raw)
-        buildList {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id")
-                val title = obj.optString("title")
-                if (id.isBlank() || title.isBlank()) continue
-                add(
-                    MediaItem(
-                        id = id,
-                        imdbId = obj.optString("imdbId").takeIf { it.isNotBlank() },
-                        tmdbId = obj.optString("tmdbId").takeIf { it.isNotBlank() },
-                        tvMazeId = obj.optString("tvMazeId").takeIf { it.isNotBlank() },
-                        aniListId = obj.optString("aniListId").takeIf { it.isNotBlank() },
-                        youtubeId = obj.optString("youtubeId").takeIf { it.isNotBlank() },
-                        vimeoId = obj.optString("vimeoId").takeIf { it.isNotBlank() },
-                        archiveId = obj.optString("archiveId").takeIf { it.isNotBlank() },
-                        mediaType = MediaType.fromWire(obj.optString("mediaType")),
-                        title = title,
-                        overview = obj.optString("overview"),
-                        posterUrl = obj.optString("posterUrl"),
-                        backdropUrl = obj.optString("backdropUrl"),
-                        rating = obj.optDouble("rating", 0.0),
-                        releaseYear = obj.optString("releaseYear"),
-                        isHindiDubbed = obj.optBoolean("isHindiDubbed", false),
-                        audioBadge = obj.optString("audioBadge", "ENG").ifBlank { "ENG" },
-                        originalLanguage = obj.optString("originalLanguage", "English").ifBlank { "English" },
-                        contentApiSubjectId = obj.optString("contentApiSubjectId").takeIf { it.isNotBlank() },
-                        contentApiDetailPath = obj.optString("contentApiDetailPath").takeIf { it.isNotBlank() }
-                    )
-                )
-            }
-        }
-    }.getOrDefault(emptyList())
-
-    private fun encodeRecentItems(items: List<MediaItem>): String {
+    private fun encodeRecentMediaItems(items: List<MediaItem>): String {
         val arr = JSONArray()
         items.forEach { item ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", item.id)
-                    put("imdbId", item.imdbId.orEmpty())
-                    put("tmdbId", item.tmdbId.orEmpty())
-                    put("tvMazeId", item.tvMazeId.orEmpty())
-                    put("aniListId", item.aniListId.orEmpty())
-                    put("youtubeId", item.youtubeId.orEmpty())
-                    put("vimeoId", item.vimeoId.orEmpty())
-                    put("archiveId", item.archiveId.orEmpty())
-                    put("mediaType", item.mediaType.wireValue)
-                    put("title", item.title)
-                    put("overview", item.overview.take(260))
-                    put("posterUrl", item.posterUrl)
-                    put("backdropUrl", item.backdropUrl)
-                    put("rating", item.rating)
-                    put("releaseYear", item.releaseYear)
-                    put("isHindiDubbed", item.isHindiDubbed)
-                    put("audioBadge", item.audioBadge)
-                    put("originalLanguage", item.originalLanguage)
-                    put("contentApiSubjectId", item.contentApiSubjectId.orEmpty())
-                    put("contentApiDetailPath", item.contentApiDetailPath.orEmpty())
-                }
+            val obj = JSONObject()
+            obj.put("id", item.id)
+            obj.put("imdbId", item.imdbId.orEmpty())
+            obj.put("tmdbId", item.tmdbId.orEmpty())
+            obj.put("mediaType", item.mediaType.wireValue)
+            obj.put("title", item.title)
+            obj.put("overview", item.overview)
+            obj.put("posterUrl", item.posterUrl)
+            obj.put("backdropUrl", item.backdropUrl)
+            obj.put("rating", item.rating)
+            obj.put("releaseYear", item.releaseYear)
+            obj.put("isHindiDubbed", item.isHindiDubbed)
+            obj.put(
+                "audioBadge",
+                AudioLanguageResolver.normalizeStrictAudioBadge(
+                    rawBadge = item.audioBadge,
+                    originalLanguage = item.originalLanguage,
+                    isHindiDubbed = item.isHindiDubbed
+                )
             )
+            obj.put("originalLanguage", item.originalLanguage)
+            arr.put(obj)
         }
         return arr.toString()
+    }
+
+    private fun decodeRecentMediaItems(rawJson: String): List<MediaItem> {
+        if (rawJson.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val title = obj.optString("title").trim()
+                    if (id.isBlank() || title.isBlank()) continue
+                    val origLang = obj.optString("originalLanguage", "English")
+                    val isHindi = obj.optBoolean("isHindiDubbed", false)
+                    val rawBadge = obj.optString("audioBadge", "")
+                    add(
+                        MediaItem(
+                            id = id,
+                            imdbId = obj.optString("imdbId").takeIf { it.isNotBlank() },
+                            tmdbId = obj.optString("tmdbId").takeIf { it.isNotBlank() },
+                            mediaType = MediaType.fromWire(obj.optString("mediaType")),
+                            title = title,
+                            overview = obj.optString("overview"),
+                            posterUrl = obj.optString("posterUrl"),
+                            backdropUrl = obj.optString("backdropUrl"),
+                            rating = obj.optDouble("rating", 0.0),
+                            releaseYear = obj.optString("releaseYear"),
+                            isHindiDubbed = isHindi,
+                            audioBadge = AudioLanguageResolver.normalizeStrictAudioBadge(
+                                rawBadge = rawBadge,
+                                originalLanguage = origLang,
+                                isHindiDubbed = isHindi
+                            ),
+                            originalLanguage = origLang
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 }

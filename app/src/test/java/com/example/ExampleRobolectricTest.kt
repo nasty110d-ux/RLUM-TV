@@ -78,18 +78,20 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `free multi-provider resolution configures nxsha primary with zero moviebox hubs`() {
+    fun `nxsha-only resolution configures nxsha hubs and registry with zero legacy providers`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val apiHubManager = ApiHubManager(context)
         val hubs = apiHubManager.hubs.value
-        assertEquals(5, hubs.size)
+        assertEquals(2, hubs.size)
         assertTrue(hubs.any { it.id == ApiHubManager.HUB_NXSHA_MOVIES && it.enabled })
+        assertTrue(hubs.any { it.id == ApiHubManager.HUB_NXSHA_TV && it.enabled })
         assertTrue(hubs.none { it.id.contains("moviebox", ignoreCase = true) })
         assertTrue(hubs.none { it.repoUrl.contains("jikan.moe", ignoreCase = true) })
 
         val registry = ProviderRegistry(context)
-        val watchmode = registry.providers.value.first { it.id == "watchmode_ott" }
-        assertFalse(watchmode.enabled)
+        val nxsha = registry.providers.value.first { it.id == "nxsha" }
+        assertTrue(nxsha.enabled)
+        assertTrue(registry.providers.value.none { it.id == "movieBoxWeb" || it.id == "castle" })
 
         val playbackManager = PlaybackManager()
         val downloadRepo = DownloadRepository(

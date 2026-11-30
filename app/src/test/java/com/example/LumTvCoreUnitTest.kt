@@ -71,18 +71,19 @@ class LumTvCoreUnitTest {
     )
 
     @Test
-    fun `api hub manager registers 5 hubs with nxsha primary and zero moviebox hubs`() {
+    fun `api hub manager registers 2 nxsha hubs only and zero moviebox or legacy hubs`() {
         val hubs = ApiHubManager.DEFAULT_HUBS
-        assertEquals(5, hubs.size)
+        assertEquals(2, hubs.size)
         assertEquals(ApiHubManager.HUB_NXSHA_MOVIES, hubs[0].id)
-        assertTrue(hubs[0].displayName.contains("Primary"))
+        assertEquals(ApiHubManager.HUB_NXSHA_TV, hubs[1].id)
+        assertTrue(hubs.all { it.repoUrl.startsWith("https://nxsha.space") })
         assertTrue(hubs.none { it.id.contains("moviebox", ignoreCase = true) })
         assertTrue(hubs.none { it.repoUrl.contains("jikan.moe", ignoreCase = true) })
         assertTrue(hubs.none { it.repoUrl.contains("rapidapi", ignoreCase = true) })
     }
 
     @Test
-    fun `nxsha live track store syncs exact audio labels and resolutions to pre-stream inspection`() = kotlinx.coroutines.runBlocking {
+    fun `nxsha live track store syncs strict audio labels and 480p plus resolutions to pre-stream inspection`() = kotlinx.coroutines.runBlocking {
         val liveStore = com.example.data.playback.NxshaLiveTrackStore(context = null)
         val manager = CentralProviderManager(
             playbackProvider = provider,
@@ -91,24 +92,24 @@ class LumTvCoreUnitTest {
         val movie = sampleMovie()
         liveStore.record(
             mediaKey = movie.mediaKey,
-            audioTracks = listOf("hi" to "Hindi", "te" to "Telugu"),
-            activeAudioLabel = "Telugu",
-            activeAudioCode = "te",
-            availableHeights = listOf(480, 720, 1080),
+            audioTracks = listOf("hi" to "Hindi", "en" to "Eng", "te" to "Telugu"),
+            activeAudioLabel = "Hindi",
+            activeAudioCode = "hi",
+            availableHeights = listOf(360, 480, 720, 1080),
             activeHeight = 720,
             bitrateKbps = 2400
         )
 
         val summary = manager.inspectPreStreamTracks(movie)
         assertTrue(summary.isLiveSynced)
-        assertEquals("Telugu", summary.activeAudioLabel)
-        assertEquals("720p", summary.activeQualityLabel)
-        assertEquals(listOf("hi" to "Hindi", "te" to "Telugu"), summary.availableAudioOptions)
-        assertEquals(listOf("auto", "480p", "720p", "1080p"), summary.availableQualityOptions.map { it.first })
+        assertEquals("Hindi", summary.activeAudioLabel)
+        assertEquals("480p", summary.activeQualityLabel)
+        assertEquals(listOf("hi" to "Hindi", "en" to "English", "default" to "Original Audio"), summary.availableAudioOptions)
+        assertEquals(listOf("480p", "720p", "1080p", "360p"), summary.availableQualityOptions.map { it.first })
     }
 
     @Test
-    fun `nxsha ollyembed screenscape youtube and vimeo embed builders match docs`() {
+    fun `nxsha embed url builders match exact nxsha docs with proper URL encoding and omit lang for default audio`() {
         // Movie TMDb and IMDb examples
         assertEquals(
             "https://nxsha.space/embed/movie/550",
@@ -126,12 +127,26 @@ class LumTvCoreUnitTest {
             "https://nxsha.space/embed/movie/tt0137523",
             provider.buildNxshaMovieEmbedUrl(
                 id = "tt0137523",
-                lang = null,
-                sub = null,
+                lang = "default",
+                sub = "off",
                 server = null,
                 oneServer = false,
                 disableDlButton = false,
                 disableAppAd = false
+            )
+        )
+
+        // Canonical Fight Club multilingual Hindi example from Nxsha Embed API spec
+        assertEquals(
+            "https://nxsha.space/embed/movie/550?lang=hi&sub=en&server=MbPly-%5BMulti-Lang%5D&disable_dl_button=true&disable_app_ad=true",
+            provider.buildNxshaMovieEmbedUrl(
+                id = "550",
+                lang = "hi",
+                sub = "en",
+                server = "MbPly-[Multi-Lang]",
+                oneServer = false,
+                disableDlButton = true,
+                disableAppAd = true
             )
         )
 
@@ -151,67 +166,65 @@ class LumTvCoreUnitTest {
             )
         )
 
-
-
-        // YouTube & Vimeo Embed formats
+        // Server pinning + one_server=true + disable_app_ad=true with proper URL encoding
         assertEquals(
-            "https://www.youtube.com/embed/dQw4w9WgXcQ",
-            provider.buildYouTubeEmbedUrl("dQw4w9WgXcQ", includePlayerParams = false)
-        )
-        assertEquals(
-            "https://player.vimeo.com/video/76979871",
-            provider.buildVimeoEmbedUrl("76979871", includePlayerParams = false)
+            "https://nxsha.space/embed/movie/550?lang=en&server=MbPly-%5BMulti-Lang%5D&one_server=true&disable_app_ad=true",
+            provider.buildNxshaMovieEmbedUrl(
+                id = "550",
+                lang = "en",
+                sub = "",
+                server = "MbPly-[Multi-Lang]",
+                oneServer = true,
+                disableDlButton = false,
+                disableAppAd = true
+            )
         )
     }
 
     @Test
-    fun `resolveServers routes movies and series via nxsha ollyembed health-gated screenscape plus youtube and vimeo`() {
+    fun `resolveServers routes movies and series exclusively via nxsha`() {
         val tmdbMovie = sampleMovie().copy(tmdbId = "579974")
         val movieServers = provider.resolveServers(
             media = tmdbMovie,
             preferredLang = "hi",
             preferredSub = "en",
-            preferredQuality = "480p Data Saver",
+            preferredQuality = "480p",
             serverPriority = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
-            screenScapeHealthy = false,
             dataSaverEnabled = true
         )
-        assertTrue(movieServers.first().id.startsWith("nxsha_"))
+        assertTrue(movieServers.all { it.id.startsWith("nxsha_") })
         assertEquals(StreamProviderType.WEB_EMBED, movieServers.first().providerType)
         assertEquals("Hindi", movieServers.first().audioPriorityLabel)
         assertEquals("480p", movieServers.first().resolutionLabel)
-        assertTrue(movieServers.first().streamUrl.startsWith("https://nxsha.space/embed/movie/tt8178634"))
+        assertTrue(movieServers.first().streamUrl.startsWith("https://nxsha.space/embed/movie/579974"))
         assertTrue(movieServers.first().streamUrl.contains("lang=hi"))
         assertTrue(movieServers.first().streamUrl.contains("sub=en"))
         assertTrue(movieServers.first().streamUrl.contains("disable_app_ad=true"))
-        assertTrue(movieServers.any { it.streamUrl.contains("server=MbPly-[Multi-Lang]") })
+        assertTrue(movieServers.any { it.streamUrl.contains("server=MbPly-%5BMulti-Lang%5D") })
+        // Fallback must NOT be blocked by forced one_server=true on default routing
+        assertFalse(movieServers.first().streamUrl.contains("one_server=true"))
+
+        val imdbOnlyServers = provider.resolveServers(
+            media = sampleMovie().copy(tmdbId = null, imdbId = "tt8178634"),
+            preferredLang = "hi"
+        )
+        assertTrue(imdbOnlyServers.first().streamUrl.startsWith("https://nxsha.space/embed/movie/tt8178634"))
 
         val series4k = provider.resolveServers(
             media = sampleSeries().copy(tmdbId = "84105"),
             seasonNumber = 2,
             episodeNumber = 5,
             preferredLang = "hi",
-            preferredQuality = "2160p 4K UHD",
+            preferredQuality = "2160p",
             serverPriority = ApiHubManager.HUB_NXSHA_TV,
             dataSaverEnabled = false
         )
-        assertTrue(series4k.first().id.startsWith("nxsha_"))
+        assertTrue(series4k.all { it.id.startsWith("nxsha_") })
         assertEquals("Hindi", series4k.first().audioPriorityLabel)
         assertEquals("4K", series4k.first().resolutionLabel)
-        assertTrue(series4k.first().streamUrl.startsWith("https://nxsha.space/embed/tv/tt6473300/2/5"))
-
-        // YouTube & Vimeo media items automatically prepend YouTube/Vimeo embed servers
-        val ytMedia = sampleMovie().copy(id = "yt_dQw4w9WgXcQ", previewStreamUrl = "https://www.youtube.com/embed/dQw4w9WgXcQ")
-        val ytServers = provider.resolveServers(ytMedia)
-        assertTrue(ytServers.first().streamUrl.startsWith("https://www.youtube.com/embed/dQw4w9WgXcQ"))
-
-        val vimeoMedia = sampleMovie().copy(id = "vimeo_76979871", previewStreamUrl = "https://player.vimeo.com/video/76979871")
-        val vimeoServers = provider.resolveServers(vimeoMedia)
-        assertTrue(vimeoServers.first().streamUrl.startsWith("https://player.vimeo.com/video/76979871"))
+        assertTrue(series4k.first().streamUrl.startsWith("https://nxsha.space/embed/tv/84105/2/5"))
 
         assertTrue(PlaybackProvider.isTrustedMainFrameNavigation("nxsha.space", "nxsha.space"))
-        assertTrue(PlaybackProvider.isTrustedMainFrameNavigation("www.youtube.com", "nxsha.space"))
-        assertTrue(PlaybackProvider.isTrustedMainFrameNavigation("player.vimeo.com", "nxsha.space"))
         assertFalse(PlaybackProvider.isTrustedMainFrameNavigation("malicious-popup.xyz", "nxsha.space"))
     }
 
@@ -263,12 +276,12 @@ class LumTvCoreUnitTest {
         val english1080 = PlaybackServer(
             id = "srv_en_1080",
             name = "Stream 1",
-            qualityBadge = "1080p · English",
+            qualityBadge = "1080p · Eng",
             providerType = StreamProviderType.WEB_EMBED,
-            upstreamGroup = "ollyembed_1",
-            streamUrl = "https://mirror1.example/a",
+            upstreamGroup = "nxsha_awsply",
+            streamUrl = "https://nxsha.space/embed/movie/550?lang=en&server=AwsPly",
             repoId = ApiHubManager.HUB_NXSHA_MOVIES,
-            audioPriorityLabel = "English",
+            audioPriorityLabel = "Eng",
             resolutionLabel = "1080p"
         )
         val hindiSharedNxsha = PlaybackServer(
@@ -277,26 +290,26 @@ class LumTvCoreUnitTest {
             qualityBadge = "720p · Hindi",
             providerType = StreamProviderType.WEB_EMBED,
             upstreamGroup = "nxsha_core",
-            streamUrl = "https://nxsha.space/embed/movie/550",
+            streamUrl = "https://nxsha.space/embed/movie/550?lang=hi",
             repoId = ApiHubManager.HUB_NXSHA_MOVIES,
             audioPriorityLabel = "Hindi",
             resolutionLabel = "720p"
         )
-        val sharedScreenScape = hindiSharedNxsha.copy(
-            id = "srv_screenscape",
+        val sharedNitro = hindiSharedNxsha.copy(
+            id = "srv_nitro",
             upstreamGroup = "nxsha_core",
-            streamUrl = "https://nxsha.screenscape.me/embed?tmdb=550&type=movie&lan=hindi"
+            streamUrl = "https://nxsha.space/embed/movie/550?lang=hi&server=Nitro"
         )
         val duplicateHindi = hindiSharedNxsha.copy(id = "srv_hi_dup")
 
         val probes = mapOf(
             english1080.id to ServerProbeResult(english1080.id, ApiHubManager.HUB_NXSHA_MOVIES, "Stream 1", ServerHealthStatus.ONLINE, 120L, 200),
             hindiSharedNxsha.id to ServerProbeResult(hindiSharedNxsha.id, ApiHubManager.HUB_NXSHA_MOVIES, "Stream 2", ServerHealthStatus.ONLINE, 210L, 200),
-            sharedScreenScape.id to ServerProbeResult(sharedScreenScape.id, ApiHubManager.HUB_NXSHA_MOVIES, "Stream 3", ServerHealthStatus.ONLINE, 190L, 200)
+            sharedNitro.id to ServerProbeResult(sharedNitro.id, ApiHubManager.HUB_NXSHA_MOVIES, "Stream 3", ServerHealthStatus.ONLINE, 190L, 200)
         )
 
         val ranked = manager.rankCompatibleSources(
-            servers = listOf(english1080, hindiSharedNxsha, sharedScreenScape, duplicateHindi),
+            servers = listOf(english1080, hindiSharedNxsha, sharedNitro, duplicateHindi),
             probesById = probes,
             requestedAudioLang = "hi",
             targetResolutionCode = "1080p",
@@ -319,12 +332,12 @@ class LumTvCoreUnitTest {
         manager.recordProviderResult("srv_rate_limited", succeeded = false, httpCode = 429, nowMs = now)
         assertTrue(manager.isCircuitOpen("srv_rate_limited", now + 5000L))
 
-        // When an nxsha_core server fails, fallback prefers an independent upstream (ollyembed_1) over another nxsha_core mirror
+        // When an nxsha_core server fails, fallback prefers an independent upstream (nxsha_awsply) over another nxsha_core mirror
         val fallback = manager.selectNextFallback(ranked, failedServerIds = setOf(hindiSharedNxsha.id))
         assertNotNull(fallback)
         assertEquals("srv_en_1080", fallback?.id)
-        assertEquals("srv_screenscape", manager.selectNextFallback(ranked, failedServerIds = setOf(hindiSharedNxsha.id, "srv_en_1080"))?.id)
-        assertNull(manager.selectNextFallback(ranked, failedServerIds = setOf(hindiSharedNxsha.id, "srv_en_1080", "srv_screenscape")))
+        assertEquals("srv_nitro", manager.selectNextFallback(ranked, failedServerIds = setOf(hindiSharedNxsha.id, "srv_en_1080"))?.id)
+        assertNull(manager.selectNextFallback(ranked, failedServerIds = setOf(hindiSharedNxsha.id, "srv_en_1080", "srv_nitro")))
     }
 
     @Test
@@ -420,8 +433,8 @@ class LumTvCoreUnitTest {
             directFileSizeBytes = 120L * 1024 * 1024
         )
         assertEquals(1, directOptions.size)
-        assertEquals("direct", directOptions.first().resolutionCode)
-        assertEquals("Original Direct File", directOptions.first().resolutionLabel)
+        assertEquals("480p", directOptions.first().resolutionCode)
+        assertEquals("480p", directOptions.first().resolutionLabel)
         assertEquals("120 MB", directOptions.first().estimatedSizeLabel)
         assertTrue(directOptions.first().isAuthorizedDirect && directOptions.first().isDirectFile)
         assertTrue(directOptions.first().downloadUrl.endsWith(".mp4"))
@@ -492,73 +505,73 @@ class LumTvCoreUnitTest {
     }
 
     @Test
-    fun `audio language resolver assigns truthful language badges without false hindi labels`() {
-        val hindiMovie = AudioLanguageResolver.resolve(null, "India", hasImdbId = true, rating = 8.0)
-        assertEquals("Hindi", hindiMovie.originalLanguage)
-        assertEquals("HINDI", hindiMovie.audioBadge)
-        assertTrue(hindiMovie.isHindiDubbed)
+    fun `audio language resolver never guesses Hindi from title country or subtitles and uses truthful badges`() {
+        // Country = India alone does NOT prove Hindi audio
+        val indiaCountryOnly = AudioLanguageResolver.resolve(null, "India", hasImdbId = true, rating = 8.0)
+        assertEquals("Original Audio", indiaCountryOnly.audioBadge)
+        assertFalse(indiaCountryOnly.isHindiDubbed)
 
-        val hindiFromTitleOnly = AudioLanguageResolver.resolve(null, null, title = "Mirzapur", hasImdbId = true, rating = 8.4)
-        assertEquals("Hindi", hindiFromTitleOnly.originalLanguage)
-        assertEquals("HINDI", hindiFromTitleOnly.audioBadge)
-        assertTrue(hindiFromTitleOnly.isHindiDubbed)
+        // Title = Mirzapur / RRR / Avengers alone does NOT prove Hindi audio without metadata
+        val titleOnlyMirzapur = AudioLanguageResolver.resolve(null, null, title = "Mirzapur", hasImdbId = true, rating = 8.4)
+        assertEquals("Original Audio", titleOnlyMirzapur.audioBadge)
+        assertFalse(titleOnlyMirzapur.isHindiDubbed)
 
-        val panIndiaRrr = AudioLanguageResolver.resolve(null, null, title = "RRR", hasImdbId = true, rating = 8.0)
-        assertEquals("Telugu", panIndiaRrr.originalLanguage)
-        assertEquals("HINDI · TEL", panIndiaRrr.audioBadge)
-        assertTrue(panIndiaRrr.isHindiDubbed)
+        val titleOnlyAvengers = AudioLanguageResolver.resolve("English", "United States", title = "Avengers: Endgame", hasImdbId = true, rating = 8.4)
+        assertEquals("English", titleOnlyAvengers.originalLanguage)
+        assertEquals("Original Audio", titleOnlyAvengers.audioBadge)
+        assertFalse(titleOnlyAvengers.isHindiDubbed)
 
-        val panIndiaKgf = AudioLanguageResolver.resolve(null, null, title = "K.G.F: Chapter 2", hasImdbId = true, rating = 8.3)
-        assertEquals("Kannada", panIndiaKgf.originalLanguage)
-        assertEquals("HINDI · KAN", panIndiaKgf.audioBadge)
-        assertTrue(panIndiaKgf.isHindiDubbed)
-
-        val hollywoodHindiDub = AudioLanguageResolver.resolve("English", "United States", title = "Avengers: Endgame", hasImdbId = true, rating = 8.4)
-        assertEquals("English", hollywoodHindiDub.originalLanguage)
-        assertEquals("HINDI · ENG", hollywoodHindiDub.audioBadge)
-        assertTrue(hollywoodHindiDub.isHindiDubbed)
+        // Confirmed Hindi in rawLanguage or spokenLanguages -> Hindi Dubbed
+        val confirmedHindiOriginal = AudioLanguageResolver.resolve("hi", "India", title = "Kill", hasImdbId = true, rating = 8.1)
+        assertEquals("Hindi", confirmedHindiOriginal.originalLanguage)
+        assertEquals("Hindi Dubbed", confirmedHindiOriginal.audioBadge)
+        assertTrue(confirmedHindiOriginal.isHindiDubbed)
 
         val bilingualIndian = AudioLanguageResolver.resolve("Tamil, Hindi", "India", hasImdbId = true, rating = 8.2)
-        assertEquals("Hindi", bilingualIndian.originalLanguage)
-        assertEquals("HINDI", bilingualIndian.audioBadge)
+        assertEquals("Hindi Dubbed", bilingualIndian.audioBadge)
         assertTrue(bilingualIndian.isHindiDubbed)
+
+        // Hindi subtitle string in spokenLanguages MUST NOT trigger Hindi Dubbed
+        val hindiSubtitlesOnly = AudioLanguageResolver.resolve(
+            rawLanguage = "en",
+            rawCountry = "US",
+            spokenLanguages = listOf("English", "Hindi Subtitles"),
+            hasImdbId = true,
+            rating = 8.0
+        )
+        assertFalse(hindiSubtitlesOnly.isHindiDubbed)
+        assertEquals("Original Audio", hindiSubtitlesOnly.audioBadge)
 
         val tamilOnly = AudioLanguageResolver.resolve("Tamil", "India", hasImdbId = true, rating = 8.1)
         assertEquals("Tamil", tamilOnly.originalLanguage)
-        assertEquals("TAMIL", tamilOnly.audioBadge)
+        assertEquals("Original Audio", tamilOnly.audioBadge)
         assertFalse(tamilOnly.isHindiDubbed)
 
         val koreanSeries = AudioLanguageResolver.resolve("Korean", "South Korea", hasImdbId = true, rating = 8.1)
         assertEquals("Korean", koreanSeries.originalLanguage)
-        assertEquals("KOREAN", koreanSeries.audioBadge)
+        assertEquals("Original Audio", koreanSeries.audioBadge)
         assertFalse(koreanSeries.isHindiDubbed)
-
-        val anime = AudioLanguageResolver.resolve(null, null, genres = listOf("Anime"), hasImdbId = false, rating = 8.6)
-        assertEquals("Japanese", anime.originalLanguage)
-        assertEquals("JAPANESE", anime.audioBadge)
-        assertFalse(anime.isHindiDubbed)
-
-        val animeByTitle = AudioLanguageResolver.resolve(null, null, genres = listOf("Animation"), title = "Attack on Titan", hasImdbId = true, rating = 9.0)
-        assertEquals("Japanese", animeByTitle.originalLanguage)
-        assertEquals("JAPANESE", animeByTitle.audioBadge)
-        assertFalse(animeByTitle.isHindiDubbed)
 
         val englishMovie = AudioLanguageResolver.resolve("English", "United States", title = "The Shawshank Redemption", hasImdbId = true, rating = 8.5)
         assertEquals("English", englishMovie.originalLanguage)
-        assertEquals("ENG", englishMovie.audioBadge)
+        assertEquals("Original Audio", englishMovie.audioBadge)
         assertFalse(englishMovie.isHindiDubbed)
 
-        // Truthful playback/download audio fallback when Hindi is not available on an English-only title
+        // Truthful playback/download audio fallback: Hindi > English > Original Audio
         val englishOnlyItem = sampleMovie().copy(
             title = "The Shawshank Redemption",
             isHindiDubbed = false,
-            audioBadge = "ENG",
+            audioBadge = "Original Audio",
             originalLanguage = "English"
         )
         assertEquals("en", provider.resolveAvailableAudioCodeForMedia(englishOnlyItem, "hi"))
         assertEquals("English", provider.resolveTruthfulAudioLabelForMedia(englishOnlyItem, "hi"))
         assertEquals("hi", provider.resolveAvailableAudioCodeForMedia(sampleMovie(), "hi"))
         assertEquals("Hindi", provider.resolveTruthfulAudioLabelForMedia(sampleMovie(), "hi"))
+        assertEquals("default", provider.resolveAvailableAudioCodeForMedia(
+            englishOnlyItem.copy(originalLanguage = "Korean", audioBadge = "Original Audio"),
+            "hi"
+        ))
     }
 
     @Test
@@ -586,13 +599,19 @@ class LumTvCoreUnitTest {
     }
 
     @Test
-    fun `user preferences default to hindi audio english fallback auto quality watchmode off and app private storage`() {
+    fun `user preferences default to nxsha automatic hindi audio english subtitles 480p watchmode off and app private storage`() {
         val prefs = UserPreferences()
+        assertTrue(prefs.autoAudioSelectionEnabled)
         assertEquals("hi", prefs.preferredAudioLanguage)
         assertEquals("en", prefs.fallbackAudioLanguage)
-        assertEquals("Auto", prefs.preferredStreamQuality)
-        assertTrue(prefs.dataSaverEnabled)
-        assertEquals("480p", prefs.preferredMaxQuality)
+        assertEquals("en", prefs.preferredSubtitleLanguage)
+        assertTrue(prefs.subtitlesDefaultEnabled)
+        assertTrue(prefs.nxshaDisableDownloadButton)
+        assertTrue(prefs.nxshaDisableAppAd)
+        assertEquals("480p", prefs.preferredStreamQuality)
+        assertFalse(prefs.dataSaverEnabled)
+        assertEquals("1080p", prefs.preferredMaxQuality)
+        assertEquals("nxsha", prefs.preferredProvider)
         assertTrue(prefs.autoSourceSelection)
         assertTrue(prefs.autoProviderFallback)
         assertTrue(prefs.autoPlayNextEpisode)
@@ -690,21 +709,34 @@ class LumTvCoreUnitTest {
     }
 
     @Test
-    fun `provider registry organizes nxsha ollyembed screenscape watchmode off by default and blocks jikan`() {
+    fun `provider registry strictly exposes nxsha only as playback provider starting unchecked`() {
         val registry = ProviderRegistry()
         val initial = registry.providers.value
 
-        assertTrue(initial.count { it.group == ProviderGroup.BUILT_IN_STREAMING } >= 4)
-        val watchmode = initial.first { it.id == "watchmode_ott" }
-        assertFalse(watchmode.enabled)
+        val playbackProviders = initial.filter { it.group == ProviderGroup.PLAYBACK_PROVIDERS }
+        assertEquals(1, playbackProviders.size)
+        assertEquals("nxsha", playbackProviders.first().id)
+        assertTrue(playbackProviders.all { it.availabilityStatus == ProviderAvailabilityStatus.UNCHECKED })
 
-        registry.recordLiveProbes(
-            listOf(
-                ServerProbeResult("nxsha_0_auto", ApiHubManager.HUB_NXSHA_MOVIES, "Nxsha Auto", ServerHealthStatus.ONLINE, 110L, 200)
+        val metadataServices = initial.filter { it.group == ProviderGroup.METADATA_SERVICES }
+        assertTrue(metadataServices.isNotEmpty())
+        assertTrue(metadataServices.none { it.compatibilityStatus.isStreamableInApp })
+
+        registry.recordProviderHealthChecks(
+            mapOf(
+                "nxsha" to com.example.domain.provider.ProviderHealthCheck(
+                    providerId = "nxsha",
+                    displayName = "Nxsha",
+                    status = com.example.domain.provider.ProviderHealthStatus.HEALTHY,
+                    latencyMs = 95L,
+                    httpCode = 200,
+                    message = "HTTPS endpoint reachable (95 ms)"
+                )
             )
         )
-        val builtInNxsha = registry.providers.value.first { it.id == "builtin_nxsha_movies" }
-        assertEquals(ProviderAvailabilityStatus.HEALTHY, builtInNxsha.availabilityStatus)
+        val updatedNxsha = registry.providers.value.first { it.id == "nxsha" }
+        assertEquals(ProviderAvailabilityStatus.HEALTHY, updatedNxsha.availabilityStatus)
+        assertEquals(95L, updatedNxsha.responseTimeMs)
         assertTrue(registry.isBuiltInServerEnabled("nxsha_0_auto"))
 
         // URL validator blocks HTTP, executable binaries, and discontinued Jikan API
@@ -712,7 +744,6 @@ class LumTvCoreUnitTest {
         assertNotNull(ProviderRegistry.validateRepositoryUrl("https://evil.example/plugin.cs3"))
         assertNotNull(ProviderRegistry.validateRepositoryUrl("https://evil.example/app.apk"))
         assertNotNull(ProviderRegistry.validateRepositoryUrl("https://api.jikan.moe/v4/anime"))
-        assertNull(ProviderRegistry.validateRepositoryUrl("https://nxsha.space/api/ItsNitroX/servers?type=movie"))
     }
 
     @Test
@@ -736,18 +767,17 @@ class LumTvCoreUnitTest {
     }
 
     @Test
-    fun `quality labels show only resolution and estimated media file size`() {
-        assertTrue(PlaybackProvider.SUPPORTED_QUALITIES.all { (_, label) ->
-            !label.contains("MB/hr", ignoreCase = true) &&
-                !label.contains("Fast download", ignoreCase = true) &&
-                (label.contains("MB") || label.contains("GB"))
-        })
+    fun `quality labels are crisp minimal resolution tags`() {
+        assertEquals(
+            listOf("Auto", "480p", "720p", "1080p", "4K"),
+            PlaybackProvider.SUPPORTED_QUALITIES.map { it.second }
+        )
         assertEquals("~360 MB", PlaybackProvider.estimateMediaFileSizeLabel("480p", 120))
         assertEquals("~1.5 GB", PlaybackProvider.estimateMediaFileSizeLabel("1080p", 120))
     }
 
     @Test
-    fun `resolveTruthfulAudioOptionsForMedia returns only genuine language options without fake regional list`() {
+    fun `resolveTruthfulAudioOptionsForMedia enforces clean Hindi English Original Audio order`() {
         val englishOnly = MediaItem(
             id = "tt0111161",
             imdbId = "tt0111161",
@@ -762,26 +792,22 @@ class LumTvCoreUnitTest {
             isHindiDubbed = false
         )
         val englishOpts = provider.resolveTruthfulAudioOptionsForMedia(englishOnly)
-        assertEquals(listOf("en" to "English"), englishOpts)
+        assertEquals(listOf("en" to "English", "default" to "Original Audio"), englishOpts)
 
         val rrrOptions = provider.resolveTruthfulAudioOptionsForMedia(
             sampleMovie().copy(originalLanguage = "Telugu", isHindiDubbed = true)
         )
-        val rrrCodes = rrrOptions.map { it.first }
-        assertTrue(rrrCodes.contains("hi"))
-        assertTrue(rrrCodes.contains("te"))
-        assertTrue(rrrCodes.contains("en"))
-        assertFalse(rrrCodes.contains("ko"))
+        assertEquals(listOf("hi" to "Hindi", "default" to "Original Audio"), rrrOptions)
 
         val detectedOverride = provider.resolveTruthfulAudioOptionsForMedia(
             media = englishOnly,
             detectedAudioLabels = listOf("Hindi", "English")
         )
-        assertEquals(listOf("hi", "en"), detectedOverride.map { it.first })
+        assertEquals(listOf("hi" to "Hindi", "en" to "English", "default" to "Original Audio"), detectedOverride)
     }
 
     @Test
-    fun `parseDashMpdSummary and buildTruthfulQualityOptions extract exact audio and resolution ladders`() {
+    fun `parseDashMpdSummary and buildTruthfulQualityOptions extract exact audio and clean resolution ladders`() {
         val manager = CentralProviderManager(playbackProvider = provider)
         val mpd = """
             <MPD>
@@ -806,7 +832,7 @@ class LumTvCoreUnitTest {
             includeAutoWhenMultiple = true
         )
         assertEquals(listOf("auto", "720p", "1080p"), multiQuality.map { it.first })
-        assertTrue(multiQuality.first().second.contains("720p/1080p"))
+        assertEquals(listOf("Auto", "720p", "1080p"), multiQuality.map { it.second })
 
         val singleQuality = manager.buildTruthfulQualityOptions(
             rawResolutions = listOf("720p"),

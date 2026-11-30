@@ -40,10 +40,12 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -142,7 +144,8 @@ enum class LumTvTab(
 ) {
     HOME("home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
     SEARCH("search", "Search", Icons.Rounded.Search, Icons.Outlined.Search),
-    LIBRARY("library", "Library", Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder),
+    DOWNLOADS("downloads", "Downloads", Icons.Rounded.DownloadDone, Icons.Outlined.Download),
+    WATCHLIST("watchlist", "Watchlist", Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder),
     SETTINGS("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
@@ -203,14 +206,15 @@ class MainActivity : ComponentActivity() {
 
         val imageLoader = coil.ImageLoader.Builder(applicationContext)
             .okHttpClient(imageHttpClient)
-            .crossfade(true)
+            .crossfade(180)
+            .allowRgb565(true)
             .respectCacheHeaders(false)
             .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
             .diskCachePolicy(coil.request.CachePolicy.ENABLED)
             .networkCachePolicy(coil.request.CachePolicy.ENABLED)
             .memoryCache {
                 coil.memory.MemoryCache.Builder(applicationContext)
-                    .maxSizePercent(0.50)
+                    .maxSizePercent(0.25)
                     .build()
             }
             .diskCache {
@@ -431,7 +435,7 @@ private fun LumTvMainScaffold(
                     dataSaverProvider = { prefsHolder.get().dataSaverEnabled }
                 )
                 LumTvViewModel(
-                    catalogRepository = CatalogRepository(container.contentApiRepository),
+                    catalogRepository = CatalogRepository(container.nxshaLiveTrackStore),
                     libraryRepository = libraryRepository,
                     playbackProvider = container.playbackProvider,
                     preferencesRepository = container.userPreferencesRepository,
@@ -445,8 +449,7 @@ private fun LumTvMainScaffold(
                     continueWatchingRepository = container.continueWatchingRepository,
                     offlineLibraryRepository = container.offlineLibraryRepository,
                     nxshaLiveTrackStore = container.nxshaLiveTrackStore,
-                    networkMonitor = container.networkMonitor,
-                    contentApiRepository = container.contentApiRepository
+                    networkMonitor = container.networkMonitor
                 )
             }
         }
@@ -479,7 +482,9 @@ private fun LumTvMainScaffold(
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val managedProviders by viewModel.managedProviders.collectAsStateWithLifecycle()
     val apiHubs by viewModel.apiHubs.collectAsStateWithLifecycle()
-    val isSyncingHubs by viewModel.isSyncingHubs.collectAsStateWithLifecycle()
+    val providerHealthChecks by viewModel.providerHealthChecks.collectAsStateWithLifecycle()
+    val downloadsStorageBytes by viewModel.downloadsStorageBytes.collectAsStateWithLifecycle()
+    val availableStorageBytes by viewModel.availableStorageBytes.collectAsStateWithLifecycle()
     val isProbingServers by viewModel.isProbingServers.collectAsStateWithLifecycle()
     val popularSearchTerms by viewModel.popularSearchTerms.collectAsStateWithLifecycle()
 
@@ -514,9 +519,17 @@ private fun LumTvMainScaffold(
         }
     }
 
-    LaunchedEffect(currentTab, libraryTab) {
-        if (currentTab == LumTvTab.LIBRARY && libraryTab == LibraryTab.DOWNLOADS) {
-            viewModel.refreshDownloadStatuses()
+    LaunchedEffect(currentTab) {
+        when (currentTab) {
+            LumTvTab.DOWNLOADS -> viewModel.refreshDownloadStatuses()
+            LumTvTab.SETTINGS -> viewModel.refreshDownloadsStorageBytes()
+            else -> Unit
+        }
+    }
+
+    LaunchedEffect(showProviderSettingsSheet) {
+        if (showProviderSettingsSheet && providerHealthChecks.isEmpty()) {
+            viewModel.runLiveProviderHealthCheck(silent = true)
         }
     }
 
@@ -637,8 +650,7 @@ private fun LumTvMainScaffold(
                             },
                             onOpenDownloadsTab = {
                                 selectedDetailsNav = null
-                                libraryTab = LibraryTab.DOWNLOADS
-                                currentTab = LumTvTab.LIBRARY
+                                currentTab = LumTvTab.DOWNLOADS
                             },
                             onBack = { selectedDetailsNav = null },
                             onRetry = { viewModel.loadDetails(detailsNav.media) },
@@ -742,8 +754,15 @@ private fun LumTvMainScaffold(
                                         }
                                     }
 
-                                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                                        when (currentTab) {
+                                    AnimatedContent(
+                                        targetState = currentTab,
+                                        transitionSpec = {
+                                            fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                        },
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        label = "lumtv_tab_transition"
+                                    ) { tabState ->
+                                        when (tabState) {
                                             LumTvTab.HOME -> {
                                                 HomeScreen(
                                                     homeState = homeState,
@@ -783,6 +802,9 @@ private fun LumTvMainScaffold(
                                             }
 
                                             LumTvTab.SEARCH -> {
+                                                val catalogPool = remember(homeState, filmsState, seriesState) {
+                                                    viewModel.getAllCatalogItems()
+                                                }
                                                 SearchScreen(
                                                     query = searchQuery,
                                                     searchHints = searchHints,
@@ -792,6 +814,7 @@ private fun LumTvMainScaffold(
                                                     recentSearches = preferences.recentSearches,
                                                     recentSearchedItems = preferences.recentSearchedItems,
                                                     categories = viewModel.categories,
+                                                    catalogPool = catalogPool,
                                                     onQueryChange = { viewModel.setSearchQuery(it) },
                                                     onSubmitQuery = { viewModel.submitSearchQuery(it) },
                                                     onRemoveRecentSearch = { viewModel.removeRecentSearch(it) },
@@ -811,16 +834,25 @@ private fun LumTvMainScaffold(
                                                 )
                                             }
 
-                                            LumTvTab.LIBRARY -> {
+                                            LumTvTab.DOWNLOADS, LumTvTab.WATCHLIST -> {
+                                                val effectiveTab = if (tabState == LumTvTab.DOWNLOADS) {
+                                                    LibraryTab.DOWNLOADS
+                                                } else {
+                                                    if (libraryTab == LibraryTab.DOWNLOADS) LibraryTab.WATCHLIST else libraryTab
+                                                }
                                                 MyListScreen(
-                                                    selectedTab = libraryTab,
+                                                    selectedTab = effectiveTab,
                                                     isCloudSynced = viewModel.isCloudSynced,
                                                     watchlistState = watchlistState,
                                                     watchHistoryState = watchHistoryState,
                                                     continueWatching = continueWatching,
                                                     downloads = downloads,
+                                                    availableStorageBytes = availableStorageBytes,
+                                                    showLibraryTabs = tabState == LumTvTab.WATCHLIST,
                                                     onSelectTab = { libraryTab = it },
+                                                    onExploreContent = { currentTab = LumTvTab.HOME },
                                                     onOpenDetails = openDetails,
+                                                    onRemoveWatchlist = { viewModel.toggleWatchlist(it) },
                                                     onResumeHistory = { history ->
                                                         val cached = viewModel.getCachedItem(history.id) ?: history.toMediaItem()
                                                         activePlayerRequest = PlayerLaunchRequest(
@@ -893,13 +925,19 @@ private fun LumTvMainScaffold(
                                                 SettingsScreen(
                                                     authSession = authSession,
                                                     preferences = preferences,
+                                                    downloadsStorageBytes = downloadsStorageBytes,
+                                                    downloadsCount = downloads.size,
+                                                    providerHealthChecks = providerHealthChecks,
                                                     onGoogleSignInSuccess = onGoogleSignInSuccess,
                                                     onSignOut = onSignOut,
                                                     onSelectGuestAvatar = { viewModel.updateGuestAvatarId(it) },
                                                     onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
+                                                    onSelectSubtitleLanguage = { viewModel.updatePreferredSubtitleLanguage(it) },
+                                                    onSelectPreferredProvider = { viewModel.updatePreferredProvider(it) },
                                                     onSelectStreamQuality = { viewModel.updatePreferredStreamQuality(it) },
                                                     onToggleDataSaver = { viewModel.updateDataSaverEnabled(it) },
                                                     onSelectMaxQuality = { viewModel.updatePreferredMaxQuality(it) },
+                                                    onToggleAutoAudioSelection = { viewModel.updateAutoAudioSelectionEnabled(it) },
                                                     onToggleAutoSourceSelection = { viewModel.updateAutoSourceSelection(it) },
                                                     onToggleAutoProviderFallback = { viewModel.updateAutoProviderFallback(it) },
                                                     onToggleAutoPlayNextEpisode = { viewModel.updateAutoPlayNextEpisode(it) },
@@ -907,6 +945,7 @@ private fun LumTvMainScaffold(
                                                     onSelectDownloadStorageTarget = { viewModel.updateDownloadStorageTarget(it) },
                                                     onToggleWatchmode = { viewModel.updateWatchmodeEnabled(it) },
                                                     onOpenProviderSettings = { showProviderSettingsSheet = true },
+                                                    onClearCache = { viewModel.clearAppCache(context) },
                                                     onClearWatchHistory = { viewModel.clearWatchHistory() }
                                                 )
                                             }
@@ -926,6 +965,8 @@ private fun LumTvMainScaffold(
             PlayerScreen(
                 request = playerReq,
                 defaultAudioLanguage = preferences.preferredAudioLanguage,
+                defaultSubtitleLanguage = preferences.preferredSubtitleLanguage,
+                autoAudioSelectionEnabled = preferences.autoAudioSelectionEnabled,
                 defaultStreamQuality = preferences.preferredStreamQuality,
                 defaultServerPriority = preferences.preferredServerPriority,
                 dataSaverEnabled = preferences.dataSaverEnabled,
@@ -937,6 +978,7 @@ private fun LumTvMainScaffold(
                 onToggleAutoPlayNextEpisode = { viewModel.updateAutoPlayNextEpisode(it) },
                 onTogglePipEnabledByDefault = { viewModel.updatePipEnabledByDefault(it) },
                 onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
+                onSelectSubtitleLanguage = { viewModel.updatePreferredSubtitleLanguage(it) },
                 onSelectStreamQuality = { viewModel.updatePreferredStreamQuality(it) },
                 onSelectServerPriority = { viewModel.updatePreferredServerPriority(it) },
                 onReportServerHealth = { srvId, ok, code ->
@@ -1015,17 +1057,25 @@ private fun LumTvMainScaffold(
     }
 
     if (showProviderSettingsSheet) {
+        val syncedServerNames = remember(apiHubs) {
+            apiHubs.flatMap { it.providers }.map { it.name }.distinct()
+        }
         ProviderSettingsSheet(
             providers = managedProviders,
-            hubs = apiHubs,
-            isSyncing = isSyncingHubs,
-            isProbing = isProbingServers,
-            onToggleProvider = { id, enabled -> viewModel.toggleManagedProvider(id, enabled) },
-            onToggleHub = { hubId, enabled -> viewModel.toggleApiHub(hubId, enabled) },
-            onSyncAll = { viewModel.syncAllApiHubs() },
-            onProbeAll = { viewModel.probeAllConfiguredHubs(silent = false) },
-            onAddHub = { name, url -> viewModel.addCustomHub(name, url) },
-            onRemoveHub = { hubId -> viewModel.removeCustomHub(hubId) },
+            preferredProviderId = preferences.preferredProvider,
+            preferredNxshaServer = preferences.preferredNxshaServer,
+            nxshaOneServerOnly = preferences.nxshaOneServerOnly,
+            nxshaDisableDownloadButton = preferences.nxshaDisableDownloadButton,
+            nxshaDisableAppAd = preferences.nxshaDisableAppAd,
+            syncedServerNames = syncedServerNames,
+            healthChecks = providerHealthChecks,
+            isCheckingHealth = isProbingServers,
+            onSelectPreferredProvider = { viewModel.updatePreferredProvider(it) },
+            onSelectPreferredNxshaServer = { viewModel.updatePreferredNxshaServer(it) },
+            onToggleNxshaOneServerOnly = { viewModel.updateNxshaOneServerOnly(it) },
+            onToggleNxshaDisableDownloadButton = { viewModel.updateNxshaDisableDownloadButton(it) },
+            onToggleNxshaDisableAppAd = { viewModel.updateNxshaDisableAppAd(it) },
+            onRunHealthCheck = { viewModel.runLiveProviderHealthCheck(silent = false) },
             onDismiss = { showProviderSettingsSheet = false }
         )
     }

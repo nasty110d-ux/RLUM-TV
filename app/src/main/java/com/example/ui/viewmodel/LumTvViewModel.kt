@@ -17,16 +17,18 @@ import com.example.data.playback.CentralProviderManager
 import com.example.data.playback.ManagedProviderState
 import com.example.data.playback.NetworkQualityAdvisor
 import com.example.data.playback.NetworkSnapshot
+import com.example.data.playback.NxshaAudioPolicy
 import com.example.data.playback.NxshaLiveTrackStore
+import com.example.data.playback.NxshaProvider
 import com.example.data.playback.PlaybackManager
 import com.example.data.playback.PlaybackProvider
 import com.example.data.playback.ProviderRegistry
 import com.example.data.playback.StreamDiagnosticsService
-import com.example.data.contentapi.ContentApiConfig
-import com.example.data.contentapi.ContentApiRepository
 import com.example.data.prefs.UserPreferencesRepository
-import com.example.domain.provider.NxshaProvider
+import com.example.domain.provider.ProviderHealthCheck
+import com.example.domain.provider.ProviderHealthStatus
 import com.example.domain.provider.ProviderOrchestrator
+import com.example.model.AudioLanguageResolver
 import com.example.model.DownloadOption
 import com.example.model.DownloadRecord
 import com.example.model.DownloadState
@@ -38,7 +40,6 @@ import com.example.model.MediaType
 import com.example.model.PlaybackServer
 import com.example.model.PreStreamTrackSummary
 import com.example.model.ProviderHubState
-import com.example.model.ServerHealthStatus
 import com.example.model.ServerProbeResult
 import com.example.model.SubtitleCandidate
 import com.example.model.UiState
@@ -84,8 +85,8 @@ class LumTvViewModel(
     private val continueWatchingRepository: ContinueWatchingRepository? = null,
     private val offlineLibraryRepository: OfflineLibraryRepository? = null,
     private val nxshaLiveTrackStore: NxshaLiveTrackStore? = null,
-    private val networkMonitor: NetworkMonitor? = null,
-    private val contentApiRepository: ContentApiRepository? = null
+    @Suppress("UNUSED_PARAMETER")
+    private val networkMonitor: NetworkMonitor? = null
 ) : ViewModel() {
 
     val isCloudSynced: Boolean get() = libraryRepository.isCloudSynced
@@ -103,6 +104,15 @@ class LumTvViewModel(
 
     private val _isProbingServers = MutableStateFlow(false)
     val isProbingServers: StateFlow<Boolean> = _isProbingServers.asStateFlow()
+
+    private val _providerHealthChecks = MutableStateFlow<Map<String, ProviderHealthCheck>>(emptyMap())
+    val providerHealthChecks: StateFlow<Map<String, ProviderHealthCheck>> = _providerHealthChecks.asStateFlow()
+
+    private val _downloadsStorageBytes = MutableStateFlow(0L)
+    val downloadsStorageBytes: StateFlow<Long> = _downloadsStorageBytes.asStateFlow()
+
+    private val _availableStorageBytes = MutableStateFlow(0L)
+    val availableStorageBytes: StateFlow<Long> = _availableStorageBytes.asStateFlow()
 
     private val _homeState = MutableStateFlow<UiState<HomeFeedData>>(UiState.Loading)
     val homeState: StateFlow<UiState<HomeFeedData>> = _homeState.asStateFlow()
@@ -212,7 +222,6 @@ class LumTvViewModel(
 
     /**
      * Reactive Dynamic Movie & Web Series Suggestion Engine.
-     * Automatically updates whenever new releases load or user Watch History / Watchlist / Searches change.
      */
     val dynamicSuggestions: StateFlow<DynamicSuggestionRows> = combine(
         _homeState,
@@ -249,16 +258,25 @@ class LumTvViewModel(
 
         viewModelScope.launch {
             providerRegistry.loadSavedPreferences()
-            apiHubManager.loadCachedState()
-            providerRegistry.reconcileWithSyncedHubs(apiHubManager.hubs.value)
-            val synced = apiHubManager.syncAllHubs()
-            providerRegistry.reconcileWithSyncedHubs(synced)
-            probeAllConfiguredHubs(silent = true)
+            // Sync Nxsha hubs & check Nxsha health on startup
+            val synced = runCatching { apiHubManager.syncAllHubs() }.getOrDefault(emptyList())
+            if (synced.isNotEmpty()) {
+                providerRegistry.reconcileWithSyncedHubs(synced)
+            }
+            runLiveProviderHealthCheck(silent = true)
+        }
+
+        // Reactive poster audio badge synchronization whenever NxshaLiveTrackStore records live tracks
+        viewModelScope.launch {
+            nxshaLiveTrackStore?.version?.collect {
+                rehydrateAllPosterAudioBadgesWithNxsha()
+            }
         }
 
         viewModelScope.launch {
             offlineLibraryRepository?.recoverInterruptedDownloads()
             downloadRepository.refreshDownloadStatuses()
+            refreshDownloadsStorageBytes()
         }
 
         viewModelScope.launch {
@@ -280,6 +298,25 @@ class LumTvViewModel(
         }
     }
 
+    private fun rehydrateAllPosterAudioBadgesWithNxsha() {
+        val currentHome = (_homeState.value as? UiState.Success)?.data
+        if (currentHome != null) {
+            _homeState.value = UiState.Success(catalogRepository.rehydrateHomeFeed(currentHome))
+        }
+        val currentFilms = (_filmsState.value as? UiState.Success)?.data
+        if (currentFilms != null) {
+            _filmsState.value = UiState.Success(catalogRepository.rehydrateList(currentFilms))
+        }
+        val currentSeries = (_seriesState.value as? UiState.Success)?.data
+        if (currentSeries != null) {
+            _seriesState.value = UiState.Success(catalogRepository.rehydrateList(currentSeries))
+        }
+        val currentSearch = (_searchState.value as? UiState.Success)?.data
+        if (currentSearch != null && currentSearch.isNotEmpty()) {
+            _searchState.value = UiState.Success(catalogRepository.rehydrateList(currentSearch))
+        }
+    }
+
     fun refreshHome(silent: Boolean = false) {
         viewModelScope.launch {
             if (!silent || _homeState.value !is UiState.Success) {
@@ -298,10 +335,6 @@ class LumTvViewModel(
         }
     }
 
-    /**
-     * Automatically refreshes Home new releases & suggestions in the background when returning
-     * to the app after the freshness window expires, so new releases appear automatically.
-     */
     fun refreshHomeIfStale(maxAgeMs: Long = HOME_FRESHNESS_TTL_MS) {
         val now = System.currentTimeMillis()
         if (_homeState.value is UiState.Success && now - lastHomeRefreshMs < maxAgeMs) return
@@ -377,7 +410,7 @@ class LumTvViewModel(
         viewModelScope.launch { preferencesRepository.removeRecentSearch(query) }
     }
 
-    fun recordSearchedMedia(item: MediaItem, activeQuery: String = _searchQuery.value) {
+    fun recordSearchedMedia(item: MediaItem, @Suppress("UNUSED_PARAMETER") activeQuery: String = _searchQuery.value) {
         viewModelScope.launch {
             preferencesRepository.addRecentSearchedMedia(item)
         }
@@ -432,8 +465,8 @@ class LumTvViewModel(
 
     fun loadDetails(media: MediaItem) {
         detailsLoadJob?.cancel()
-        val enrichedMedia = contentApiRepository?.enrichMediaItem(media) ?: media
-        refreshPreStreamTracks(enrichedMedia)
+        val hydratedMedia = catalogRepository.hydrateWithNxshaSync(media)
+        refreshPreStreamTracks(hydratedMedia)
         detailsLoadJob = viewModelScope.launch {
             _detailsState.value = UiState.Loading
             _subtitlesState.value = emptyList()
@@ -441,7 +474,7 @@ class LumTvViewModel(
             val watchmodeActive = preferences.value.watchmodeEnabled &&
                 providerRegistry.providers.value.firstOrNull { it.id == "watchmode_ott" }?.enabled == true
 
-            runCatching { catalogRepository.loadDetails(enrichedMedia, watchmodeEnabled = watchmodeActive) }
+            runCatching { catalogRepository.loadDetails(hydratedMedia, watchmodeEnabled = watchmodeActive) }
                 .onSuccess { initialDetails ->
                     _detailsState.value = UiState.Success(initialDetails)
                     refreshPreStreamTracks(initialDetails.item)
@@ -464,7 +497,12 @@ class LumTvViewModel(
         }
     }
 
-    private fun syncDetailsItemWithAudioOptions(mediaKey: String, audioOptions: List<Pair<String, String>>) {
+    private fun syncDetailsItemWithAudioOptions(
+        mediaKey: String,
+        audioOptions: List<Pair<String, String>>,
+        isLiveVerified: Boolean
+    ) {
+        if (!isLiveVerified) return
         val currentState = _detailsState.value as? UiState.Success ?: return
         val currentItem = currentState.data.item
         if (currentItem.mediaKey != mediaKey) return
@@ -474,31 +512,13 @@ class LumTvViewModel(
                 code.equals("hin", ignoreCase = true) ||
                 label.contains("hindi", ignoreCase = true)
         }
-        val newSpoken = buildList {
-            addAll(currentItem.spokenLanguages)
-            audioOptions.forEach { (_, label) ->
-                val clean = label.trim()
-                if (clean.isNotBlank() && none { it.equals(clean, ignoreCase = true) }) {
-                    add(clean)
-                }
-            }
-        }
         val newHasHindi = currentItem.isHindiDubbed || hasHindiOption
-        val newBadge = when {
-            newHasHindi && !currentItem.audioBadge.contains("HINDI", ignoreCase = true) -> {
-                if (audioOptions.size > 1) "HINDI · DUAL" else "HINDI"
-            }
-            else -> currentItem.audioBadge
-        }
-        if (newHasHindi != currentItem.isHindiDubbed ||
-            newBadge != currentItem.audioBadge ||
-            newSpoken.size != currentItem.spokenLanguages.size
-        ) {
+        val newBadge = AudioLanguageResolver.resolveStrictAudioBadge(hasHindi = newHasHindi)
+        if (newHasHindi != currentItem.isHindiDubbed || newBadge != currentItem.audioBadge) {
             _detailsState.value = UiState.Success(
                 currentState.data.copy(
                     item = currentItem.copy(
                         isHindiDubbed = newHasHindi,
-                        spokenLanguages = newSpoken,
                         audioBadge = newBadge
                     )
                 )
@@ -512,35 +532,39 @@ class LumTvViewModel(
         episodeNumber: Int = 0
     ) {
         preStreamInspectJob?.cancel()
-        val enrichedMedia = contentApiRepository?.enrichMediaItem(media) ?: media
-        val initialAudio = playbackProvider.resolveTruthfulAudioOptionsForMedia(enrichedMedia)
+        val hydratedMedia = catalogRepository.hydrateWithNxshaSync(media)
+        val initialAudio = playbackProvider.resolveTruthfulAudioOptionsForMedia(hydratedMedia)
         _preStreamTracks.value = PreStreamTrackSummary(
-            mediaKey = enrichedMedia.mediaKey,
+            mediaKey = hydratedMedia.mediaKey,
             isInspecting = true,
             availableAudioOptions = initialAudio,
             availableQualityOptions = emptyList(),
-            sourceNote = "Checking genuine tracks & resolutions..."
+            sourceNote = "Checking available tracks..."
         )
         preStreamInspectJob = viewModelScope.launch {
             val inspected = runCatching {
                 centralProviderManager.inspectPreStreamTracks(
-                    media = enrichedMedia,
+                    media = hydratedMedia,
                     seasonNumber = seasonNumber,
                     episodeNumber = episodeNumber,
                     syncedHubs = apiHubs.value
                 )
             }.getOrElse {
                 PreStreamTrackSummary(
-                    mediaKey = enrichedMedia.mediaKey,
+                    mediaKey = hydratedMedia.mediaKey,
                     isInspecting = false,
                     availableAudioOptions = initialAudio,
-                    availableQualityOptions = listOf("auto" to "Auto (Adaptive · Syncs Live)"),
-                    sourceNote = "Verified title audio · Adaptive stream"
+                    availableQualityOptions = com.example.data.playback.NxshaResolutionPolicy.defaultQualityOptions(),
+                    sourceNote = "Nxsha ready"
                 )
             }
-            if (_preStreamTracks.value.mediaKey == enrichedMedia.mediaKey) {
+            if (_preStreamTracks.value.mediaKey == hydratedMedia.mediaKey) {
                 _preStreamTracks.value = inspected
-                syncDetailsItemWithAudioOptions(enrichedMedia.mediaKey, inspected.availableAudioOptions)
+                syncDetailsItemWithAudioOptions(
+                    mediaKey = hydratedMedia.mediaKey,
+                    audioOptions = inspected.availableAudioOptions,
+                    isLiveVerified = inspected.isLiveSynced
+                )
             }
         }
     }
@@ -548,8 +572,6 @@ class LumTvViewModel(
     /**
      * Real-time telemetry bridge called from PlayerScreen whenever Nxsha (or ExoPlayer)
      * detects or switches live audio tracks, active audio labels, or video resolutions.
-     * Persists the snapshot in [NxshaLiveTrackStore] and immediately updates [preStreamTracks]
-     * so DetailsScreen and subsequent sessions stay 100% synchronized.
      */
     fun recordLiveNxshaTracks(
         media: MediaItem,
@@ -578,38 +600,40 @@ class LumTvViewModel(
         if (snapshot != null && snapshot.hasLiveData && (currentSummary.mediaKey == media.mediaKey || currentSummary.mediaKey.isBlank())) {
             val runtimeMins = media.runtimeMinutes
                 ?: if (media.mediaType == MediaType.SERIES) 45 else 120
-            val syncedAudio = if (snapshot.audioTracks.isNotEmpty()) {
-                snapshot.audioTracks
-            } else {
-                currentSummary.availableAudioOptions.ifEmpty {
-                    playbackProvider.resolveTruthfulAudioOptionsForMedia(media)
-                }
-            }
+            val syncedAudio = playbackProvider.resolveTruthfulAudioOptionsForMedia(
+                media = media,
+                detectedAudioLabels = snapshot.audioTracks.map { it.second }
+            )
             val syncedQuality = if (snapshot.availableHeights.isNotEmpty()) {
                 centralProviderManager.buildTruthfulQualityOptions(
                     rawResolutions = snapshot.availableHeights.map { "${it}p" },
                     runtimeMinutes = runtimeMins,
-                    includeAutoWhenMultiple = true
+                    includeAutoWhenMultiple = false
                 )
             } else if (snapshot.activeHeight > 0) {
                 val activeCode = playbackProvider.resolveResolutionCode("${snapshot.activeHeight}p")
                 val activeDisplay = snapshot.activeQualityLabel.ifBlank { activeCode }
-                listOf("auto" to "Auto ($activeDisplay)", activeCode to activeDisplay)
+                listOf(activeCode to activeDisplay)
             } else {
                 currentSummary.availableQualityOptions
             }
+            val strictActiveLabel = syncedAudio.firstOrNull()?.second ?: NxshaAudioPolicy.LABEL_HINDI
             _preStreamTracks.value = currentSummary.copy(
                 mediaKey = media.mediaKey,
                 isInspecting = false,
                 availableAudioOptions = syncedAudio,
                 availableQualityOptions = syncedQuality,
-                sourceNote = "Live-synced with Nxsha",
+                sourceNote = "Synced with Nxsha Live Tracks",
                 isVerifiedManifest = true,
                 isLiveSynced = true,
-                activeAudioLabel = snapshot.activeAudioLabel.ifBlank { currentSummary.activeAudioLabel },
-                activeQualityLabel = snapshot.activeQualityLabel.ifBlank { currentSummary.activeQualityLabel }
+                activeAudioLabel = strictActiveLabel,
+                activeQualityLabel = snapshot.activeQualityLabel.ifBlank { currentSummary.activeQualityLabel.ifBlank { "480p" } }
             )
-            syncDetailsItemWithAudioOptions(media.mediaKey, syncedAudio)
+            syncDetailsItemWithAudioOptions(
+                mediaKey = media.mediaKey,
+                audioOptions = syncedAudio,
+                isLiveVerified = true
+            )
         }
     }
 
@@ -656,7 +680,7 @@ class LumTvViewModel(
                 _subtitleStatusMessage.value = if (directSubs.isNotEmpty()) {
                     "${directSubs.size} subtitle(s) ready"
                 } else {
-                    "Subtitles unavailable offline"
+                    "Using Nxsha built-in subtitles"
                 }
             }
         }
@@ -747,7 +771,7 @@ class LumTvViewModel(
         seasonNumber: Int = 0,
         episodeNumber: Int = 0,
         preferredLang: String = preferences.value.preferredAudioLanguage,
-        preferredSub: String = "en",
+        preferredSub: String = preferences.value.preferredSubtitleLanguage,
         preferredQuality: String? = null,
         serverPriority: String = preferences.value.preferredServerPriority
     ): List<PlaybackServer> {
@@ -759,7 +783,6 @@ class LumTvViewModel(
             preferredMaxQuality = prefs.preferredMaxQuality,
             network = net
         )
-        val screenScapeOk = providerRegistry.isProviderHealthy("builtin_screenscape")
         val allCandidates = centralProviderManager.resolveCandidates(
             media = media,
             seasonNumber = seasonNumber,
@@ -769,21 +792,21 @@ class LumTvViewModel(
             effectiveResolutionCode = decision.effectiveResolutionCode,
             serverPriority = serverPriority,
             syncedHubs = apiHubs.value,
-            screenScapeHealthy = screenScapeOk,
-            preferredProviderId = prefs.preferredProvider
+            preferredProviderId = NxshaProvider.PROVIDER_ID,
+            preferredNxshaServer = prefs.preferredNxshaServer,
+            nxshaOneServerOnly = prefs.nxshaOneServerOnly,
+            nxshaDisableDownloadButton = prefs.nxshaDisableDownloadButton,
+            nxshaDisableAppAd = prefs.nxshaDisableAppAd
         )
-        val candidates = allCandidates.filter { srv ->
-            srv.streamUrl.startsWith("file://") || providerRegistry.isBuiltInServerEnabled(srv.id)
-        }.ifEmpty { allCandidates }
         return if (prefs.autoSourceSelection) {
             centralProviderManager.rankCompatibleSources(
-                servers = candidates,
+                servers = allCandidates,
                 probesById = _repoServerProbes.value,
                 requestedAudioLang = preferredLang,
                 targetResolutionCode = decision.effectiveResolutionCode
             )
         } else {
-            candidates
+            allCandidates
         }
     }
 
@@ -792,7 +815,7 @@ class LumTvViewModel(
         seasonNumber: Int = 0,
         episodeNumber: Int = 0,
         preferredLang: String = preferences.value.preferredAudioLanguage,
-        preferredSub: String = "en",
+        preferredSub: String = preferences.value.preferredSubtitleLanguage,
         preferredQuality: String? = null,
         serverPriority: String = preferences.value.preferredServerPriority,
         forceRefresh: Boolean = false
@@ -809,7 +832,6 @@ class LumTvViewModel(
             preferredMaxQuality = prefs.preferredMaxQuality,
             network = net
         )
-        val screenScapeOk = providerRegistry.isProviderHealthy("builtin_screenscape")
         val allCandidates = centralProviderManager.resolveCandidatesAsync(
             media = media,
             seasonNumber = seasonNumber,
@@ -819,22 +841,23 @@ class LumTvViewModel(
             effectiveResolutionCode = decision.effectiveResolutionCode,
             serverPriority = cleanPriority,
             syncedHubs = apiHubs.value,
-            screenScapeHealthy = screenScapeOk,
-            preferredProviderId = prefs.preferredProvider,
-            forceRefresh = isRefresh
+            preferredProviderId = NxshaProvider.PROVIDER_ID,
+            allowAutoFailover = prefs.autoProviderFallback,
+            forceRefresh = isRefresh,
+            preferredNxshaServer = prefs.preferredNxshaServer,
+            nxshaOneServerOnly = prefs.nxshaOneServerOnly,
+            nxshaDisableDownloadButton = prefs.nxshaDisableDownloadButton,
+            nxshaDisableAppAd = prefs.nxshaDisableAppAd
         )
-        val candidates = allCandidates.filter { srv ->
-            srv.streamUrl.startsWith("file://") || providerRegistry.isBuiltInServerEnabled(srv.id)
-        }.ifEmpty { allCandidates }
         return if (prefs.autoSourceSelection) {
             centralProviderManager.rankCompatibleSources(
-                servers = candidates,
+                servers = allCandidates,
                 probesById = _repoServerProbes.value,
                 requestedAudioLang = preferredLang,
                 targetResolutionCode = decision.effectiveResolutionCode
             )
         } else {
-            candidates
+            allCandidates
         }
     }
 
@@ -852,40 +875,31 @@ class LumTvViewModel(
         seasonNumber: Int = 0,
         episodeNumber: Int = 0,
         preferredLang: String = preferences.value.preferredAudioLanguage,
-        preferredRepoId: String = preferences.value.preferredServerPriority
+        @Suppress("UNUSED_PARAMETER")
+        preferredRepoId: String = NxshaProvider.PROVIDER_ID
     ): List<DownloadOption> {
         val summary = _preStreamTracks.value.takeIf { it.mediaKey == media.mediaKey }
-
-        val bestHealthyRepoId = _repoServerProbes.value.values
-            .filter { it.status == ServerHealthStatus.ONLINE || it.status == ServerHealthStatus.SLOW }
-            .minWithOrNull(
-                compareBy<ServerProbeResult> {
-                    if (it.status == ServerHealthStatus.ONLINE) 0 else 1
-                }.thenBy { if (it.latencyMs > 0L) it.latencyMs else Long.MAX_VALUE }
-            )?.repoId ?: preferredRepoId
-
-        val detectedRes = summary?.availableQualityOptions
-            ?.map { it.first }
-            ?.filter { it != "auto" && it != "direct" }
-            .orEmpty()
-
-        val fallbackOptions = playbackProvider.resolveDownloadOptions(
+        val cachedOrchestrated = providerOrchestrator?.getCachedPlayback(
+            mediaKey = media.mediaKey,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            preferredAudioLang = preferredLang
+        )
+        val directOpts = playbackProvider.resolveDownloadOptions(
             media = media,
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
             preferredLang = preferredLang,
-            preferredRepoId = bestHealthyRepoId,
-            syncedHubs = apiHubs.value,
-            detectedResolutions = detectedRes,
             directFileSizeBytes = summary?.directFileSizeBytes ?: -1L
         )
-
-        val directFromSummary = if (seasonNumber == 0 && episodeNumber == 0) {
-            summary?.resolvedDownloadOptions.orEmpty()
-        } else {
-            emptyList()
+        val orchestratedOpts = when {
+            cachedOrchestrated != null && cachedOrchestrated.downloadOptions.isNotEmpty() ->
+                cachedOrchestrated.downloadOptions
+            seasonNumber == 0 && episodeNumber == 0 ->
+                summary?.resolvedDownloadOptions.orEmpty()
+            else -> emptyList()
         }
-        return mergeDownloadOptions(directFromSummary, fallbackOptions, preferredLang)
+        return filterNxshaDownloads(directOpts + orchestratedOpts, preferredLang)
     }
 
     suspend fun resolveDownloadOptionsAsync(
@@ -894,7 +908,8 @@ class LumTvViewModel(
         episodeNumber: Int = 0,
         preferredLang: String = preferences.value.preferredAudioLanguage
     ): List<DownloadOption> {
-        val syncFallback = resolveDownloadOptions(
+        val prefs = preferences.value
+        val directOpts = playbackProvider.resolveDownloadOptions(
             media = media,
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
@@ -905,29 +920,32 @@ class LumTvViewModel(
                 media = media,
                 seasonNumber = seasonNumber,
                 episodeNumber = episodeNumber,
-                preferredAudioLang = preferredLang
+                preferredAudioLang = preferredLang,
+                preferredSubtitleLang = prefs.preferredSubtitleLanguage,
+                preferredServer = prefs.preferredNxshaServer
             )?.getOrNull().orEmpty()
         }.getOrDefault(emptyList())
 
-        return mergeDownloadOptions(orchestrated, syncFallback, preferredLang)
+        return filterNxshaDownloads(directOpts + orchestrated, preferredLang)
     }
 
-    private fun mergeDownloadOptions(
-        directOptions: List<DownloadOption>,
-        fallbackOptions: List<DownloadOption>,
+    private fun filterNxshaDownloads(
+        options: List<DownloadOption>,
         preferredLang: String
     ): List<DownloadOption> {
         val targetLabel = playbackProvider.resolveAudioTrackLabel(preferredLang)
-        val validDirect = directOptions.filter { it.isAuthorizedDirect && it.downloadUrl.isNotBlank() }
-        if (validDirect.isEmpty()) return fallbackOptions
+        val valid = options.filter {
+            (it.isAuthorizedDirect || it.isNxshaInPlayerDownload) && it.downloadUrl.isNotBlank()
+        }
+        if (valid.isEmpty()) return emptyList()
 
-        val matchingAudio = validDirect.filter {
+        val matchingAudio = valid.filter {
             it.audioLabel.equals(targetLabel, ignoreCase = true) ||
                 it.audioLabel.contains(targetLabel, ignoreCase = true)
         }
-        val prioritizedDirect = matchingAudio.ifEmpty { validDirect }
-        return (prioritizedDirect + fallbackOptions.filter { it.isAuthorizedDirect })
-            .distinctBy { "${it.resolutionCode.lowercase()}|${it.audioLabel.lowercase()}" }
+        val prioritized = matchingAudio.ifEmpty { valid }
+        return prioritized
+            .distinctBy { "${it.providerServerName.lowercase()}|${it.resolutionCode.lowercase()}|${it.audioLabel.lowercase()}" }
     }
 
     fun startDownload(
@@ -946,48 +964,20 @@ class LumTvViewModel(
                         it.first.equals(option.audioLabel, ignoreCase = true)
                 }?.first ?: prefs.preferredAudioLanguage
 
-                // Resolve a fresh signed link right as download starts so CDN tokens are never stale
                 val candidateServers = resolvePlaybackServersAsync(
                     media = media,
                     seasonNumber = seasonNumber,
                     episodeNumber = episodeNumber,
                     preferredLang = audioCode,
-                    preferredSub = "en",
+                    preferredSub = prefs.preferredSubtitleLanguage,
                     preferredQuality = option.resolutionCode,
                     serverPriority = prefs.preferredServerPriority,
-                    forceRefresh = true
+                    forceRefresh = false
                 )
-                val freshDownloads = runCatching {
-                    providerOrchestrator?.resolveDownloads(
-                        media = media,
-                        seasonNumber = seasonNumber,
-                        episodeNumber = episodeNumber,
-                        preferredAudioLang = audioCode
-                    )?.getOrNull().orEmpty()
-                }.getOrDefault(emptyList())
-                val refreshedMatch = freshDownloads.firstOrNull {
-                    it.isAuthorizedDirect &&
-                        it.downloadUrl.isNotBlank() &&
-                        it.resolutionCode.equals(option.resolutionCode, ignoreCase = true) &&
-                        it.audioLabel.equals(option.audioLabel, ignoreCase = true)
-                } ?: freshDownloads.firstOrNull {
-                    it.isAuthorizedDirect &&
-                        it.downloadUrl.isNotBlank() &&
-                        it.resolutionCode.equals(option.resolutionCode, ignoreCase = true)
-                }
-                val effectiveOption = if (refreshedMatch != null) {
-                    option.copy(
-                        downloadUrl = refreshedMatch.downloadUrl,
-                        fallbackUrl = refreshedMatch.fallbackUrl.ifBlank { option.fallbackUrl },
-                        isAuthorizedDirect = true
-                    )
-                } else {
-                    option
-                }
 
                 downloadRepository.startOrSaveDownload(
                     media = media,
-                    option = effectiveOption,
+                    option = option,
                     seasonNumber = seasonNumber,
                     episodeNumber = episodeNumber,
                     episodeTitle = episodeTitle,
@@ -1001,9 +991,10 @@ class LumTvViewModel(
                     DownloadState.QUEUED, DownloadState.DOWNLOADING ->
                         "Downloading ${media.title} (${record.resolution} · ${record.audioLabel})"
                     DownloadState.PAUSED -> "Download paused (${record.resolution} · ${record.audioLabel})"
-                    DownloadState.EXTERNAL_LINK -> record.errorMessage ?: NxshaProvider.DOWNLOAD_UNAVAILABLE_MESSAGE
+                    DownloadState.EXTERNAL_LINK -> "Use Nxsha's in-player download button inside the player"
                 }
                 _snackbarEvents.tryEmit(message)
+                refreshDownloadsStorageBytes()
                 onReady(record)
             }.onFailure { e ->
                 _snackbarEvents.tryEmit(e.localizedMessage ?: "Unable to start download")
@@ -1042,6 +1033,7 @@ class LumTvViewModel(
     fun removeDownload(recordId: String, downloadManagerId: Long = -1L) {
         viewModelScope.launch {
             downloadRepository.removeDownload(recordId, downloadManagerId)
+            refreshDownloadsStorageBytes()
             _snackbarEvents.tryEmit("Removed from Downloads")
         }
     }
@@ -1049,6 +1041,7 @@ class LumTvViewModel(
     fun clearAllDownloads() {
         viewModelScope.launch {
             downloadRepository.clearAllDownloads()
+            refreshDownloadsStorageBytes()
             _snackbarEvents.tryEmit("Downloads cleared")
         }
     }
@@ -1056,6 +1049,18 @@ class LumTvViewModel(
     fun refreshDownloadStatuses() {
         viewModelScope.launch {
             downloadRepository.refreshDownloadStatuses()
+            refreshDownloadsStorageBytes()
+        }
+    }
+
+    fun refreshDownloadsStorageBytes() {
+        viewModelScope.launch {
+            _downloadsStorageBytes.value = runCatching {
+                downloadRepository.computeTotalDownloadsBytes()
+            }.getOrDefault(0L)
+            _availableStorageBytes.value = runCatching {
+                downloadRepository.computeAvailableStorageBytes()
+            }.getOrDefault(0L)
         }
     }
 
@@ -1065,65 +1070,35 @@ class LumTvViewModel(
         }.getOrDefault(emptyList())
     }
 
-    fun probeAllConfiguredHubs(silent: Boolean = false) {
+    fun runLiveProviderHealthCheck(silent: Boolean = false) {
         viewModelScope.launch {
             if (_isProbingServers.value) return@launch
             _isProbingServers.value = true
             runCatching {
-                val sampleMedia = MediaItem(
-                    id = "tt8178634",
-                    imdbId = "tt8178634",
-                    tmdbId = "579974",
-                    mediaType = MediaType.MOVIE,
-                    title = "RRR",
-                    overview = "",
-                    posterUrl = "",
-                    backdropUrl = "",
-                    rating = 8.0,
-                    releaseYear = "2022"
-                )
-                val prefs = preferences.value
-                val net = runCatching { networkSnapshotProvider() }.getOrDefault(NetworkSnapshot())
-                val decision = NetworkQualityAdvisor.resolveDecision(
-                    requestedQuality = prefs.preferredStreamQuality,
-                    dataSaverEnabled = prefs.dataSaverEnabled,
-                    preferredMaxQuality = prefs.preferredMaxQuality,
-                    network = net
-                )
-                val allServers = centralProviderManager.resolveCandidates(
-                    media = sampleMedia,
-                    preferredAudioLang = prefs.preferredAudioLanguage,
-                    effectiveResolutionCode = decision.effectiveResolutionCode,
-                    serverPriority = prefs.preferredServerPriority,
-                    syncedHubs = apiHubs.value,
-                    screenScapeHealthy = true
-                )
-                val results = centralProviderManager.probeCandidatesControlled(allServers)
-                providerRegistry.recordLiveProbes(results)
-                val bestPerRepo = results.groupBy { it.repoId }.mapValues { (_, list) ->
-                    list.minWithOrNull(
-                        compareBy<ServerProbeResult> {
-                            when (it.status) {
-                                ServerHealthStatus.ONLINE -> 0
-                                ServerHealthStatus.SLOW -> 1
-                                ServerHealthStatus.PROBING -> 2
-                                ServerHealthStatus.OFFLINE -> 3
-                            }
-                        }.thenBy { if (it.latencyMs > 0L) it.latencyMs else Long.MAX_VALUE }
-                    )!!
-                }
-                _repoServerProbes.value = bestPerRepo
+                val orchestrator = providerOrchestrator ?: return@runCatching
+                val checks = orchestrator.checkAllProvidersHealth()
+                _providerHealthChecks.value = checks
+                providerRegistry.recordProviderHealthChecks(checks)
                 if (!silent) {
-                    val onlineServers = results.count {
-                        it.status == ServerHealthStatus.ONLINE || it.status == ServerHealthStatus.SLOW
+                    val nxshaHealth = checks[NxshaProvider.PROVIDER_ID]
+                    val msg = if (nxshaHealth?.status == ProviderHealthStatus.HEALTHY || nxshaHealth?.status == ProviderHealthStatus.SLOW) {
+                        "Nxsha online (${nxshaHealth.latencyMs} ms)"
+                    } else {
+                        nxshaHealth?.message ?: "Nxsha health check complete"
                     }
-                    _snackbarEvents.tryEmit(
-                        "Health check complete · $onlineServers sources online"
-                    )
+                    _snackbarEvents.tryEmit(msg)
+                }
+            }.onFailure { err ->
+                if (!silent) {
+                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Nxsha health check failed")
                 }
             }
             _isProbingServers.value = false
         }
+    }
+
+    fun probeAllConfiguredHubs(silent: Boolean = false) {
+        runLiveProviderHealthCheck(silent = silent)
     }
 
     fun syncAllApiHubs() {
@@ -1131,7 +1106,7 @@ class LumTvViewModel(
             val synced = apiHubManager.syncAllHubs()
             providerRegistry.reconcileWithSyncedHubs(synced)
             probeAllConfiguredHubs(silent = true)
-            _snackbarEvents.tryEmit("API Hubs & providers synced")
+            _snackbarEvents.tryEmit("Nxsha server hubs synced")
         }
     }
 
@@ -1180,12 +1155,34 @@ class LumTvViewModel(
         viewModelScope.launch { preferencesRepository.setAutoPlayNextEpisode(enabled) }
     }
 
+    fun updateAutoAudioSelectionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setAutoAudioSelectionEnabled(enabled)
+            providerOrchestrator?.clearSessionCache()
+        }
+    }
+
     fun updatePreferredStreamQuality(quality: String) {
-        viewModelScope.launch { preferencesRepository.setPreferredStreamQuality(quality) }
+        val cleanCode = if (playbackProvider.isAutoQuality(quality)) {
+            "auto"
+        } else {
+            playbackProvider.resolveResolutionCode(quality)
+        }
+        viewModelScope.launch {
+            preferencesRepository.setPreferredStreamQuality(cleanCode)
+            if (cleanCode != "auto") {
+                preferencesRepository.setPreferredMaxQuality(cleanCode)
+            }
+            providerOrchestrator?.clearSessionCache()
+        }
     }
 
     fun updatePreferredAudioLanguage(langCode: String) {
-        viewModelScope.launch { preferencesRepository.setPreferredAudioLanguage(langCode) }
+        val cleanCode = NxshaAudioPolicy.normalizeCode(langCode)
+        viewModelScope.launch {
+            preferencesRepository.setPreferredAudioLanguage(cleanCode)
+            providerOrchestrator?.clearSessionCache()
+        }
     }
 
     fun updateDataSaverEnabled(enabled: Boolean) {
@@ -1230,27 +1227,94 @@ class LumTvViewModel(
         }
     }
 
-    fun updatePreferredProvider(providerId: String) {
+    fun updatePreferredSubtitleLanguage(langCode: String) {
         viewModelScope.launch {
-            val normalized = when (providerId.lowercase()) {
-                ContentApiConfig.PROVIDER_ID -> ContentApiConfig.PROVIDER_ID
-                "nxsha_only" -> "nxsha_only"
-                else -> NxshaProvider.PROVIDER_ID
-            }
-            preferencesRepository.setPreferredProvider(normalized)
+            preferencesRepository.setPreferredSubtitleLanguage(langCode)
             providerOrchestrator?.clearSessionCache()
-            val label = when (normalized) {
-                ContentApiConfig.PROVIDER_ID -> ContentApiConfig.PROVIDER_DISPLAY_NAME
-                else -> "Nxsha"
+        }
+    }
+
+    fun updatePreferredNxshaServer(serverName: String) {
+        viewModelScope.launch {
+            preferencesRepository.setPreferredNxshaServer(serverName)
+            providerOrchestrator?.clearSessionCache()
+            val label = serverName.ifBlank { "Auto (Nxsha Smart Routing)" }
+            _snackbarEvents.tryEmit("Nxsha server: $label")
+        }
+    }
+
+    fun updateNxshaOneServerOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setNxshaOneServerOnly(enabled)
+            providerOrchestrator?.clearSessionCache()
+        }
+    }
+
+    fun updateNxshaDisableDownloadButton(disabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setNxshaDisableDownloadButton(disabled)
+            providerOrchestrator?.clearSessionCache()
+        }
+    }
+
+    fun updateNxshaDisableAppAd(disabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setNxshaDisableAppAd(disabled)
+            providerOrchestrator?.clearSessionCache()
+        }
+    }
+
+    fun updatePreferredProvider(@Suppress("UNUSED_PARAMETER") providerId: String) {
+        viewModelScope.launch {
+            preferencesRepository.setPreferredProvider(NxshaProvider.PROVIDER_ID)
+            providerOrchestrator?.clearSessionCache()
+        }
+    }
+
+    fun clearAppCache(context: Context) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                providerOrchestrator?.invalidateMediaCache()
+                coil.Coil.imageLoader(context.applicationContext).memoryCache?.clear()
+                coil.Coil.imageLoader(context.applicationContext).diskCache?.clear()
+                context.applicationContext.cacheDir.listFiles()?.forEach { f ->
+                    if (f.name != "lumtv_offline.db") {
+                        f.deleteRecursively()
+                    }
+                }
             }
-            _snackbarEvents.tryEmit("Primary provider active: $label")
+            _snackbarEvents.tryEmit("Temporary app cache cleared")
         }
     }
 
     fun getCachedItem(mediaKey: String): MediaItem? = catalogRepository.getCachedItem(mediaKey)
 
+    fun getAllCatalogItems(): List<MediaItem> {
+        val homeFeed = (_homeState.value as? UiState.Success)?.data
+        val fromHome = if (homeFeed != null) {
+            homeFeed.featured +
+                homeFeed.recentlyReleased +
+                homeFeed.newReleaseMovies +
+                homeFeed.newReleaseSeries +
+                homeFeed.popularMovies +
+                homeFeed.seriesSpotlight +
+                homeFeed.hindiIndianHits +
+                homeFeed.animeSpotlight +
+                homeFeed.trendingNow +
+                homeFeed.highAdrenaline +
+                homeFeed.horrorUnexplained +
+                homeFeed.classicHits
+        } else {
+            emptyList()
+        }
+        val fromFilms = (_filmsState.value as? UiState.Success)?.data.orEmpty()
+        val fromSeries = (_seriesState.value as? UiState.Success)?.data.orEmpty()
+        val fromRepo = catalogRepository.getAllCachedItems()
+        return (fromHome + fromFilms + fromSeries + fromRepo).distinctBy { it.mediaKey }
+    }
+
     private companion object {
         const val TAG = "LumTvViewModel"
-        const val HOME_FRESHNESS_TTL_MS = 15L * 60L * 1000L // 15 minutes
+        const val HOME_FRESHNESS_TTL_MS = 15L * 60L * 1000L
     }
 }

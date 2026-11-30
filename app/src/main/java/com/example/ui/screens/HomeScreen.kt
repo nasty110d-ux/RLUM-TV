@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -19,16 +20,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.NightsStay
@@ -117,7 +124,12 @@ fun HomeScreen(
 ) {
     var isRefreshing by remember { mutableStateOf(false) }
     var activeFilter by remember { mutableStateOf(HomeFeedFilter.ALL) }
+    var seeAllSection by remember { mutableStateOf<Pair<String, List<MediaItem>>?>(null) }
     val genreList = remember(categories) { listOf("All") + categories.map { it.title } }
+
+    BackHandler(enabled = seeAllSection != null) {
+        seeAllSection = null
+    }
 
     LaunchedEffect(homeState) {
         if (homeState is UiState.Success || homeState is UiState.Error) {
@@ -132,6 +144,70 @@ fun HomeScreen(
     ) {
         val adaptiveHeroHeight = (maxHeight * 0.56f).coerceIn(420.dp, 530.dp)
         val gridColumns = if (maxWidth >= 600.dp) 4 else 3
+
+        val activeSeeAll = seeAllSection
+        if (activeSeeAll != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBlack)
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = { seeAllSection = null },
+                        modifier = Modifier.testTag("see_all_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to Home",
+                            tint = TextPrimary
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeSeeAll.first,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "${activeSeeAll.second.distinctBy { it.mediaKey }.size} titles",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary
+                        )
+                    }
+                }
+
+                val uniqueSeeAll = remember(activeSeeAll.second) {
+                    activeSeeAll.second.distinctBy { it.mediaKey }
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(gridColumns),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("home_see_all_grid")
+                ) {
+                    items(uniqueSeeAll, key = { it.mediaKey }) { item ->
+                        val transitionKey = "poster_seeall_${item.mediaKey}"
+                        PosterCard(
+                            media = item,
+                            transitionKey = transitionKey,
+                            onClick = { onOpenDetails(item, transitionKey) }
+                        )
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
 
         LumTvPullRefresh(
             isRefreshing = isRefreshing,
@@ -266,6 +342,45 @@ fun HomeScreen(
                         // Mode-specific dynamic content
                         when (activeFilter) {
                             HomeFeedFilter.ALL -> {
+                                // Continue Watching Rail placed right near the top under featured banner
+                                if (continueWatching.isNotEmpty()) {
+                                    item(key = "continue_watching") {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayCircle,
+                                                    contentDescription = null,
+                                                    tint = LumGold,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = "Continue Watching",
+                                                    style = MaterialTheme.typography.headlineMedium,
+                                                    color = TextPrimary
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(12.dp))
+                                            LazyRow(
+                                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                items(continueWatching, key = { it.id }) { historyItem ->
+                                                    ContinueWatchingCard(
+                                                        item = historyItem,
+                                                        onResumeClick = { onResumeHistory(historyItem) },
+                                                        onRemoveClick = { onRemoveContinueWatching(historyItem.id) }
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(20.dp))
+                                        }
+                                    }
+                                }
+
                                 // Quick Genre Discovery Pills
                                 item(key = "category_pills") {
                                     LazyRow(
@@ -311,54 +426,49 @@ fun HomeScreen(
                                     Spacer(modifier = Modifier.height(14.dp))
                                 }
 
-                                // Continue Watching Rail
-                                if (continueWatching.isNotEmpty()) {
-                                    item(key = "continue_watching") {
-                                        Column(modifier = Modifier.fillMaxWidth()) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 16.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PlayCircle,
-                                                    contentDescription = null,
-                                                    tint = LumGold,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Text(
-                                                    text = "Continue Watching",
-                                                    style = MaterialTheme.typography.headlineMedium,
-                                                    color = TextPrimary
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(12.dp))
-                                            LazyRow(
-                                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                items(continueWatching, key = { it.id }) { historyItem ->
-                                                    ContinueWatchingCard(
-                                                        item = historyItem,
-                                                        onResumeClick = { onResumeHistory(historyItem) },
-                                                        onRemoveClick = { onRemoveContinueWatching(historyItem.id) }
-                                                    )
-                                                }
-                                            }
-                                            Spacer(modifier = Modifier.height(24.dp))
-                                        }
-                                    }
-                                }
-
-                                // Dynamic New Releases (auto-updates with latest movies + web series)
-                                if (dynamicSuggestions.freshNewReleases.isNotEmpty()) {
+                                // 1. New Releases
+                                val newReleasesList = dynamicSuggestions.freshNewReleases.ifEmpty { feed.recentlyReleased }
+                                if (newReleasesList.isNotEmpty()) {
                                     item(key = "dynamic_new_releases") {
                                         MediaSectionRow(
                                             title = "New Releases",
                                             sectionKey = "new_releases_spotlight",
                                             icon = Icons.Rounded.NewReleases,
-                                            items = dynamicSuggestions.freshNewReleases,
-                                            onItemClick = onOpenDetails
+                                            items = newReleasesList,
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "New Releases" to newReleasesList }
+                                        )
+                                        Spacer(modifier = Modifier.height(24.dp))
+                                    }
+                                }
+
+                                // 2. Popular Movies
+                                val popularMoviesList = feed.popularMovies.ifEmpty { dynamicSuggestions.suggestedMovies }
+                                if (popularMoviesList.isNotEmpty()) {
+                                    item(key = "popular_movies") {
+                                        MediaSectionRow(
+                                            title = "Popular Movies",
+                                            sectionKey = "popular_movies",
+                                            icon = Icons.Rounded.LocalFireDepartment,
+                                            items = popularMoviesList,
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "Popular Movies" to popularMoviesList }
+                                        )
+                                        Spacer(modifier = Modifier.height(24.dp))
+                                    }
+                                }
+
+                                // 3. Web Series
+                                val webSeriesList = feed.seriesSpotlight.ifEmpty { dynamicSuggestions.suggestedSeries }
+                                if (webSeriesList.isNotEmpty()) {
+                                    item(key = "web_series_spotlight") {
+                                        MediaSectionRow(
+                                            title = "Web Series",
+                                            sectionKey = "web_series",
+                                            icon = Icons.Rounded.Tv,
+                                            items = webSeriesList,
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "Web Series" to webSeriesList }
                                         )
                                         Spacer(modifier = Modifier.height(24.dp))
                                     }
@@ -373,7 +483,10 @@ fun HomeScreen(
                                             sectionKey = "because_you_watched",
                                             icon = Icons.Rounded.Recommend,
                                             items = dynamicSuggestions.becauseYouWatchedItems,
-                                            onItemClick = onOpenDetails
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = {
+                                                seeAllSection = "Because You Watched $anchorTitle" to dynamicSuggestions.becauseYouWatchedItems
+                                            }
                                         )
                                         Spacer(modifier = Modifier.height(24.dp))
                                     }
@@ -388,22 +501,7 @@ fun HomeScreen(
                                             icon = Icons.Rounded.Movie,
                                             items = dynamicSuggestions.suggestedMovies,
                                             onItemClick = onOpenDetails,
-                                            onSeeAllClick = { activeFilter = HomeFeedFilter.FILMS }
-                                        )
-                                        Spacer(modifier = Modifier.height(24.dp))
-                                    }
-                                }
-
-                                // Dynamic Web Series Suggestions
-                                if (dynamicSuggestions.suggestedSeries.isNotEmpty()) {
-                                    item(key = "dynamic_suggested_series") {
-                                        MediaSectionRow(
-                                            title = "Web Series Picks",
-                                            sectionKey = "suggested_series",
-                                            icon = Icons.Rounded.Tv,
-                                            items = dynamicSuggestions.suggestedSeries,
-                                            onItemClick = onOpenDetails,
-                                            onSeeAllClick = { activeFilter = HomeFeedFilter.SERIES }
+                                            onSeeAllClick = { seeAllSection = "Suggested Movies" to dynamicSuggestions.suggestedMovies }
                                         )
                                         Spacer(modifier = Modifier.height(24.dp))
                                     }
@@ -417,7 +515,8 @@ fun HomeScreen(
                                             sectionKey = "hindi_hits",
                                             icon = Icons.Rounded.GraphicEq,
                                             items = feed.hindiIndianHits,
-                                            onItemClick = onOpenDetails
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "Hindi & Indian Hits" to feed.hindiIndianHits }
                                         )
                                         Spacer(modifier = Modifier.height(24.dp))
                                     }
@@ -431,7 +530,8 @@ fun HomeScreen(
                                             sectionKey = "anime",
                                             icon = Icons.Rounded.AutoAwesome,
                                             items = feed.animeSpotlight,
-                                            onItemClick = onOpenDetails
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "Top Anime" to feed.animeSpotlight }
                                         )
                                         Spacer(modifier = Modifier.height(24.dp))
                                     }
@@ -444,7 +544,8 @@ fun HomeScreen(
                                         sectionKey = "trending",
                                         icon = Icons.Rounded.Whatshot,
                                         items = feed.trendingNow,
-                                        onItemClick = onOpenDetails
+                                        onItemClick = onOpenDetails,
+                                        onSeeAllClick = { seeAllSection = "Trending Now" to feed.trendingNow }
                                     )
                                     Spacer(modifier = Modifier.height(24.dp))
                                 }
@@ -456,7 +557,8 @@ fun HomeScreen(
                                         sectionKey = "action",
                                         icon = Icons.Rounded.Bolt,
                                         items = feed.highAdrenaline,
-                                        onItemClick = onOpenDetails
+                                        onItemClick = onOpenDetails,
+                                        onSeeAllClick = { seeAllSection = "Action Hits" to feed.highAdrenaline }
                                     )
                                     Spacer(modifier = Modifier.height(24.dp))
                                 }
@@ -468,7 +570,8 @@ fun HomeScreen(
                                         sectionKey = "horror",
                                         icon = Icons.Rounded.NightsStay,
                                         items = feed.horrorUnexplained,
-                                        onItemClick = onOpenDetails
+                                        onItemClick = onOpenDetails,
+                                        onSeeAllClick = { seeAllSection = "Horror & Mystery" to feed.horrorUnexplained }
                                     )
                                     Spacer(modifier = Modifier.height(24.dp))
                                 }
@@ -481,7 +584,8 @@ fun HomeScreen(
                                             sectionKey = "classics",
                                             icon = Icons.Rounded.Star,
                                             items = feed.classicHits,
-                                            onItemClick = onOpenDetails
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "Timeless Classics" to feed.classicHits }
                                         )
                                     }
                                 }

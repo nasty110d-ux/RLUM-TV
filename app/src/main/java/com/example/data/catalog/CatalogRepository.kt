@@ -1,8 +1,7 @@
 package com.example.data.catalog
 
 import android.content.Context
-import com.example.data.contentapi.ContentApiMapper
-import com.example.data.contentapi.ContentApiRepository
+import com.example.data.playback.NxshaLiveTrackStore
 import com.example.model.AudioLanguageResolver
 import com.example.model.CastMember
 import com.example.model.EpisodeItem
@@ -49,13 +48,12 @@ data class DynamicSuggestionRows(
 )
 
 /**
- * Free, zero-API-key-capable movie & TV catalog repository powered by TMDB (when key set) + Cinemeta
- * (with real IMDb IDs like tt0137523 / tt0944947 that map directly to Nxsha & OllyEmbed),
- * TVmaze strictly as secondary TV metadata fallback (CC BY-SA attribution), AniList GraphQL for anime
- * metadata, OpenSubtitles for Hindi-first subtitles, and Wikipedia REST for verified cast portraits.
+ * Movie & Web Series catalog repository strictly synchronized with Nxsha (`https://nxsha.space`).
+ * Every poster and release item is required to carry a valid TMDb or IMDb ID (`hasNxshaPlayableId`)
+ * and carries a strict `Hindi > Eng > Default Audio` badge synchronized with [NxshaLiveTrackStore].
  */
 class CatalogRepository(
-    private val contentApiRepository: ContentApiRepository = ContentApiRepository()
+    private val nxshaLiveTrackStore: NxshaLiveTrackStore? = null
 ) {
 
     private val moshi: Moshi = Moshi.Builder()
@@ -149,34 +147,6 @@ class CatalogRepository(
     )
 
     suspend fun loadHomeFeed(): HomeFeedData = coroutineScope {
-        val contentApiTrendingDeferred = async {
-            withTimeoutOrNull(5000L) {
-                (contentApiRepository.getTrending(page = 1, perPage = 28) +
-                    contentApiRepository.getTrending(page = 2, perPage = 24) +
-                    contentApiRepository.getHotSearchSubjects())
-                    .distinctBy { it.mediaKey }
-            }.orEmpty()
-        }
-        val contentApiHindiDeferred = async {
-            withTimeoutOrNull(4500L) {
-                contentApiRepository.searchSubjects("Hindi", perPage = 18)
-            }.orEmpty()
-        }
-        val contentApiAnimeDeferred = async {
-            withTimeoutOrNull(4500L) {
-                contentApiRepository.searchSubjects("Anime", perPage = 16)
-            }.orEmpty()
-        }
-        val contentApiHorrorDeferred = async {
-            withTimeoutOrNull(4500L) {
-                contentApiRepository.searchSubjects("Horror", perPage = 16)
-            }.orEmpty()
-        }
-        val contentApiActionDeferred = async {
-            withTimeoutOrNull(4500L) {
-                contentApiRepository.searchSubjects("Action", perPage = 16)
-            }.orEmpty()
-        }
         val popularMoviesDeferred = async {
             withTimeoutOrNull(6500L) {
                 runCatching { cinemetaApi.getTopMovies().metas.mapNotNull { it.toMediaItem(MediaType.MOVIE) } }
@@ -185,17 +155,17 @@ class CatalogRepository(
         }
         val hindiIndianDeferred = async {
             withTimeoutOrNull(5500L) {
-                fetchHindiIndianCatalog(limit = 16)
+                fetchHindiIndianCatalog(limit = 18)
             }.orEmpty()
         }
         val animeDeferred = async {
             withTimeoutOrNull(5500L) {
-                fetchAnimeCatalog(limit = 16)
+                fetchAnimeCatalog(limit = 18)
             }.orEmpty()
         }
         val classicsDeferred = async {
             withTimeoutOrNull(5500L) {
-                fetchClassicsCatalog(limit = 16)
+                fetchClassicsCatalog(limit = 18)
             }.orEmpty()
         }
         val horrorDeferred = async {
@@ -229,44 +199,41 @@ class CatalogRepository(
             }.orEmpty()
         }
 
-        val contentApiTrending = contentApiTrendingDeferred.await().also(::cacheAll)
-        val contentMovies = contentApiTrending.filter { it.mediaType == MediaType.MOVIE }
-        val contentSeries = contentApiTrending.filter { it.mediaType == MediaType.SERIES }
-
         val popularMovies = mergeCatalogStreams(
-            primary = contentMovies,
-            secondary = popularMoviesDeferred.await()
+            primary = popularMoviesDeferred.await(),
+            secondary = emptyList()
         ).also(::cacheAll)
         val hindiIndianHits = mergeCatalogStreams(
-            primary = contentApiHindiDeferred.await(),
-            secondary = hindiIndianDeferred.await()
+            primary = hindiIndianDeferred.await(),
+            secondary = emptyList()
         ).also(::cacheAll)
         val animeSpotlight = mergeCatalogStreams(
-            primary = contentApiAnimeDeferred.await(),
-            secondary = animeDeferred.await()
+            primary = animeDeferred.await(),
+            secondary = emptyList()
         ).also(::cacheAll)
-        val classicHits = classicsDeferred.await()
-            .map { contentApiRepository.enrichMediaItem(it) }
-            .also(::cacheAll)
+        val classicHits = mergeCatalogStreams(
+            primary = classicsDeferred.await(),
+            secondary = emptyList()
+        ).also(::cacheAll)
         val horrorMovies = mergeCatalogStreams(
-            primary = contentApiHorrorDeferred.await(),
-            secondary = horrorDeferred.await()
+            primary = horrorDeferred.await(),
+            secondary = emptyList()
         ).also(::cacheAll)
         val actionMovies = mergeCatalogStreams(
-            primary = contentApiActionDeferred.await(),
-            secondary = actionDeferred.await()
+            primary = actionDeferred.await(),
+            secondary = emptyList()
         ).also(::cacheAll)
         var topSeries = mergeCatalogStreams(
-            primary = contentSeries,
-            secondary = seriesDeferred.await()
+            primary = seriesDeferred.await(),
+            secondary = emptyList()
         ).also(::cacheAll)
         val recentMovies = mergeCatalogStreams(
-            primary = contentMovies,
-            secondary = recentDeferred.await()
+            primary = recentDeferred.await(),
+            secondary = emptyList()
         ).also(::cacheAll)
         val recentSeries = mergeCatalogStreams(
-            primary = contentSeries,
-            secondary = recentSeriesDeferred.await()
+            primary = recentSeriesDeferred.await(),
+            secondary = emptyList()
         ).also(::cacheAll)
 
         if (topSeries.isEmpty()) {
@@ -274,7 +241,7 @@ class CatalogRepository(
                 primary = runCatching {
                     tvMazeApi.getShows(0).mapNotNull { it.toMediaItem() }.sortedByDescending { it.rating }
                 }.getOrDefault(emptyList()),
-                secondary = contentSeries
+                secondary = emptyList()
             ).also(::cacheAll)
         }
 
@@ -282,8 +249,7 @@ class CatalogRepository(
             topSeries.isEmpty() &&
             actionMovies.isEmpty() &&
             hindiIndianHits.isEmpty() &&
-            animeSpotlight.isEmpty() &&
-            contentApiTrending.none { it.posterUrl.isNotBlank() }
+            animeSpotlight.isEmpty()
         ) {
             throw IllegalStateException("Unable to reach catalog. Check your internet connection.")
         }
@@ -320,17 +286,15 @@ class CatalogRepository(
                     if (i < topSeries.size && i % 2 == 1) add(topSeries[i])
                 }
             },
-            secondary = contentApiTrending.filter { it.posterUrl.isNotBlank() }
+            secondary = hindiIndianHits
         ).distinctBy { it.mediaKey }
 
-        // Dynamic Hero Spotlight: automatically leads with freshest New Releases + Top Web Series + Indian Hits
         val featuredPool = (
             freshMoviesSorted.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(2) +
                 freshSeriesSorted.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(2) +
                 hindiIndianHits.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(1) +
                 popularMovies.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(1) +
-                animeSpotlight.filter { it.backdropUrl.isNotBlank() }.take(1) +
-                contentApiTrending.filter { it.backdropUrl.isNotBlank() }.take(2)
+                animeSpotlight.filter { it.backdropUrl.isNotBlank() }.take(1)
             )
             .distinctBy { it.mediaKey }
             .take(6)
@@ -370,8 +334,7 @@ class CatalogRepository(
     }
 
     suspend fun fetchPopularSearchTerms(): List<String> {
-        val live = withTimeoutOrNull(3000L) { contentApiRepository.getEveryoneSearchTerms() }.orEmpty()
-        return (live + popularSearchHints).distinct().take(12)
+        return popularSearchHints
     }
 
     companion object {
@@ -628,24 +591,10 @@ class CatalogRepository(
             }
         }
 
-        val aniListDeferred = async {
-            withTimeoutOrNull(3800L) {
-                multiApi.fetchAniListPopularAnime(perPage = 16).filter { item ->
-                    when {
-                        moviesOnly -> item.mediaType == MediaType.MOVIE
-                        seriesOnly -> item.mediaType == MediaType.SERIES
-                        else -> true
-                    }
-                }
-            }.orEmpty()
-        }
-
         val cinemetaItems = (seriesDeferreds.awaitAll().flatten() + movieDeferreds.awaitAll().flatten())
-            .filter { it.posterUrl.isNotBlank() && it.resolvedExternalId.startsWith("tt") }
-        val aniListItems = aniListDeferred.await()
+            .filter { it.posterUrl.isNotBlank() && it.hasNxshaPlayableId }
 
-        (cinemetaItems + aniListItems)
-            .filter { it.posterUrl.isNotBlank() }
+        cinemetaItems
             .distinctBy { it.title.trim().lowercase() }
             .sortedByDescending { it.rating }
             .take(limit)
@@ -700,24 +649,6 @@ class CatalogRepository(
         val isAnimeFilter = rawGenre.equals("Anime", true)
         val isClassicsFilter = rawGenre.equals("Classics", true) || rawGenre.equals("Classic", true)
 
-        val contentApiFilmsDeferred = async {
-            withTimeoutOrNull(4500L) {
-                val base = if (isAll) {
-                    (contentApiRepository.getTrending(page = 1, perPage = 28) +
-                        contentApiRepository.getTrending(page = 2, perPage = 24))
-                } else {
-                    val searchTerm = when {
-                        isHindiFilter -> "Hindi"
-                        isAnimeFilter -> "Anime"
-                        isClassicsFilter -> "Classic"
-                        else -> rawGenre
-                    }
-                    contentApiRepository.searchSubjects(searchTerm, subjectType = 1, perPage = 28)
-                }
-                base.filter { it.mediaType == MediaType.MOVIE }
-            }.orEmpty()
-        }
-
         val primary = runCatching {
             when {
                 isHindiFilter -> fetchHindiIndianCatalog(moviesOnly = true, limit = 36)
@@ -728,8 +659,7 @@ class CatalogRepository(
             }
         }.getOrDefault(emptyList())
 
-        val contentApiFilms = contentApiFilmsDeferred.await()
-        val mergedPrimary = mergeCatalogStreams(primary = contentApiFilms, secondary = primary)
+        val mergedPrimary = mergeCatalogStreams(primary = primary, secondary = emptyList())
 
         val resolved = if (mergedPrimary.isNotEmpty() || isAll) {
             mergedPrimary
@@ -737,7 +667,7 @@ class CatalogRepository(
             val topPool = runCatching {
                 cinemetaApi.getTopMovies().metas.mapNotNull { it.toMediaItem(MediaType.MOVIE) }
             }.getOrDefault(emptyList()) + cachedItems.values.filter { it.mediaType == MediaType.MOVIE }
-            when {
+            val filtered = when {
                 isHindiFilter -> topPool.filter { it.isHindiDubbed }.ifEmpty { topPool }
                 isAnimeFilter -> topPool.filter { m ->
                     m.genres.any { it.contains("Animation", true) || it.contains("Anime", true) }
@@ -748,6 +678,7 @@ class CatalogRepository(
                 else -> topPool.filter { m -> m.genres.any { it.contains(rawGenre, ignoreCase = true) } }
                     .ifEmpty { topPool }
             }
+            mergeCatalogStreams(filtered, emptyList())
         }
 
         if (resolved.isEmpty()) {
@@ -763,24 +694,6 @@ class CatalogRepository(
         val isAnimeFilter = rawGenre.equals("Anime", true)
         val isClassicsFilter = rawGenre.equals("Classics", true) || rawGenre.equals("Classic", true)
 
-        val contentApiSeriesDeferred = async {
-            withTimeoutOrNull(4500L) {
-                val base = if (isAll) {
-                    (contentApiRepository.getTrending(page = 1, perPage = 28) +
-                        contentApiRepository.getTrending(page = 2, perPage = 24))
-                } else {
-                    val searchTerm = when {
-                        isHindiFilter -> "Hindi"
-                        isAnimeFilter -> "Anime"
-                        isClassicsFilter -> "Classic"
-                        else -> rawGenre
-                    }
-                    contentApiRepository.searchSubjects(searchTerm, subjectType = 2, perPage = 28)
-                }
-                base.filter { it.mediaType == MediaType.SERIES }
-            }.orEmpty()
-        }
-
         val list = runCatching {
             when {
                 isHindiFilter -> fetchHindiIndianCatalog(seriesOnly = true, limit = 36)
@@ -791,14 +704,13 @@ class CatalogRepository(
             }
         }.getOrDefault(emptyList())
 
-        val contentApiSeries = contentApiSeriesDeferred.await()
-        val mergedList = mergeCatalogStreams(primary = contentApiSeries, secondary = list)
+        val mergedList = mergeCatalogStreams(primary = list, secondary = emptyList())
 
         val finalList = mergedList.ifEmpty {
             val shows = runCatching {
                 tvMazeApi.getShows(0).mapNotNull { it.toMediaItem() }
             }.getOrDefault(emptyList()) + cachedItems.values.filter { it.mediaType == MediaType.SERIES }
-            when {
+            val filtered = when {
                 isAll -> shows
                 isHindiFilter -> shows.filter { it.isHindiDubbed }.ifEmpty { shows }
                 isAnimeFilter -> shows.filter { s ->
@@ -810,6 +722,7 @@ class CatalogRepository(
                 else -> shows.filter { s -> s.genres.any { it.contains(rawGenre, ignoreCase = true) } }
                     .ifEmpty { shows }
             }
+            mergeCatalogStreams(filtered, emptyList())
         }
         if (finalList.isEmpty()) {
             throw IllegalStateException("Unable to load series right now. Please retry.")
@@ -819,8 +732,6 @@ class CatalogRepository(
 
     /**
      * Instant zero-latency smart local search hints from already loaded catalog items.
-     * Scores exact prefix, word-boundary prefix, title substring, and genre matches,
-     * preferring entries with real poster artwork.
      */
     fun getLocalHints(query: String, limit: Int = 6): List<MediaItem> {
         val clean = query.trim()
@@ -828,7 +739,9 @@ class CatalogRepository(
         val tokens = clean.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
 
         return cachedItems.values
-            .mapNotNull { item ->
+            .filter { it.hasNxshaPlayableId }
+            .mapNotNull { rawItem ->
+                val item = hydrateWithNxshaSync(rawItem)
                 val titleLower = item.title.lowercase()
                 val genreHit = item.genres.any { it.contains(clean, ignoreCase = true) }
                 val allTokensMatch = tokens.all { token ->
@@ -860,16 +773,13 @@ class CatalogRepository(
     }
 
     /**
-     * Fast live Smart Search hint lookup with posters using short-timeout API clients.
+     * Fast live Smart Search hint lookup with posters synced with Nxsha IDs.
      */
     suspend fun fetchSmartHints(query: String, limit: Int = 6): List<MediaItem> = coroutineScope {
         val trimmed = query.trim()
         if (trimmed.length < 2) return@coroutineScope getLocalHints(trimmed, limit)
 
         val local = getLocalHints(trimmed, limit)
-        val remoteContentApi = async {
-            contentApiRepository.searchSuggest(trimmed, perPage = limit)
-        }
         val remoteMovies = async {
             withTimeoutOrNull(2500L) {
                 runCatching {
@@ -885,7 +795,6 @@ class CatalogRepository(
             }.orEmpty()
         }
 
-        val contentHints = remoteContentApi.await()
         val movies = remoteMovies.await()
         val series = remoteSeries.await()
         val baseCombined = buildList {
@@ -896,10 +805,10 @@ class CatalogRepository(
             }
             addAll(local)
         }
-        val combined = mergeCatalogStreams(contentHints, baseCombined)
+        val combined = mergeCatalogStreams(baseCombined, emptyList())
             .distinctBy { it.mediaKey }
             .sortedWith(
-                compareByDescending<MediaItem> { it.hasContentApiPlayable }
+                compareByDescending<MediaItem> { it.hasNxshaPlayableId }
                     .thenByDescending { it.title.startsWith(trimmed, ignoreCase = true) }
                     .thenByDescending { it.posterUrl.isNotBlank() }
                     .thenByDescending { it.rating }
@@ -916,14 +825,14 @@ class CatalogRepository(
         val cacheKey = trimmed.lowercase()
         val now = System.currentTimeMillis()
         searchCache[cacheKey]?.takeIf { now - it.savedAtMs <= SEARCH_CACHE_TTL_MS }?.let { cached ->
-            return@coroutineScope cached.value
+            return@coroutineScope cached.value.map(::hydrateWithNxshaSync)
         }
 
         // Direct TMDB ID lookup (e.g., "550" or "tmdb:550")
         MultiApiIntegrationService.parseExplicitTmdbId(trimmed)?.let { explicitTmdb ->
             val tmdbDirect = withTimeoutOrNull(3500L) { multiApi.fetchTmdbById(explicitTmdb) }?.item
             if (tmdbDirect != null) {
-                val single = listOf(contentApiRepository.enrichMediaItem(tmdbDirect))
+                val single = listOf(hydrateWithNxshaSync(tmdbDirect)).filter { it.hasNxshaPlayableId }
                 cacheAll(single)
                 searchCache[cacheKey] = TimedEntry(single, now)
                 return@coroutineScope single
@@ -934,12 +843,6 @@ class CatalogRepository(
         var merged: List<MediaItem> = emptyList()
 
         for (variant in variants) {
-            val contentSearchDeferred = async {
-                contentApiRepository.searchSubjects(variant)
-            }
-            val contentSuggestDeferred = async {
-                contentApiRepository.searchSuggest(variant, perPage = 10)
-            }
             val tmdbDeferred = async {
                 withTimeoutOrNull(3500L) { multiApi.searchTmdbMulti(variant) }.orEmpty()
             }
@@ -951,24 +854,14 @@ class CatalogRepository(
                 runCatching { cinemetaApi.searchSeries(variant).metas.mapNotNull { it.toMediaItem(MediaType.SERIES) } }
                     .getOrDefault(emptyList())
             }
-            val aniListDeferred = async {
-                withTimeoutOrNull(3000L) { multiApi.searchAniListAnime(variant, perPage = 6) }.orEmpty()
-            }
             val tmdbResults = tmdbDeferred.await()
             val movies = moviesDeferred.await()
             var series = seriesDeferred.await()
-            val aniListResults = aniListDeferred.await()
-            val contentApiResults = (contentSearchDeferred.await() + contentSuggestDeferred.await())
-                .distinctBy { it.mediaKey }
 
-            // TVmaze only used as secondary TV fallback when primary TV results are absent
-            if (series.isEmpty() &&
-                tmdbResults.none { it.mediaType == MediaType.SERIES } &&
-                contentApiResults.none { it.mediaType == MediaType.SERIES }
-            ) {
+            if (series.isEmpty() && tmdbResults.none { it.mediaType == MediaType.SERIES }) {
                 series = withTimeoutOrNull(3000L) {
                     multiApi.searchTvMazeShows(variant)
-                }.orEmpty()
+                }.orEmpty().filter { it.hasNxshaPlayableId }
             }
 
             val primaryList = buildList {
@@ -978,12 +871,11 @@ class CatalogRepository(
                     if (i < movies.size) add(movies[i])
                     if (i < series.size) add(series[i])
                 }
-                addAll(aniListResults)
             }
-            val combined = mergeCatalogStreams(contentApiResults, primaryList)
-                .distinctBy { "${it.mediaType}_${ContentApiRepository.normalizeTitleKey(it.title).ifBlank { it.mediaKey }}" }
+            val combined = mergeCatalogStreams(primaryList, emptyList())
+                .distinctBy { "${it.mediaType}_${normalizeTitleKey(it.title).ifBlank { it.mediaKey }}" }
                 .sortedWith(
-                    compareByDescending<MediaItem> { it.hasContentApiPlayable }
+                    compareByDescending<MediaItem> { it.hasNxshaPlayableId }
                         .thenByDescending { it.title.equals(variant, ignoreCase = true) }
                         .thenByDescending { it.title.startsWith(variant, ignoreCase = true) }
                         .thenByDescending { it.rating }
@@ -1007,94 +899,20 @@ class CatalogRepository(
     }
 
     /**
-     * Loads full movie/series details IMMEDIATELY (synopsis, cast & crew names + any TMDB profile_path photos,
-     * episodes, and similar titles) without blocking on slower Wikipedia portrait lookups.
+     * Loads full movie/series details synchronized with Nxsha (`https://nxsha.space`).
      */
     suspend fun loadDetails(
         media: MediaItem,
         watchmodeEnabled: Boolean = false
     ): MediaDetails = coroutineScope {
         val now = System.currentTimeMillis()
-        var enrichedInput = contentApiRepository.enrichMediaItem(media)
-        if (enrichedInput.contentApiSubjectId.isNullOrBlank()) {
-            val matchedIdentity = withTimeoutOrNull(4500L) {
-                contentApiRepository.findBestSubjectByTitle(enrichedInput)
-            }
-            if (matchedIdentity != null) {
-                enrichedInput = contentApiRepository.enrichMediaItem(enrichedInput)
-            }
-        }
+        val enrichedInput = hydrateWithNxshaSync(media)
 
         detailsCache[media.mediaKey]?.takeIf { now - it.savedAtMs <= DETAILS_CACHE_TTL_MS }?.let { cached ->
-            val updatedItem = contentApiRepository.enrichMediaItem(cached.value.item)
-            if (!updatedItem.contentApiSubjectId.isNullOrBlank() || enrichedInput.contentApiSubjectId.isNullOrBlank()) {
-                return@coroutineScope cached.value.copy(item = updatedItem)
-            }
-        }
-
-        val contentDetailDeferred = if (
-            !enrichedInput.contentApiDetailPath.isNullOrBlank() ||
-            !enrichedInput.contentApiSubjectId.isNullOrBlank()
-        ) {
-            async {
-                withTimeoutOrNull(4500L) {
-                    contentApiRepository.getSubjectDetail(
-                        detailPath = enrichedInput.contentApiDetailPath,
-                        subjectId = enrichedInput.contentApiSubjectId
-                    )
-                }
-            }
-        } else null
-
-        val contentRecsDeferred = enrichedInput.contentApiSubjectId?.takeIf { it.isNotBlank() }?.let { sid ->
-            async { contentApiRepository.getDetailRecommendations(sid) }
-        }
-
-        suspend fun finalizeWithContentApiDetail(baseDetails: MediaDetails): MediaDetails {
-            val detailDto = contentDetailDeferred?.await()
-            val mappedSubject = detailDto?.subject?.let { ContentApiMapper.subjectToMediaItem(it) }
-            val mergedItem = when {
-                mappedSubject != null -> ContentApiMapper.mergeWithContentApi(baseDetails.item, mappedSubject)
-                !enrichedInput.contentApiSubjectId.isNullOrBlank() ->
-                    ContentApiMapper.mergeWithContentApi(baseDetails.item, enrichedInput)
-                else -> contentApiRepository.enrichMediaItem(baseDetails.item)
-            }
-            val detailCast = detailDto?.let {
-                ContentApiMapper.mapDetailCast(
-                    stars = it.stars,
-                    staffList = it.subject?.staffList
-                )
-            }.orEmpty()
-            val mergedCast = when {
-                baseDetails.cast.isEmpty() -> detailCast
-                detailCast.isEmpty() -> baseDetails.cast
-                else -> mergeCastWithPhotos(baseDetails.cast, detailCast)
-            }
-            val detailSeasons = detailDto?.let {
-                ContentApiMapper.mapDetailSeasons(
-                    subjectId = mergedItem.contentApiSubjectId.orEmpty(),
-                    media = mergedItem,
-                    resource = it.resource
-                )
-            }.orEmpty()
-            val mergedSeasons = when {
-                baseDetails.seasons.isEmpty() -> detailSeasons
-                detailSeasons.isEmpty() -> baseDetails.seasons
-                else -> {
-                    val bySeason = baseDetails.seasons.associateBy { it.seasonNumber }.toMutableMap()
-                    detailSeasons.forEach { ds ->
-                        val existing = bySeason[ds.seasonNumber]
-                        if (existing == null || existing.episodes.size < ds.episodes.size) {
-                            bySeason[ds.seasonNumber] = ds
-                        }
-                    }
-                    bySeason.values.sortedBy { it.seasonNumber }
-                }
-            }
-            return baseDetails.copy(
-                item = mergedItem,
-                cast = mergedCast,
-                seasons = mergedSeasons
+            val updatedItem = hydrateWithNxshaSync(cached.value.item)
+            return@coroutineScope cached.value.copy(
+                item = updatedItem,
+                similar = cached.value.similar.map(::hydrateWithNxshaSync)
             )
         }
 
@@ -1111,20 +929,9 @@ class CatalogRepository(
                 multiApi.fetchTmdbById(targetTmdbId, enrichedInput.mediaType)
             }
             if (tmdbDetails != null) {
-                var workingItem = tmdbDetails.item.copy(
-                    youtubeId = enrichedInput.youtubeId ?: tmdbDetails.item.youtubeId,
-                    vimeoId = enrichedInput.vimeoId ?: tmdbDetails.item.vimeoId,
-                    archiveId = enrichedInput.archiveId ?: tmdbDetails.item.archiveId
-                ).let { item ->
-                    if (!enrichedInput.contentApiSubjectId.isNullOrBlank()) {
-                        ContentApiMapper.mergeWithContentApi(item, enrichedInput)
-                    } else {
-                        contentApiRepository.enrichMediaItem(item)
-                    }
-                }
+                val workingItem = hydrateWithNxshaSync(tmdbDetails.item)
                 var seasons = tmdbDetails.seasons
                 var attr = MultiApiIntegrationService.TMDB_ATTRIBUTION
-                // Secondary TV fallback via TVmaze if TMDB TV seasons/episodes are incomplete
                 if (workingItem.mediaType == MediaType.SERIES && seasons.isEmpty() && !workingItem.imdbId.isNullOrBlank()) {
                     val tvMazeFallback = enrichTvSeasonsFromTvMaze(workingItem.imdbId, workingItem)
                     if (tvMazeFallback.isNotEmpty()) {
@@ -1135,21 +942,19 @@ class CatalogRepository(
                 val offers = if (!workingItem.imdbId.isNullOrBlank()) {
                     multiApi.fetchWatchmodeOffers(workingItem.imdbId, enabled = watchmodeEnabled)
                 } else emptyList()
-                val contentRecs = contentRecsDeferred?.await().orEmpty()
-                val combinedSimilar = (contentRecs + tmdbDetails.similar)
-                    .filter { it.mediaKey != workingItem.mediaKey }
+                val combinedSimilar = tmdbDetails.similar
+                    .filter { it.mediaKey != workingItem.mediaKey && it.hasNxshaPlayableId }
+                    .map(::hydrateWithNxshaSync)
                     .distinctBy { it.mediaKey }
                     .take(14)
-                val enriched = finalizeWithContentApiDetail(
-                    tmdbDetails.copy(
-                        item = workingItem.copy(ottOffers = offers, attributionNote = attr),
-                        seasons = seasons,
-                        similar = combinedSimilar,
-                        ottOffers = offers,
-                        attributionNote = attr
-                    )
+                val enriched = tmdbDetails.copy(
+                    item = workingItem.copy(ottOffers = offers, attributionNote = attr),
+                    seasons = seasons,
+                    similar = combinedSimilar,
+                    ottOffers = offers,
+                    attributionNote = attr
                 )
-                cacheAll(listOf(enriched.item) + contentRecs)
+                cacheAll(listOf(enriched.item) + combinedSimilar)
                 detailsCache[media.mediaKey] = TimedEntry(enriched, now)
                 return@coroutineScope enriched
             }
@@ -1166,17 +971,13 @@ class CatalogRepository(
 
             if (cinemetaDetail != null) {
                 val baseUpdated = cinemetaDetail.toMediaItem(enrichedInput.mediaType) ?: enrichedInput
-                val updated = baseUpdated.copy(
-                    tmdbId = enrichedInput.tmdbId ?: baseUpdated.tmdbId,
-                    tvMazeId = enrichedInput.tvMazeId ?: baseUpdated.tvMazeId,
-                    aniListId = enrichedInput.aniListId ?: baseUpdated.aniListId
-                ).let { item ->
-                    if (!enrichedInput.contentApiSubjectId.isNullOrBlank()) {
-                        ContentApiMapper.mergeWithContentApi(item, enrichedInput)
-                    } else {
-                        contentApiRepository.enrichMediaItem(item)
-                    }
-                }
+                val updated = hydrateWithNxshaSync(
+                    baseUpdated.copy(
+                        tmdbId = enrichedInput.tmdbId ?: baseUpdated.tmdbId,
+                        tvMazeId = enrichedInput.tvMazeId ?: baseUpdated.tvMazeId,
+                        aniListId = enrichedInput.aniListId ?: baseUpdated.aniListId
+                    )
+                )
                 cacheAll(listOf(updated))
 
                 val rawExtractedCast = extractCastAndCrewFromCinemeta(cinemetaDetail)
@@ -1221,28 +1022,23 @@ class CatalogRepository(
 
                 val offers = multiApi.fetchWatchmodeOffers(externalId, enabled = watchmodeEnabled)
                 val primaryGenre = updated.genres.firstOrNull()
-                val cachedSimilar = cachedItems.values
-                    .filter { it.mediaKey != updated.mediaKey && it.mediaType == updated.mediaType }
+                val similar = cachedItems.values
+                    .filter { it.mediaKey != updated.mediaKey && it.mediaType == updated.mediaType && it.hasNxshaPlayableId }
                     .sortedByDescending { candidate ->
                         if (primaryGenre != null && candidate.genres.any { it.equals(primaryGenre, true) }) 1 else 0
                     }
-                val contentRecs = contentRecsDeferred?.await().orEmpty()
-                cacheAll(contentRecs)
-                val similar = (contentRecs + cachedSimilar)
-                    .filter { it.mediaKey != updated.mediaKey }
+                    .map(::hydrateWithNxshaSync)
                     .distinctBy { it.mediaKey }
                     .take(14)
 
                 val finalItem = updated.copy(ottOffers = offers, attributionNote = attrNote)
-                val details = finalizeWithContentApiDetail(
-                    MediaDetails(
-                        item = finalItem,
-                        cast = extractedCast,
-                        seasons = seasons,
-                        similar = similar,
-                        ottOffers = offers,
-                        attributionNote = attrNote
-                    )
+                val details = MediaDetails(
+                    item = finalItem,
+                    cast = extractedCast,
+                    seasons = seasons,
+                    similar = similar,
+                    ottOffers = offers,
+                    attributionNote = attrNote
                 )
                 cacheAll(listOf(details.item))
                 detailsCache[media.mediaKey] = TimedEntry(details, System.currentTimeMillis())
@@ -1250,169 +1046,64 @@ class CatalogRepository(
             }
         }
 
-        // 3. AniList GraphQL anime details + accurate IMDb/TMDB cross-match (never passes aniListId as TMDB ID)
+        // 3. AniList GraphQL anime details + accurate IMDb/TMDB cross-match
         val aniId = enrichedInput.aniListId ?: enrichedInput.id.takeIf { it.startsWith("anilist_") }?.removePrefix("anilist_")
         if (!aniId.isNullOrBlank()) {
             val (fetchedItem, extMeta) = withTimeoutOrNull(4000L) {
                 multiApi.fetchAniListDetails(aniId)
             } ?: (null to null)
-            var workingItem = (fetchedItem ?: enrichedInput).copy(
-                aniListId = aniId,
-                animeMetadata = extMeta
-            ).let { item ->
-                if (!enrichedInput.contentApiSubjectId.isNullOrBlank()) {
-                    ContentApiMapper.mergeWithContentApi(item, enrichedInput)
-                } else {
-                    contentApiRepository.enrichMediaItem(item)
-                }
-            }
-            // Resolve real IMDb/TMDB match by exact title so Nxsha/OllyEmbed plays the exact anime, never an ID collision
+            var workingItem = hydrateWithNxshaSync(
+                (fetchedItem ?: enrichedInput).copy(
+                    aniListId = aniId,
+                    animeMetadata = extMeta
+                )
+            )
             val matchedPlayable = findPlayableMatchByTitle(workingItem.title, workingItem.mediaType)
             if (matchedPlayable != null) {
-                workingItem = workingItem.copy(
-                    imdbId = matchedPlayable.imdbId ?: workingItem.imdbId,
-                    tmdbId = matchedPlayable.tmdbId ?: workingItem.tmdbId
+                workingItem = hydrateWithNxshaSync(
+                    workingItem.copy(
+                        imdbId = matchedPlayable.imdbId ?: workingItem.imdbId,
+                        tmdbId = matchedPlayable.tmdbId ?: workingItem.tmdbId
+                    )
                 )
             }
             val aniCast = extMeta?.characters.orEmpty().map { c ->
                 CastMember(name = c.name, role = c.role, photoUrl = c.imageUrl)
             }
-            val similarAnime = extMeta?.recommendations.orEmpty().map { rec ->
-                MediaItem(
-                    id = "anilist_${rec.aniListId}",
-                    aniListId = rec.aniListId,
-                    mediaType = workingItem.mediaType,
-                    title = rec.title,
-                    overview = "${rec.title} · Anime Recommendation",
-                    posterUrl = rec.posterUrl,
-                    backdropUrl = rec.posterUrl,
-                    rating = rec.averageScore.coerceIn(5.0, 9.9),
-                    releaseYear = workingItem.releaseYear,
-                    genres = listOf("Anime"),
-                    attributionNote = "Anime metadata via AniList GraphQL"
-                )
-            }
-            val contentRecs = contentRecsDeferred?.await().orEmpty()
-            val details = finalizeWithContentApiDetail(
-                MediaDetails(
-                    item = workingItem,
-                    cast = aniCast,
-                    similar = (contentRecs + similarAnime).distinctBy { it.mediaKey }.take(14),
-                    animeMetadata = extMeta,
-                    attributionNote = "Anime metadata via AniList GraphQL"
-                )
-            )
-            cacheAll(listOf(details.item) + similarAnime + contentRecs)
-            detailsCache[media.mediaKey] = TimedEntry(details, System.currentTimeMillis())
-            return@coroutineScope details
-        }
-
-        // 4. Internet Archive item -> resolve its own genuine direct MP4 URL
-        val archiveIdentifier = enrichedInput.archiveId ?: enrichedInput.id.takeIf { it.startsWith("archive_") }?.removePrefix("archive_")
-        if (!archiveIdentifier.isNullOrBlank()) {
-            val directMp4 = withTimeoutOrNull(4500L) {
-                multiApi.resolveInternetArchiveDirectMp4(archiveIdentifier)
-            }
-            val updated = enrichedInput.copy(
-                archiveId = archiveIdentifier,
-                previewStreamUrl = directMp4 ?: enrichedInput.previewStreamUrl
-            )
+            val similar = cachedItems.values
+                .filter { it.mediaKey != workingItem.mediaKey && it.hasNxshaPlayableId }
+                .map(::hydrateWithNxshaSync)
+                .take(12)
             val details = MediaDetails(
-                item = updated,
-                similar = cachedItems.values.filter { it.mediaKey != updated.mediaKey && it.mediaType == updated.mediaType }.take(12)
+                item = workingItem,
+                cast = aniCast,
+                similar = similar,
+                animeMetadata = extMeta,
+                attributionNote = "Anime metadata via AniList GraphQL"
             )
+            cacheAll(listOf(details.item))
             detailsCache[media.mediaKey] = TimedEntry(details, System.currentTimeMillis())
             return@coroutineScope details
         }
 
-        // 5. TVmaze secondary TV details path
+        // 4. TVmaze secondary TV details path
         if (enrichedInput.mediaType == MediaType.SERIES && (!enrichedInput.tvMazeId.isNullOrBlank() || enrichedInput.id.startsWith("tvm_"))) {
             val tvDetails = loadTvMazeDetails(enrichedInput, watchmodeEnabled)
-            val contentRecs = contentRecsDeferred?.await().orEmpty()
-            val mergedItem = if (!enrichedInput.contentApiSubjectId.isNullOrBlank()) {
-                ContentApiMapper.mergeWithContentApi(tvDetails.item, enrichedInput)
-            } else {
-                contentApiRepository.enrichMediaItem(tvDetails.item)
-            }
-            val enrichedTv = finalizeWithContentApiDetail(
-                tvDetails.copy(
-                    item = mergedItem,
-                    similar = (contentRecs + tvDetails.similar).distinctBy { it.mediaKey }.take(14)
-                )
+            val mergedItem = hydrateWithNxshaSync(tvDetails.item)
+            val enrichedTv = tvDetails.copy(
+                item = mergedItem,
+                similar = tvDetails.similar.filter { it.hasNxshaPlayableId }.map(::hydrateWithNxshaSync).distinctBy { it.mediaKey }.take(14)
             )
-            cacheAll(listOf(enrichedTv.item) + contentRecs)
+            cacheAll(listOf(enrichedTv.item))
             detailsCache[media.mediaKey] = TimedEntry(enrichedTv, System.currentTimeMillis())
             return@coroutineScope enrichedTv
         }
 
-        // 6. Standalone Content API details path (resolves /detail seasons/cast/dubs + recommendations + TVmaze enrichment if episodic)
-        if (!enrichedInput.contentApiSubjectId.isNullOrBlank()) {
-            val detailDto = contentDetailDeferred?.await()
-            val detailSeasons = detailDto?.let {
-                ContentApiMapper.mapDetailSeasons(
-                    subjectId = enrichedInput.contentApiSubjectId.orEmpty(),
-                    media = enrichedInput,
-                    resource = it.resource
-                )
-            }.orEmpty()
-
-            val matchedTvShow = if (enrichedInput.mediaType == MediaType.SERIES && detailSeasons.isEmpty()) {
-                withTimeoutOrNull(3000L) {
-                    multiApi.searchTvMazeShows(enrichedInput.title).firstOrNull {
-                        ContentApiRepository.normalizeTitleKey(it.title) ==
-                            ContentApiRepository.normalizeTitleKey(enrichedInput.title)
-                    } ?: multiApi.searchTvMazeShows(enrichedInput.title).firstOrNull()
-                }
-            } else null
-
-            val seasons = if (detailSeasons.isNotEmpty()) {
-                detailSeasons
-            } else if (matchedTvShow?.tvMazeId != null) {
-                withTimeoutOrNull(3500L) {
-                    multiApi.fetchTvMazeEpisodes(matchedTvShow.tvMazeId)
-                }.orEmpty().groupBy { it.seasonNumber }.toSortedMap().map { (sNum, list) ->
-                    SeasonInfo(
-                        seasonNumber = sNum,
-                        name = "Season $sNum",
-                        episodes = list.map { ep ->
-                            ep.copy(stillUrl = ep.stillUrl.ifBlank { enrichedInput.backdropUrl.ifBlank { enrichedInput.posterUrl } })
-                        }
-                    )
-                }
-            } else emptyList()
-
-            val updatedItem = if (matchedTvShow != null) {
-                enrichedInput.copy(
-                    imdbId = enrichedInput.imdbId ?: matchedTvShow.imdbId,
-                    tvMazeId = enrichedInput.tvMazeId ?: matchedTvShow.tvMazeId,
-                    overview = enrichedInput.overview.ifBlank { matchedTvShow.overview }
-                )
-            } else enrichedInput
-
-            val contentRecs = contentRecsDeferred?.await().orEmpty()
-            val cachedSimilar = cachedItems.values
-                .filter { it.mediaKey != updatedItem.mediaKey && it.mediaType == updatedItem.mediaType }
-                .take(10)
-            val similar = (contentRecs + cachedSimilar)
-                .filter { it.mediaKey != updatedItem.mediaKey }
-                .distinctBy { it.mediaKey }
-                .take(14)
-            val details = finalizeWithContentApiDetail(
-                MediaDetails(
-                    item = updatedItem,
-                    seasons = seasons,
-                    similar = similar
-                )
-            )
-            cacheAll(listOf(details.item) + contentRecs)
-            detailsCache[media.mediaKey] = TimedEntry(details, System.currentTimeMillis())
-            return@coroutineScope details
-        }
-
         val similar = cachedItems.values
-            .filter { it.mediaKey != enrichedInput.mediaKey && it.mediaType == enrichedInput.mediaType }
+            .filter { it.mediaKey != enrichedInput.mediaKey && it.mediaType == enrichedInput.mediaType && it.hasNxshaPlayableId }
+            .map(::hydrateWithNxshaSync)
             .take(12)
-        finalizeWithContentApiDetail(MediaDetails(item = enrichedInput, similar = similar))
+        MediaDetails(item = enrichedInput, similar = similar)
     }
 
     private suspend fun enrichTvSeasonsFromTvMaze(imdbId: String, media: MediaItem): List<SeasonInfo> {
@@ -2143,11 +1834,87 @@ class CatalogRepository(
         )
     }
 
-    fun getCachedItem(mediaKey: String): MediaItem? = cachedItems[mediaKey]
+    fun getCachedItem(mediaKey: String): MediaItem? = cachedItems[mediaKey]?.let(::hydrateWithNxshaSync)
+
+    fun getAllCachedItems(): List<MediaItem> =
+        cachedItems.values.map(::hydrateWithNxshaSync).distinctBy { it.mediaKey }
+
+    /**
+     * Synchronizes any [MediaItem]'s poster audio badge with [NxshaLiveTrackStore] live-observed
+     * Nxsha tracks and enforces strict `Hindi > Eng > Default Audio` labels.
+     */
+    fun hydrateWithNxshaSync(item: MediaItem): MediaItem {
+        val liveSnap = nxshaLiveTrackStore?.get(item.mediaKey)
+        if (liveSnap != null && liveSnap.hasLiveData) {
+            val tracks = liveSnap.audioTracks.filterNot { (_, label) ->
+                com.example.data.playback.NxshaAudioPolicy.isSubtitleOrCaptionLabel(label)
+            }
+            val activeLabelClean = liveSnap.activeAudioLabel.takeUnless {
+                com.example.data.playback.NxshaAudioPolicy.isSubtitleOrCaptionLabel(it)
+            }.orEmpty()
+            val hasHindi = tracks.any { (code, label) ->
+                code.equals("hi", ignoreCase = true) ||
+                    code.equals("hin", ignoreCase = true) ||
+                    label.contains("hindi", ignoreCase = true)
+            } || liveSnap.activeAudioCode.equals("hi", ignoreCase = true) ||
+                activeLabelClean.contains("hindi", ignoreCase = true)
+            val hasEng = tracks.any { (code, label) ->
+                code.equals("en", ignoreCase = true) ||
+                    code.equals("eng", ignoreCase = true) ||
+                    label.contains("eng", ignoreCase = true)
+            } || liveSnap.activeAudioCode.equals("en", ignoreCase = true) ||
+                activeLabelClean.contains("eng", ignoreCase = true)
+
+            val confirmedHindi = item.isHindiDubbed || hasHindi
+            val syncedBadge = AudioLanguageResolver.resolveStrictAudioBadge(
+                hasHindi = confirmedHindi,
+                hasEnglish = hasEng
+            )
+            val updatedSpoken = buildList {
+                addAll(item.spokenLanguages)
+                if (hasHindi && none { it.equals("Hindi", ignoreCase = true) }) add("Hindi")
+                if (hasEng && none { it.equals("English", ignoreCase = true) }) add("English")
+            }
+            return item.copy(
+                isHindiDubbed = confirmedHindi,
+                audioBadge = syncedBadge,
+                spokenLanguages = updatedSpoken
+            )
+        }
+        val normalizedBadge = AudioLanguageResolver.normalizeStrictAudioBadge(
+            rawBadge = item.audioBadge,
+            originalLanguage = item.originalLanguage,
+            isHindiDubbed = item.isHindiDubbed
+        )
+        return if (normalizedBadge == item.audioBadge) item else item.copy(audioBadge = normalizedBadge)
+    }
+
+    fun rehydrateList(items: List<MediaItem>): List<MediaItem> =
+        items.filter { it.hasNxshaPlayableId }.map(::hydrateWithNxshaSync)
+
+    fun rehydrateHomeFeed(feed: HomeFeedData): HomeFeedData = feed.copy(
+        featured = rehydrateList(feed.featured),
+        hindiIndianHits = rehydrateList(feed.hindiIndianHits),
+        animeSpotlight = rehydrateList(feed.animeSpotlight),
+        classicHits = rehydrateList(feed.classicHits),
+        trendingNow = rehydrateList(feed.trendingNow),
+        horrorUnexplained = rehydrateList(feed.horrorUnexplained),
+        highAdrenaline = rehydrateList(feed.highAdrenaline),
+        popularMovies = rehydrateList(feed.popularMovies),
+        seriesSpotlight = rehydrateList(feed.seriesSpotlight),
+        recentlyReleased = rehydrateList(feed.recentlyReleased),
+        newReleaseMovies = rehydrateList(feed.newReleaseMovies),
+        newReleaseSeries = rehydrateList(feed.newReleaseSeries)
+    )
+
+    private fun normalizeTitleKey(raw: String): String =
+        raw.trim().lowercase().replace(Regex("[^a-z0-9]+"), "")
 
     private fun cacheAll(items: List<MediaItem>) {
-        contentApiRepository.indexItems(items)
-        items.forEach { cachedItems[it.mediaKey] = it }
+        items.filter { it.hasNxshaPlayableId }.forEach { item ->
+            val hydrated = hydrateWithNxshaSync(item)
+            cachedItems[hydrated.mediaKey] = hydrated
+        }
     }
 
     private fun mergeCatalogStreams(
@@ -2155,26 +1922,16 @@ class CatalogRepository(
         secondary: List<MediaItem>
     ): List<MediaItem> {
         val ordered = LinkedHashMap<String, MediaItem>()
-        primary.forEach { item ->
-            val enriched = contentApiRepository.enrichMediaItem(item)
-            val key = "${enriched.mediaType.wireValue}|${ContentApiRepository.normalizeTitleKey(enriched.title).ifBlank { enriched.mediaKey }}"
-            ordered.putIfAbsent(key, enriched)
+        primary.filter { it.hasNxshaPlayableId }.forEach { item ->
+            val hydrated = hydrateWithNxshaSync(item)
+            val key = "${hydrated.mediaType.wireValue}|${normalizeTitleKey(hydrated.title).ifBlank { hydrated.mediaKey }}"
+            ordered.putIfAbsent(key, hydrated)
         }
-        secondary.forEach { incoming ->
-            val key = "${incoming.mediaType.wireValue}|${ContentApiRepository.normalizeTitleKey(incoming.title).ifBlank { incoming.mediaKey }}"
-            val existing = ordered[key]
-            if (existing != null) {
-                if (!incoming.contentApiSubjectId.isNullOrBlank()) {
-                    ordered[key] = ContentApiMapper.mergeWithContentApi(existing, incoming)
-                } else if (!existing.contentApiSubjectId.isNullOrBlank()) {
-                    ordered[key] = ContentApiMapper.mergeWithContentApi(incoming, existing).copy(
-                        id = existing.id,
-                        posterUrl = existing.posterUrl.ifBlank { incoming.posterUrl },
-                        backdropUrl = existing.backdropUrl.ifBlank { incoming.backdropUrl }
-                    )
-                }
-            } else if (incoming.posterUrl.isNotBlank() || incoming.backdropUrl.isNotBlank()) {
-                ordered[key] = contentApiRepository.enrichMediaItem(incoming)
+        secondary.filter { it.hasNxshaPlayableId }.forEach { incoming ->
+            val hydrated = hydrateWithNxshaSync(incoming)
+            val key = "${hydrated.mediaType.wireValue}|${normalizeTitleKey(hydrated.title).ifBlank { hydrated.mediaKey }}"
+            if (!ordered.containsKey(key) && (hydrated.posterUrl.isNotBlank() || hydrated.backdropUrl.isNotBlank())) {
+                ordered[key] = hydrated
             }
         }
         return ordered.values.toList()
