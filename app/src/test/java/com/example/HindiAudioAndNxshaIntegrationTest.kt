@@ -87,7 +87,9 @@ class HindiAudioAndNxshaIntegrationTest {
 
         // Even when player exposes tracks with Hindi Subtitles mixed in, subtitles are ignored
         val tracks = listOf(0 to "English", 1 to "Hindi Subtitles", 2 to "Japanese")
-        assertNull(NxshaAudioPolicy.findPreferredAudioTrackIndex(tracks, "hi"))
+        assertEquals(0, NxshaAudioPolicy.findPreferredAudioTrackIndex(tracks, "hi"))
+        val tracksNoHindiOrEng = listOf(0 to "Telugu", 1 to "Hindi Subtitles", 2 to "Japanese")
+        assertNull(NxshaAudioPolicy.findPreferredAudioTrackIndex(tracksNoHindiOrEng, "hi"))
         assertEquals(
             AudioTrackStatus.HINDI_UNAVAILABLE,
             NxshaAudioPolicy.resolveTrackStatus(

@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         OfflineDownloadEntity::class,
         ContinueWatchingEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -39,6 +39,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds persisted `audioLabel`, `fallbackCandidatesJson`, `retryAfterEpochMs`, and
+         * `failureCount` to `offline_downloads` for Vega failover and accurate metadata recovery.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE offline_downloads ADD COLUMN audioLabel TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE offline_downloads ADD COLUMN fallbackCandidatesJson TEXT NOT NULL DEFAULT '[]'"
+                )
+                db.execSQL(
+                    "ALTER TABLE offline_downloads ADD COLUMN retryAfterEpochMs INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE offline_downloads ADD COLUMN failureCount INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -49,7 +70,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

@@ -9,15 +9,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val LumTvColorScheme = darkColorScheme(
-    primary = LumGold,
+    primary = RubyCrimson,
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = LumGoldDeep,
-    onPrimaryContainer = TextPrimary,
-    secondary = LumAmber,
+    primaryContainer = DeepBurgundy,
+    onPrimaryContainer = PearlWhite,
+    secondary = PearlescentSilver,
     onSecondary = ObsidianBlack,
     secondaryContainer = ElevatedSurface,
-    onSecondaryContainer = TextPrimary,
-    tertiary = LumYellow,
+    onSecondaryContainer = PearlWhite,
+    tertiary = PearlWhite,
     onTertiary = ObsidianBlack,
     background = ObsidianBlack,
     onBackground = TextPrimary,
@@ -37,7 +37,7 @@ private val LumTvColorScheme = darkColorScheme(
 )
 
 object ColorTokens {
-    val Hairline = Color(0xFF232330)
+    val Hairline = Color(0xFF2C1E26)
 }
 
 private val LumTvShapes = Shapes(

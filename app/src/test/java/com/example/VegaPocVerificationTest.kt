@@ -15,7 +15,6 @@ import com.example.vega.VegaStream
 import com.example.vega.VegaUsageMode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
-import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,7 +29,6 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -162,7 +160,8 @@ class VegaPocVerificationTest {
         val runtime = VegaJsRuntime(
             httpClient = client,
             kvStorage = kv,
-            baseUrlResolver = { server.baseUrl }
+            baseUrlResolver = { server.baseUrl },
+            allowLoopbackForTests = true
         )
 
         val providerBundleJs = """
@@ -313,12 +312,15 @@ class VegaPocVerificationTest {
         // When Hindi audio is absent, Hindi Subtitled release must NOT masquerade as Hindi audio
         val noHindiGroups = listOf(
             VegaLinkGroup(title = "Japanese 1080p Hindi Sub"),
-            VegaLinkGroup(title = "English Dub 720p")
+            VegaLinkGroup(title = "English Dub 720p"),
+            VegaLinkGroup(title = "Release 1080p Hindi Sub ESub")
         )
         val fallbackToEng = VegaEngineService.rankReleaseGroups(noHindiGroups, preferredAudioLang = "hi")
         assertEquals("English Dub 720p", fallbackToEng[0].first.title)
         assertEquals("English", fallbackToEng[0].second.label)
-        assertEquals("Original Audio", fallbackToEng[1].second.label)
+        assertEquals("Japanese", fallbackToEng[1].second.label)
+        assertEquals("ja", fallbackToEng[1].second.code)
+        assertEquals("Original Audio", fallbackToEng[2].second.label)
     }
 
     @Test
@@ -344,22 +346,6 @@ class VegaPocVerificationTest {
         prefs.deleteKey("vega", "domain_cache")
         assertNull(prefs.getString("vega", "domain_cache"))
         assertEquals("https://drive-mirror.test", prefs.getString("drive", "domain_cache"))
-    }
-
-    @Test
-    fun liveVegaManifestProbe_reportsRealRepositoryAvailabilityWithoutFlakingOffline() = runTest {
-        val shortClient = OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
-            .build()
-        val service = VegaEngineService(httpClient = shortClient)
-        val res = service.fetchLiveManifest()
-        res.onSuccess { entries ->
-            println("VEGA_LIVE_MANIFEST_OK total=${entries.size} enabled=${entries.count { !it.disabled }} disabled=${entries.count { it.disabled }} names=${entries.joinToString { "${it.value}(disabled=${it.disabled})" }}")
-            assertTrue(entries.isNotEmpty())
-        }.onFailure { err ->
-            println("VEGA_LIVE_MANIFEST_UNAVAILABLE reason=${err.javaClass.simpleName}:${err.message}")
-        }
     }
 
     private data class LoopbackReq(

@@ -45,32 +45,13 @@ fun rememberReducedMotion(): Boolean {
 }
 
 /**
- * Attaches LUMTV's signature shared-bounds cinematic transition when rendered inside
- * a SharedTransitionLayout + AnimatedContent scope. Safe no-op outside shared scope.
+ * Attaches poster transition semantics safely without wrapping SubcomposeLayout
+ * containers (BoxWithConstraints, LazyColumn, HorizontalPager) in LookaheadScope,
+ * preventing Compose's 'Placement happened before lookahead' IllegalStateException.
  */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.lumTvSharedPosterBounds(
     transitionKey: String,
     cornerRadius: Dp = 14.dp,
     durationMs: Int = 420
-): Modifier = composed {
-    val sharedScope = LocalSharedTransitionScope.current
-    val animatedScope = LocalAnimatedVisibilityScope.current
-    val reducedMotion = rememberReducedMotion()
-    if (sharedScope == null || animatedScope == null || transitionKey.isBlank()) {
-        this
-    } else {
-        with(sharedScope) {
-            this@composed.sharedBounds(
-                sharedContentState = rememberSharedContentState(key = transitionKey),
-                animatedVisibilityScope = animatedScope,
-                boundsTransform = { _, _ ->
-                    tween(
-                        durationMillis = if (reducedMotion) 0 else durationMs,
-                        easing = FastOutSlowInEasing
-                    )
-                },
-                clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(cornerRadius))
-            )
-        }
-    }
-}
+): Modifier = this

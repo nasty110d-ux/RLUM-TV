@@ -1,18 +1,14 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,27 +17,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Cached
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.PersonOutline
-import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -58,9 +54,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -71,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.BuildConfig
 import com.example.data.firebase.onGoogleSignInClicked
+import com.example.data.playback.NxshaAudioPolicy
 import com.example.data.playback.NxshaProvider
 import com.example.data.playback.PlaybackProvider
 import com.example.domain.provider.ProviderHealthCheck
@@ -80,7 +74,6 @@ import com.example.model.DownloadRecord
 import com.example.model.DownloadStorageTarget
 import com.example.model.GuestAvatars
 import com.example.model.UserPreferences
-import com.example.ui.components.DeveloperContactPills
 import com.example.ui.components.UserAvatarBadge
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.DeepSurface
@@ -92,6 +85,9 @@ import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vega.VegaCompatibilityLevel
+import com.example.vega.VegaProviderRuntimeStatus
+import com.example.vega.VegaProviderUiState
 
 @Composable
 fun SettingsScreen(
@@ -99,7 +95,18 @@ fun SettingsScreen(
     preferences: UserPreferences,
     downloadsStorageBytes: Long = 0L,
     downloadsCount: Int = 0,
+    availableStorageBytes: Long = 0L,
     providerHealthChecks: Map<String, ProviderHealthCheck> = emptyMap(),
+    vegaMasterEnabled: Boolean = false,
+    vegaEffectiveActive: Boolean = vegaMasterEnabled,
+    vegaStreamingCount: Int = 0,
+    vegaDownloadingCount: Int = 0,
+    vegaProviders: List<VegaProviderUiState> = emptyList(),
+    vegaRuntimeHealth: Map<String, VegaProviderRuntimeStatus> = emptyMap(),
+    unavailableProvidersCount: Int = 0,
+    isSyncingVegaManifest: Boolean = false,
+    testingVegaProviderId: String? = null,
+    isTestingAllVegaProviders: Boolean = false,
     onGoogleSignInSuccess: () -> Unit,
     onSignOut: () -> Unit,
     onSelectGuestAvatar: (String) -> Unit,
@@ -117,6 +124,19 @@ fun SettingsScreen(
     onSelectDownloadStorageTarget: (DownloadStorageTarget) -> Unit,
     onToggleWatchmode: (Boolean) -> Unit,
     onOpenProviderSettings: () -> Unit,
+    onOpenVegaProviderSettings: () -> Unit = onOpenProviderSettings,
+    onOpenManageProviders: () -> Unit = onOpenVegaProviderSettings,
+    onSelectNxshaEngine: () -> Unit = {},
+    onToggleVegaMaster: (Boolean) -> Unit = {},
+    onToggleVegaProvider: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleVegaStreaming: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleVegaDownloading: (String, Boolean) -> Unit = { _, _ -> },
+    onEnableAllVega: () -> Unit = {},
+    onDisableAllVega: () -> Unit = {},
+    onEnableRecommendedVega: () -> Unit = {},
+    onSyncVegaManifest: () -> Unit = {},
+    onTestVegaProvider: (String) -> Unit = {},
+    onTestAllVegaProviders: () -> Unit = {},
     onClearCache: () -> Unit = {},
     onClearWatchHistory: () -> Unit,
     modifier: Modifier = Modifier
@@ -137,6 +157,45 @@ fun SettingsScreen(
     val activeResCode = remember(preferences.preferredStreamQuality) {
         qualityHelper.resolveResolutionCode(preferences.preferredStreamQuality)
     }
+    val normalizedAudioPref = remember(preferences.preferredAudioLanguage) {
+        NxshaAudioPolicy.normalizeCode(preferences.preferredAudioLanguage)
+    }
+
+    val healthyActiveVegaCount = remember(vegaProviders, vegaRuntimeHealth, vegaEffectiveActive, vegaStreamingCount) {
+        if (!vegaEffectiveActive) {
+            0
+        } else if (vegaProviders.isEmpty()) {
+            vegaStreamingCount
+        } else {
+            val now = System.currentTimeMillis()
+            vegaProviders.count { item ->
+                val rt = vegaRuntimeHealth[item.manifest.value.lowercase()]
+                    ?: vegaRuntimeHealth[item.manifest.value]
+                !item.manifest.disabled &&
+                    item.switchState.isEnabled &&
+                    rt?.isCoolingDown(now) != true &&
+                    item.compatibility.level != VegaCompatibilityLevel.UNAVAILABLE &&
+                    item.compatibility.level != VegaCompatibilityLevel.DISABLED_UPSTREAM
+            }
+        }
+    }
+
+    val computedUnavailableCount = remember(vegaProviders, vegaRuntimeHealth, unavailableProvidersCount) {
+        if (unavailableProvidersCount > 0) {
+            unavailableProvidersCount
+        } else {
+            val now = System.currentTimeMillis()
+            vegaProviders.count { item ->
+                val rt = vegaRuntimeHealth[item.manifest.value.lowercase()]
+                    ?: vegaRuntimeHealth[item.manifest.value]
+                !item.manifest.disabled && (
+                    rt?.isCoolingDown(now) == true ||
+                        item.compatibility.level == VegaCompatibilityLevel.UNAVAILABLE ||
+                        item.compatibility.level == VegaCompatibilityLevel.DISABLED_UPSTREAM
+                    )
+            }
+        }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -145,8 +204,9 @@ fun SettingsScreen(
             .statusBarsPadding()
             .testTag("settings_screen_list"),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // 1. Clean Header
         item(key = "settings_header") {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -156,46 +216,39 @@ fun SettingsScreen(
                     imageVector = Icons.Rounded.Tune,
                     contentDescription = null,
                     tint = LumGold,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(24.dp)
                 )
-                Column {
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = TextPrimary
-                    )
-                    Text(
-                        text = "Account & playback",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                }
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = TextPrimary
+                )
             }
         }
 
-        // Account Card
+        // 2. Account Row
         item(key = "settings_account_card") {
             Surface(
                 color = DeepSurface,
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, SubtleBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         UserAvatarBadge(
                             authSession = authSession,
                             guestAvatarId = preferences.guestAvatarId,
-                            size = 54.dp,
+                            size = 46.dp,
                             onClick = {}
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -203,24 +256,24 @@ fun SettingsScreen(
                                 is AuthSession.GoogleUser -> {
                                     Text(
                                         text = authSession.displayName.ifBlank { "LUMTV Member" },
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                         color = TextPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.CloudDone,
                                             contentDescription = null,
                                             tint = SuccessGreen,
-                                            modifier = Modifier.size(14.dp)
+                                            modifier = Modifier.size(13.dp)
                                         )
                                         Text(
                                             text = authSession.email,
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = MaterialTheme.typography.labelSmall,
                                             color = TextSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -230,581 +283,713 @@ fun SettingsScreen(
                                 else -> {
                                     Text(
                                         text = activePreset.name,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                         color = TextPrimary
                                     )
                                     Text(
-                                        text = "Guest Profile · Local Library",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = LumYellow
+                                        text = "Guest Profile · On Device",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
                                     )
                                 }
                             }
                         }
-                    }
 
-                    if (authSession !is AuthSession.GoogleUser) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(GuestAvatars.all, key = { it.id }) { preset ->
-                                val selected = preset.id == preferences.guestAvatarId
-                                val itemScale by animateFloatAsState(
-                                    targetValue = if (selected) 1.06f else 1f,
-                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                                    label = "settings_avatar_scale"
-                                )
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .scale(itemScale)
-                                        .clickable { onSelectGuestAvatar(preset.id) }
-                                        .testTag("settings_guest_avatar_${preset.id}")
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                Brush.linearGradient(listOf(preset.startColor, preset.endColor))
-                                            )
-                                            .border(
-                                                width = if (selected) 2.5.dp else 1.dp,
-                                                color = if (selected) LumGold else preset.ringColor.copy(alpha = 0.45f),
-                                                shape = CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = preset.icon,
-                                            contentDescription = preset.name,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                    if (selected) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .size(16.dp)
-                                                .clip(CircleShape)
-                                                .background(LumGold)
-                                                .border(1.5.dp, DeepSurface, CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = "Selected",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(11.dp)
-                                            )
-                                        }
-                                    }
+                        if (authSession !is AuthSession.GoogleUser) {
+                            Button(
+                                onClick = {
+                                    authError = null
+                                    isLinking = true
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        onAuthSuccess = {
+                                            isLinking = false
+                                            onGoogleSignInSuccess()
+                                        },
+                                        onAuthError = { msg ->
+                                            isLinking = false
+                                            authError = msg
+                                        },
+                                        scope = scope,
+                                        onAuthCancelled = { isLinking = false }
+                                    )
+                                },
+                                enabled = !isLinking,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = LumGold,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .testTag("settings_google_sign_in_button")
+                            ) {
+                                if (isLinking) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccountCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Sign In",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
                                 }
                             }
-                        }
-
-                        if (authError != null) {
-                            Text(
-                                text = authError.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ErrorCrimson
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                authError = null
-                                isLinking = true
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    onAuthSuccess = {
-                                        isLinking = false
-                                        onGoogleSignInSuccess()
-                                    },
-                                    onAuthError = { msg ->
-                                        isLinking = false
-                                        authError = msg
-                                    },
-                                    scope = scope,
-                                    onAuthCancelled = { isLinking = false }
+                        } else {
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .testTag("settings_sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = null,
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(15.dp)
                                 )
-                            },
-                            enabled = !isLinking,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = LumGold,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("settings_google_sign_in_button")
-                        ) {
-                            if (isLinking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = Color.White,
-                                    strokeWidth = 2.dp
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Sign Out",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextPrimary
                                 )
-                            } else {
-                                Icon(Icons.Rounded.AccountCircle, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Sync Watchlist with Google", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // Default Audio & Subtitle Languages
-        item(key = "settings_audio_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Preferred Audio",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TextPrimary
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(PlaybackProvider.SUPPORTED_LANGUAGES, key = { it.first }) { (code, label) ->
-                        val active = preferences.preferredAudioLanguage.equals(code, ignoreCase = true)
-                        Surface(
-                            onClick = { onSelectAudioLanguage(code) },
-                            shape = CircleShape,
-                            color = if (active) LumGold else CardSurface,
-                            border = if (active) null else BorderStroke(1.dp, SubtleBorder),
-                            modifier = Modifier.testTag("settings_audio_lang_$code")
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
-                                ),
-                                color = if (active) Color.White else TextPrimary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Subtitles,
-                        contentDescription = null,
-                        tint = LumGold,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "Preferred Subtitles",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary
-                    )
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val subChoices = PlaybackProvider.SUPPORTED_SUBTITLES
-                    items(subChoices, key = { "sub_${it.first}" }) { (code, label) ->
-                        val active = preferences.preferredSubtitleLanguage.equals(code, ignoreCase = true)
-                        Surface(
-                            onClick = { onSelectSubtitleLanguage(code) },
-                            shape = CircleShape,
-                            color = if (active) LumGold else CardSurface,
-                            border = if (active) null else BorderStroke(1.dp, SubtleBorder),
-                            modifier = Modifier.testTag("settings_subtitle_lang_$code")
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
-                                ),
-                                color = if (active) Color.White else TextPrimary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Streaming Quality & Max Cap
-        item(key = "settings_quality_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Streaming Quality",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TextPrimary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    PlaybackProvider.QUALITY_PILLS.forEach { (code, shortLabel, _) ->
-                        val active = activeResCode.equals(code, ignoreCase = true)
-                        Surface(
-                            onClick = { onSelectStreamQuality(code) },
-                            shape = CircleShape,
-                            color = if (active) LumGold else CardSurface,
-                            border = if (active) null else BorderStroke(1.dp, SubtleBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_quality_$shortLabel")
-                        ) {
-                            Text(
-                                text = shortLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
-                                ),
-                                color = if (active) Color.White else TextPrimary,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Playback & Data Toggles
-        item(key = "settings_playback_toggles") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Playback & Data",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TextPrimary
-                )
-                Surface(
-                    color = DeepSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        SettingsToggleRow(
-                            label = "Automatic Audio Selection",
-                            subtitle = "Automatically prefer your chosen audio language",
-                            checked = preferences.autoAudioSelectionEnabled,
-                            onCheckedChange = onToggleAutoAudioSelection
-                        )
-                        SettingsToggleRow(
-                            label = "Data Saver",
-                            checked = preferences.dataSaverEnabled,
-                            onCheckedChange = onToggleDataSaver
-                        )
-                        SettingsToggleRow(
-                            label = "Automatic Source Selection",
-                            checked = preferences.autoSourceSelection,
-                            onCheckedChange = onToggleAutoSourceSelection
-                        )
-                        SettingsToggleRow(
-                            label = "Automatic Provider Fallback",
-                            checked = preferences.autoProviderFallback,
-                            onCheckedChange = onToggleAutoProviderFallback
-                        )
-                        SettingsToggleRow(
-                            label = "Auto-Play Next Episode",
-                            checked = preferences.autoPlayNextEpisode,
-                            onCheckedChange = onToggleAutoPlayNextEpisode
-                        )
-                        SettingsToggleRow(
-                            label = "Picture-in-Picture",
-                            checked = preferences.pipEnabledByDefault,
-                            onCheckedChange = onTogglePipByDefault
-                        )
-                        SettingsToggleRow(
-                            label = "Where to Watch Links",
-                            checked = preferences.watchmodeEnabled,
-                            onCheckedChange = onToggleWatchmode
+                    if (authError != null) {
+                        Text(
+                            text = authError.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ErrorCrimson
                         )
                     }
                 }
             }
         }
 
-        // Download Storage Target
-        item(key = "settings_storage_target") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Offline Download Storage",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TextPrimary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    DownloadStorageTarget.entries.forEach { target ->
-                        val active = preferences.downloadStorageTarget == target
-                        Surface(
-                            onClick = { onSelectDownloadStorageTarget(target) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (active) LumGold else CardSurface,
-                            border = if (active) null else BorderStroke(1.dp, SubtleBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_storage_${target.name.lowercase()}")
-                        ) {
-                            Text(
-                                text = target.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
-                                ),
-                                color = if (active) Color.White else TextPrimary,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Nxsha Stream Engine Status & Routing
-        item(key = "settings_playback_providers") {
-            val nxshaCheck = providerHealthChecks[NxshaProvider.PROVIDER_ID]
-            val activeServerSummary = preferences.preferredNxshaServer.ifBlank { "Auto Smart Routing" }
-            val nxshaStatusText = when (nxshaCheck?.status) {
-                ProviderHealthStatus.HEALTHY -> "Online · ${nxshaCheck.latencyMs.coerceAtLeast(1)} ms"
-                ProviderHealthStatus.SLOW -> "Slow · ${nxshaCheck.latencyMs.coerceAtLeast(1)} ms"
-                ProviderHealthStatus.DEGRADED -> "Degraded · ${nxshaCheck.latencyMs.coerceAtLeast(1)} ms"
-                ProviderHealthStatus.UNAVAILABLE -> "Unavailable"
-                ProviderHealthStatus.UNCHECKED, null -> "Tap to configure servers & test connection"
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Nxsha Stream Engine",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TextPrimary
-                )
-                Surface(
-                    onClick = onOpenProviderSettings,
-                    color = DeepSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.45f)),
+        // 3. SECTION 1 — Streaming Engine (Strict Mutual Exclusion)
+        item(key = "settings_streaming_engine_section") {
+            val nxshaActive = !vegaEffectiveActive
+            Surface(
+                color = DeepSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_engine_switcher_card")
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("settings_provider_settings_button")
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Streaming Engine",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            onClick = { if (!nxshaActive) onSelectNxshaEngine() },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (nxshaActive) LumGold.copy(alpha = 0.16f) else CardSurface,
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (nxshaActive) LumGold else SubtleBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 64.dp)
+                                .testTag("engine_mode_nxsha")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Dns,
+                                        contentDescription = null,
+                                        tint = if (nxshaActive) LumGold else TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Nxsha",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = if (nxshaActive) TextPrimary else TextSecondary
+                                    )
+                                }
+                                Text(
+                                    text = if (nxshaActive) "Active · Streaming" else "Disabled",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (nxshaActive) LumYellow else TextSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { if (!vegaEffectiveActive) onToggleVegaMaster(true) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (vegaEffectiveActive) SuccessGreen.copy(alpha = 0.14f) else CardSurface,
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (vegaEffectiveActive) SuccessGreen else SubtleBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 64.dp)
+                                .testTag("engine_mode_vega")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Extension,
+                                        contentDescription = null,
+                                        tint = if (vegaEffectiveActive) SuccessGreen else TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Vega",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = if (vegaEffectiveActive) TextPrimary else TextSecondary
+                                    )
+                                }
+                                Text(
+                                    text = if (vegaEffectiveActive) "Active · Stream & DL" else "Off",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (vegaEffectiveActive) SuccessGreen else TextSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = if (vegaEffectiveActive) {
+                            "Nxsha remains disabled while Vega is turned on."
+                        } else {
+                            "Turning on any Vega provider disables Nxsha automatically."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+            }
+        }
+
+        // 4. SECTION 2 — Provider Management (Summary + Dedicated Manage Providers Screen)
+        item(key = "settings_provider_management_section") {
+            val nxshaCheck = providerHealthChecks[NxshaProvider.PROVIDER_ID]
+            val activeServerSummary = preferences.preferredNxshaServer.ifBlank { "Auto Routing" }
+            val nxshaStatusText = when (nxshaCheck?.status) {
+                ProviderHealthStatus.HEALTHY -> "Online"
+                ProviderHealthStatus.SLOW -> "Slow"
+                else -> "Ready"
+            }
+
+            Surface(
+                color = DeepSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_provider_management_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Dns,
-                            contentDescription = null,
-                            tint = LumGold,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Nxsha (nxsha.space) · $activeServerSummary",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "Provider Management",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
                             )
                             Text(
-                                text = nxshaStatusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = buildString {
+                                    if (vegaEffectiveActive) {
+                                        append("$healthyActiveVegaCount healthy active")
+                                    } else {
+                                        append("Vega OFF")
+                                    }
+                                    if (computedUnavailableCount > 0) {
+                                        append(" · $computedUnavailableCount unavailable")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (vegaEffectiveActive) LumYellow else TextSecondary
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Open Nxsha Stream Settings",
-                            tint = TextSecondary
+                        Switch(
+                            checked = vegaEffectiveActive,
+                            onCheckedChange = onToggleVegaMaster,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = LumGold,
+                                uncheckedThumbColor = TextSecondary,
+                                uncheckedTrackColor = CardSurface,
+                                uncheckedBorderColor = SubtleBorder
+                            ),
+                            modifier = Modifier.testTag("vega_master_switch")
                         )
+                    }
+
+                    // Manage Providers Button -> Dedicated ManageProvidersScreen
+                    Surface(
+                        onClick = onOpenManageProviders,
+                        color = CardSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, LumGold.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .testTag("settings_manage_providers_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = null,
+                                tint = LumGold,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Manage Vega Providers",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Enable, search, filter, or retry unavailable sources",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Open Manage Providers",
+                                tint = LumGold
+                            )
+                        }
+                    }
+
+                    // Nxsha Server Routing Row
+                    Surface(
+                        onClick = onOpenProviderSettings,
+                        color = CardSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .testTag("settings_provider_settings_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Dns,
+                                contentDescription = null,
+                                tint = if (vegaEffectiveActive) TextSecondary else LumGold,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Nxsha Server ($activeServerSummary)",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = if (vegaEffectiveActive) TextSecondary else TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (vegaEffectiveActive) "Disabled while Vega is active" else nxshaStatusText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (vegaEffectiveActive) TextSecondary else LumYellow
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Open Nxsha Server Settings",
+                                tint = TextSecondary
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Storage, Cache & History Actions
+        // 5. SECTION 3 — Playback (Preferred Audio, Quality, Player Behavior)
+        item(key = "settings_playback_section") {
+            Surface(
+                color = DeepSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_playback_section")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "Playback",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary
+                    )
+
+                    // Preferred Audio Track
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = LumGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Preferred Audio Language",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val audioChoices = listOf(
+                            "hi" to "Hindi",
+                            "en" to "English",
+                            "default" to "Original"
+                        )
+                        audioChoices.forEach { (code, label) ->
+                            val active = normalizedAudioPref.equals(code, ignoreCase = true)
+                            Surface(
+                                onClick = { onSelectAudioLanguage(code) },
+                                shape = CircleShape,
+                                color = if (active) LumGold else CardSurface,
+                                border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_audio_$code")
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
+                                    ),
+                                    color = if (active) Color.White else TextPrimary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 9.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = SubtleBorder.copy(alpha = 0.45f))
+
+                    // Default Stream Quality
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.HighQuality,
+                            contentDescription = null,
+                            tint = LumGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Preferred Quality",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PlaybackProvider.QUALITY_PILLS.forEach { (code, shortLabel, _) ->
+                            val active = activeResCode.equals(code, ignoreCase = true)
+                            Surface(
+                                onClick = { onSelectStreamQuality(code) },
+                                shape = CircleShape,
+                                color = if (active) LumGold else CardSurface,
+                                border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_quality_$shortLabel")
+                            ) {
+                                Text(
+                                    text = shortLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
+                                    ),
+                                    color = if (active) Color.White else TextPrimary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 9.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = SubtleBorder.copy(alpha = 0.45f))
+
+                    SettingsToggleRow(
+                        label = "Auto-Select Preferred Audio",
+                        checked = preferences.autoAudioSelectionEnabled,
+                        onCheckedChange = onToggleAutoAudioSelection
+                    )
+                    SettingsToggleRow(
+                        label = "Auto-Play Next Episode",
+                        checked = preferences.autoPlayNextEpisode,
+                        onCheckedChange = onToggleAutoPlayNextEpisode
+                    )
+                    SettingsToggleRow(
+                        label = "Automatic Source Fallback",
+                        subtitle = "Switch automatically if the current source fails",
+                        checked = preferences.autoProviderFallback,
+                        onCheckedChange = onToggleAutoProviderFallback
+                    )
+                    SettingsToggleRow(
+                        label = "Data Saver",
+                        subtitle = "Prefer efficient resolution on metered data",
+                        checked = preferences.dataSaverEnabled,
+                        onCheckedChange = onToggleDataSaver
+                    )
+                    SettingsToggleRow(
+                        label = "Picture-in-Picture",
+                        checked = preferences.pipEnabledByDefault,
+                        onCheckedChange = onTogglePipByDefault
+                    )
+                }
+            }
+        }
+
+        // 6. SECTION 4 — Downloads & Storage
         item(key = "settings_storage_and_cache") {
             val formattedDownloads = if (downloadsStorageBytes > 0L) {
                 DownloadRecord.formatBytes(downloadsStorageBytes)
             } else {
                 "0 MB"
             }
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Storage & Data Management",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TextPrimary
-                )
-                Surface(
-                    color = DeepSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Offline Downloads Used",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = TextPrimary
-                        )
-                        Text(
-                            text = "$formattedDownloads · $downloadsCount saved file${if (downloadsCount == 1) "" else "s"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LumYellow
-                        )
-                    }
-                }
-
-                Surface(
-                    onClick = { showClearCacheDialog = true },
-                    color = DeepSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_clear_cache_button")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Cached,
-                            contentDescription = null,
-                            tint = LumGold,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Clear Temporary Cache",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Removes artwork & link caches without deleting downloads or watchlist",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    onClick = { showClearHistoryDialog = true },
-                    color = DeepSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_clear_history_button")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = null,
-                            tint = TextSecondary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Text(
-                            text = "Clear Watch History",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = TextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
+            val freeSpaceText = if (availableStorageBytes > 0L) {
+                " · ${DownloadRecord.formatBytes(availableStorageBytes)} free"
+            } else {
+                ""
             }
-        }
-
-        // App Version & Diagnostics
-        item(key = "settings_attribution") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(
-                    color = DeepSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "LUMTV v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Streaming & Downloads: Nxsha (nxsha.space) · Metadata: TMDB, Cinemeta, TVmaze, AniList & OpenSubtitles",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
-                            )
-                        }
-                    }
-                }
-                DeveloperContactPills()
-            }
-        }
-
-        // Sign Out / Switch Account
-        item(key = "settings_sign_out") {
-            OutlinedButton(
-                onClick = onSignOut,
-                shape = CircleShape,
+            Surface(
+                color = DeepSurface,
+                shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, SubtleBorder),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("settings_sign_out_button")
+                    .testTag("settings_downloads_section")
             ) {
-                Icon(
-                    imageVector = if (authSession is AuthSession.GoogleUser) Icons.AutoMirrored.Rounded.Logout else Icons.Rounded.PersonOutline,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (authSession is AuthSession.GoogleUser) "Sign Out" else "Switch Account",
-                    style = MaterialTheme.typography.labelLarge
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = LumGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Downloads & Storage",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "$formattedDownloads · $downloadsCount saved$freeSpaceText",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LumYellow
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DownloadStorageTarget.entries.forEach { target ->
+                            val active = preferences.downloadStorageTarget == target
+                            Surface(
+                                onClick = { onSelectDownloadStorageTarget(target) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) LumGold else CardSurface,
+                                border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_storage_${target.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = target.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
+                                    ),
+                                    color = if (active) Color.White else TextPrimary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showClearCacheDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .testTag("settings_clear_cache_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cached,
+                                contentDescription = null,
+                                tint = LumGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Clear Cache",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextPrimary
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { showClearHistoryDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .testTag("settings_clear_history_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Clear History",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                }
             }
-            Spacer(modifier = Modifier.height(24.dp))
+        }
+
+        // 7. Compact Footer
+        item(key = "settings_footer") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LUMTV v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+                if (authSession !is AuthSession.GoogleUser) {
+                    TextButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.testTag("settings_sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PersonOutline,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Switch Account",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 
@@ -816,7 +1001,7 @@ fun SettingsScreen(
             textContentColor = TextSecondary,
             title = { Text("Clear Temporary Cache?") },
             text = {
-                Text("This removes cached posters, metadata snapshots, and temporary stream link caches. Your saved Offline Downloads, Watchlist, and Watch History will remain intact.")
+                Text("This removes cached posters and temporary link caches. Your Offline Downloads, Watchlist, and Watch History remain intact.")
             },
             confirmButton = {
                 Button(
@@ -845,7 +1030,7 @@ fun SettingsScreen(
             textContentColor = TextSecondary,
             title = { Text("Clear Watch History?") },
             text = {
-                Text("This permanently clears your Continue Watching progress and recently watched history. Your Watchlist and Offline Downloads are not affected.")
+                Text("This clears your Continue Watching progress and recently watched history. Your Watchlist and Offline Downloads are not affected.")
             },
             confirmButton = {
                 Button(
@@ -878,7 +1063,7 @@ private fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {

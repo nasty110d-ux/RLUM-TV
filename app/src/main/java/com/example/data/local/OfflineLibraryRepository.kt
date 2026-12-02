@@ -65,7 +65,9 @@ class OfflineLibraryRepository(
         }
     }
 
-    suspend fun recoverInterruptedDownloads() {
+    suspend fun recoverInterruptedDownloads(): List<String> = withContext(Dispatchers.IO) {
+        val interrupted = dao.getInterruptedOrQueued().map { it.downloadKey }
         dao.markInterruptedDownloadsPaused()
+        interrupted
     }
 }

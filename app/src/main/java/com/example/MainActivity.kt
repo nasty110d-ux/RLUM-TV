@@ -20,8 +20,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -115,6 +114,7 @@ import com.example.ui.screens.DetailsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryTab
 import com.example.ui.screens.LumTvSplashIntroScreen
+import com.example.ui.screens.ManageProvidersScreen
 import com.example.ui.screens.MyListScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.ProviderSettingsSheet
@@ -322,11 +322,9 @@ fun LumTvRoot(activity: ComponentActivity) {
         else -> AuthSession.SignedOut
     }
 
-    AnimatedContent(
+    Crossfade(
         targetState = authSession,
-        transitionSpec = {
-            fadeIn(tween(420)) togetherWith fadeOut(tween(320))
-        },
+        animationSpec = tween(320),
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBlack),
@@ -449,7 +447,8 @@ private fun LumTvMainScaffold(
                     continueWatchingRepository = container.continueWatchingRepository,
                     offlineLibraryRepository = container.offlineLibraryRepository,
                     nxshaLiveTrackStore = container.nxshaLiveTrackStore,
-                    networkMonitor = container.networkMonitor
+                    networkMonitor = container.networkMonitor,
+                    vegaProviderRepository = container.vegaProviderRepository
                 )
             }
         }
@@ -487,6 +486,18 @@ private fun LumTvMainScaffold(
     val availableStorageBytes by viewModel.availableStorageBytes.collectAsStateWithLifecycle()
     val isProbingServers by viewModel.isProbingServers.collectAsStateWithLifecycle()
     val popularSearchTerms by viewModel.popularSearchTerms.collectAsStateWithLifecycle()
+    val vegaMasterEnabled by viewModel.vegaMasterEnabled.collectAsStateWithLifecycle()
+    val vegaEffectiveActive by viewModel.vegaEffectiveActive.collectAsStateWithLifecycle()
+    val vegaProviders by viewModel.vegaProviders.collectAsStateWithLifecycle()
+    val activeVegaCount = remember(vegaProviders, vegaEffectiveActive) {
+        if (!vegaEffectiveActive) 0
+        else vegaProviders.count { !it.manifest.disabled && it.switchState.isEnabled }
+    }
+    val isSyncingVegaManifest by viewModel.isSyncingVegaManifest.collectAsStateWithLifecycle()
+    val testingVegaProviderId by viewModel.testingVegaProviderId.collectAsStateWithLifecycle()
+    val isTestingAllVegaProviders by viewModel.isTestingAllVegaProviders.collectAsStateWithLifecycle()
+    val vegaRuntimeHealth by viewModel.vegaRuntimeHealth.collectAsStateWithLifecycle()
+    val unavailableVegaProviders by viewModel.unavailableVegaProviders.collectAsStateWithLifecycle()
 
     LaunchedEffect(preferences) {
         prefsHolder.set(preferences)
@@ -508,6 +519,8 @@ private fun LumTvMainScaffold(
     var selectedDetailsNav by remember { mutableStateOf<DetailsNavState?>(null) }
     var activePlayerRequest by remember { mutableStateOf<PlayerLaunchRequest?>(null) }
     var showProviderSettingsSheet by remember { mutableStateOf(false) }
+    var providerSheetInitialTab by remember { mutableStateOf(1) }
+    var showManageProvidersScreen by remember { mutableStateOf(false) }
 
     val homeListState = rememberLazyListState()
 
@@ -534,7 +547,7 @@ private fun LumTvMainScaffold(
     }
 
     // Smooth Back behavior: return to Home tab from secondary tabs
-    BackHandler(enabled = selectedDetailsNav == null && activePlayerRequest == null && currentTab != LumTvTab.HOME) {
+    BackHandler(enabled = selectedDetailsNav == null && !showManageProvidersScreen && activePlayerRequest == null && currentTab != LumTvTab.HOME) {
         currentTab = LumTvTab.HOME
     }
 
@@ -570,28 +583,24 @@ private fun LumTvMainScaffold(
         listOf("All") + viewModel.categories.map { it.title }
     }
 
-    // Root container keeps SharedTransitionLayout safely mounted while PlayerScreen overlays cleanly
+    // Root container unmounts background screens while fullscreen PlayerScreen is active to free memory and prevent Lookahead relayout crashes during orientation changes
+    val playerReq = activePlayerRequest
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBlack)
     ) {
-        SharedTransitionLayout(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(ObsidianBlack)
-        ) {
-            AnimatedContent(
-                targetState = selectedDetailsNav,
-                transitionSpec = {
-                    fadeIn(tween(340)) togetherWith fadeOut(tween(260))
-                },
-                label = "poster_to_details_cinema_transition"
-            ) { detailsNav ->
-                CompositionLocalProvider(
-                    LocalSharedTransitionScope provides this@SharedTransitionLayout,
-                    LocalAnimatedVisibilityScope provides this@AnimatedContent
-                ) {
+        if (playerReq == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBlack)
+            ) {
+                Crossfade(
+                    targetState = selectedDetailsNav,
+                    animationSpec = tween(260),
+                    label = "poster_to_details_cinema_transition"
+                ) { detailsNav ->
                     if (detailsNav != null) {
                         DetailsScreen(
                             previewMedia = detailsNav.media,
@@ -618,6 +627,26 @@ private fun LumTvMainScaffold(
                                     episodeNumber = e,
                                     preferredLang = lang
                                 )
+                            },
+                            resolveVerifiedDownloadCandidates = { media, s, e, lang ->
+                                viewModel.resolveVerifiedDownloadCandidates(
+                                    media = media,
+                                    seasonNumber = s,
+                                    episodeNumber = e,
+                                    preferredLang = lang
+                                )
+                            },
+                            resolveStreamingServersAsync = { media, s, e, lang ->
+                                viewModel.resolvePlaybackServersAsync(
+                                    media = media,
+                                    seasonNumber = s,
+                                    episodeNumber = e,
+                                    preferredLang = lang
+                                )
+                            },
+                            unavailableProviders = unavailableVegaProviders,
+                            onRetryUnavailableProvider = { id ->
+                                viewModel.retryUnavailableVegaProvider(id)
                             },
                             onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
                             onSelectStreamQuality = { viewModel.updatePreferredStreamQuality(it) },
@@ -659,7 +688,30 @@ private fun LumTvMainScaffold(
                             onOpenSimilar = openDetails,
                             preStreamTracks = preStreamTracks,
                             subtitles = subtitlesState,
-                            subtitleStatusMessage = subtitleStatusMessage
+                            subtitleStatusMessage = subtitleStatusMessage,
+                            vegaActive = vegaEffectiveActive,
+                            onSwitchToVegaForDownloads = { viewModel.setVegaMasterEnabled(true) }
+                        )
+                    } else if (showManageProvidersScreen) {
+                        ManageProvidersScreen(
+                            vegaEffectiveActive = vegaEffectiveActive,
+                            vegaProviders = vegaProviders,
+                            runtimeHealth = vegaRuntimeHealth,
+                            isSyncingManifest = isSyncingVegaManifest,
+                            testingProviderId = testingVegaProviderId,
+                            isTestingAll = isTestingAllVegaProviders,
+                            onSelectNxshaEngine = { viewModel.setNxshaEngineEnabled(true) },
+                            onToggleVegaMaster = { viewModel.setVegaMasterEnabled(it) },
+                            onToggleStreaming = { id, enabled -> viewModel.setVegaProviderStreaming(id, enabled) },
+                            onToggleDownloading = { id, enabled -> viewModel.setVegaProviderDownloading(id, enabled) },
+                            onEnableRecommended = { viewModel.enableRecommendedVegaProviders() },
+                            onEnableAll = { viewModel.enableAllVegaProviders() },
+                            onDisableAll = { viewModel.disableAllVegaProviders() },
+                            onSyncManifest = { viewModel.syncVegaManifest(silent = false) },
+                            onTestProvider = { id -> viewModel.testVegaProvider(id) },
+                            onTestAll = { viewModel.testAllVegaProviders() },
+                            onRetryUnavailableProvider = { id -> viewModel.retryUnavailableVegaProvider(id) },
+                            onBack = { showManageProvidersScreen = false }
                         )
                     } else {
                         BoxWithConstraints(
@@ -754,11 +806,9 @@ private fun LumTvMainScaffold(
                                         }
                                     }
 
-                                    AnimatedContent(
+                                    Crossfade(
                                         targetState = currentTab,
-                                        transitionSpec = {
-                                            fadeIn(tween(180)) togetherWith fadeOut(tween(140))
-                                        },
+                                        animationSpec = tween(160),
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                         label = "lumtv_tab_transition"
                                     ) { tabState ->
@@ -830,7 +880,9 @@ private fun LumTvMainScaffold(
                                                     onRecentItemClick = { item, key ->
                                                         viewModel.recordSearchedMedia(item, "")
                                                         openDetails(item, key)
-                                                    }
+                                                    },
+                                                    vegaActive = vegaEffectiveActive,
+                                                    activeVegaCount = activeVegaCount
                                                 )
                                             }
 
@@ -927,7 +979,18 @@ private fun LumTvMainScaffold(
                                                     preferences = preferences,
                                                     downloadsStorageBytes = downloadsStorageBytes,
                                                     downloadsCount = downloads.size,
+                                                    availableStorageBytes = availableStorageBytes,
                                                     providerHealthChecks = providerHealthChecks,
+                                                    vegaMasterEnabled = vegaMasterEnabled,
+                                                    vegaEffectiveActive = vegaEffectiveActive,
+                                                    vegaStreamingCount = activeVegaCount,
+                                                    vegaDownloadingCount = vegaProviders.count { !it.manifest.disabled && it.switchState.downloadingEnabled },
+                                                    vegaProviders = vegaProviders,
+                                                    vegaRuntimeHealth = vegaRuntimeHealth,
+                                                    unavailableProvidersCount = unavailableVegaProviders.size,
+                                                    isSyncingVegaManifest = isSyncingVegaManifest,
+                                                    testingVegaProviderId = testingVegaProviderId,
+                                                    isTestingAllVegaProviders = isTestingAllVegaProviders,
                                                     onGoogleSignInSuccess = onGoogleSignInSuccess,
                                                     onSignOut = onSignOut,
                                                     onSelectGuestAvatar = { viewModel.updateGuestAvatarId(it) },
@@ -944,7 +1007,28 @@ private fun LumTvMainScaffold(
                                                     onTogglePipByDefault = { viewModel.updatePipEnabledByDefault(it) },
                                                     onSelectDownloadStorageTarget = { viewModel.updateDownloadStorageTarget(it) },
                                                     onToggleWatchmode = { viewModel.updateWatchmodeEnabled(it) },
-                                                    onOpenProviderSettings = { showProviderSettingsSheet = true },
+                                                    onOpenProviderSettings = {
+                                                        providerSheetInitialTab = 0
+                                                        showProviderSettingsSheet = true
+                                                    },
+                                                    onOpenVegaProviderSettings = {
+                                                        providerSheetInitialTab = 1
+                                                        showProviderSettingsSheet = true
+                                                    },
+                                                    onOpenManageProviders = {
+                                                        showManageProvidersScreen = true
+                                                    },
+                                                    onSelectNxshaEngine = { viewModel.setNxshaEngineEnabled(true) },
+                                                    onToggleVegaMaster = { viewModel.setVegaMasterEnabled(it) },
+                                                    onToggleVegaProvider = { id, enabled -> viewModel.setVegaProviderEnabled(id, enabled) },
+                                                    onToggleVegaStreaming = { id, enabled -> viewModel.setVegaProviderStreaming(id, enabled) },
+                                                    onToggleVegaDownloading = { id, enabled -> viewModel.setVegaProviderDownloading(id, enabled) },
+                                                    onEnableAllVega = { viewModel.enableAllVegaProviders() },
+                                                    onDisableAllVega = { viewModel.disableAllVegaProviders() },
+                                                    onEnableRecommendedVega = { viewModel.enableRecommendedVegaProviders() },
+                                                    onSyncVegaManifest = { viewModel.syncVegaManifest(silent = false) },
+                                                    onTestVegaProvider = { id -> viewModel.testVegaProvider(id) },
+                                                    onTestAllVegaProviders = { viewModel.testAllVegaProviders() },
                                                     onClearCache = { viewModel.clearAppCache(context) },
                                                     onClearWatchHistory = { viewModel.clearWatchHistory() }
                                                 )
@@ -959,8 +1043,7 @@ private fun LumTvMainScaffold(
             }
         }
 
-        // Dedicated Direct-to-Landscape Video Player overlaid safely above SharedTransitionLayout
-        val playerReq = activePlayerRequest
+        // Dedicated Direct-to-Landscape Video Player
         if (playerReq != null) {
             PlayerScreen(
                 request = playerReq,
@@ -1051,6 +1134,11 @@ private fun LumTvMainScaffold(
                         bitrateKbps = bitrateKbps
                     )
                 },
+                unavailableProviders = unavailableVegaProviders,
+                vegaRuntimeHealth = vegaRuntimeHealth,
+                onRetryUnavailableProvider = { id ->
+                    viewModel.retryUnavailableVegaProvider(id)
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1070,11 +1158,29 @@ private fun LumTvMainScaffold(
             syncedServerNames = syncedServerNames,
             healthChecks = providerHealthChecks,
             isCheckingHealth = isProbingServers,
+            vegaMasterEnabled = vegaMasterEnabled,
+            vegaEffectiveActive = vegaEffectiveActive,
+            vegaProviders = vegaProviders,
+            isSyncingVegaManifest = isSyncingVegaManifest,
+            testingVegaProviderId = testingVegaProviderId,
+            isTestingAllVegaProviders = isTestingAllVegaProviders,
+            initialEngineTab = providerSheetInitialTab,
             onSelectPreferredProvider = { viewModel.updatePreferredProvider(it) },
             onSelectPreferredNxshaServer = { viewModel.updatePreferredNxshaServer(it) },
             onToggleNxshaOneServerOnly = { viewModel.updateNxshaOneServerOnly(it) },
             onToggleNxshaDisableDownloadButton = { viewModel.updateNxshaDisableDownloadButton(it) },
             onToggleNxshaDisableAppAd = { viewModel.updateNxshaDisableAppAd(it) },
+            onSelectNxshaEngine = { viewModel.setNxshaEngineEnabled(true) },
+            onToggleVegaMaster = { viewModel.setVegaMasterEnabled(it) },
+            onToggleVegaProvider = { id, enabled -> viewModel.setVegaProviderEnabled(id, enabled) },
+            onToggleVegaStreaming = { id, enabled -> viewModel.setVegaProviderStreaming(id, enabled) },
+            onToggleVegaDownloading = { id, enabled -> viewModel.setVegaProviderDownloading(id, enabled) },
+            onEnableAllVega = { viewModel.enableAllVegaProviders() },
+            onDisableAllVega = { viewModel.disableAllVegaProviders() },
+            onEnableRecommendedVega = { viewModel.enableRecommendedVegaProviders() },
+            onSyncVegaManifest = { viewModel.syncVegaManifest(silent = false) },
+            onTestVegaProvider = { id -> viewModel.testVegaProvider(id) },
+            onTestAllVegaProviders = { viewModel.testAllVegaProviders() },
             onRunHealthCheck = { viewModel.runLiveProviderHealthCheck(silent = false) },
             onDismiss = { showProviderSettingsSheet = false }
         )

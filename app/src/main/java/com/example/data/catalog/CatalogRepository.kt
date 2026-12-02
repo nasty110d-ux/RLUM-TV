@@ -188,14 +188,30 @@ class CatalogRepository(
         }
         val recentDeferred = async {
             withTimeoutOrNull(6500L) {
-                runCatching { cinemetaApi.getRecentMovies().metas.mapNotNull { it.toMediaItem(MediaType.MOVIE) } }
-                    .getOrDefault(emptyList())
+                runCatching {
+                    val rawMetas = cinemetaApi.getRecentMovies().metas
+                    val verifiedMetas = rawMetas.filter { meta ->
+                        !meta.poster.isNullOrBlank() &&
+                            !meta.imdbRating.isNullOrBlank() &&
+                            (meta.imdbRating.toDoubleOrNull() ?: 0.0) >= 5.2 &&
+                            !meta.description.isNullOrBlank()
+                    }.ifEmpty { rawMetas.filter { !it.poster.isNullOrBlank() }.ifEmpty { rawMetas } }
+                    verifiedMetas.mapNotNull { it.toMediaItem(MediaType.MOVIE) }
+                }.getOrDefault(emptyList())
             }.orEmpty()
         }
         val recentSeriesDeferred = async {
             withTimeoutOrNull(6500L) {
-                runCatching { cinemetaApi.getRecentSeries().metas.mapNotNull { it.toMediaItem(MediaType.SERIES) } }
-                    .getOrDefault(emptyList())
+                runCatching {
+                    val rawMetas = cinemetaApi.getRecentSeries().metas
+                    val verifiedMetas = rawMetas.filter { meta ->
+                        !meta.poster.isNullOrBlank() &&
+                            !meta.imdbRating.isNullOrBlank() &&
+                            (meta.imdbRating.toDoubleOrNull() ?: 0.0) >= 5.2 &&
+                            !meta.description.isNullOrBlank()
+                    }.ifEmpty { rawMetas.filter { !it.poster.isNullOrBlank() }.ifEmpty { rawMetas } }
+                    verifiedMetas.mapNotNull { it.toMediaItem(MediaType.SERIES) }
+                }.getOrDefault(emptyList())
             }.orEmpty()
         }
 
@@ -254,10 +270,13 @@ class CatalogRepository(
             throw IllegalStateException("Unable to reach catalog. Check your internet connection.")
         }
 
+        val popularKeys = (popularMovies + topSeries + hindiIndianHits + actionMovies).map { it.mediaKey }.toSet()
+
         val freshMoviesSorted = (recentMovies + popularMovies)
             .distinctBy { it.mediaKey }
             .sortedWith(
-                compareByDescending<MediaItem> { parsePrimaryYear(it.releaseYear) }
+                compareByDescending<MediaItem> { parsePrimaryYear(it.releaseYear).coerceAtMost(2026) }
+                    .thenByDescending { if (it.mediaKey in popularKeys) 1 else 0 }
                     .thenByDescending { it.rating }
             )
             .take(18)
@@ -265,7 +284,8 @@ class CatalogRepository(
         val freshSeriesSorted = (recentSeries + topSeries)
             .distinctBy { it.mediaKey }
             .sortedWith(
-                compareByDescending<MediaItem> { parsePrimaryYear(it.releaseYear) }
+                compareByDescending<MediaItem> { parsePrimaryYear(it.releaseYear).coerceAtMost(2026) }
+                    .thenByDescending { if (it.mediaKey in popularKeys) 1 else 0 }
                     .thenByDescending { it.rating }
             )
             .take(18)
@@ -290,10 +310,10 @@ class CatalogRepository(
         ).distinctBy { it.mediaKey }
 
         val featuredPool = (
-            freshMoviesSorted.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(2) +
-                freshSeriesSorted.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(2) +
-                hindiIndianHits.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(1) +
-                popularMovies.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(1) +
+            hindiIndianHits.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(2) +
+                popularMovies.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(2) +
+                freshMoviesSorted.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(1) +
+                freshSeriesSorted.filter { it.backdropUrl.isNotBlank() && it.overview.isNotBlank() }.take(1) +
                 animeSpotlight.filter { it.backdropUrl.isNotBlank() }.take(1)
             )
             .distinctBy { it.mediaKey }
@@ -453,19 +473,51 @@ class CatalogRepository(
                 )
             }
 
+            fun isHindiFriendly(item: MediaItem): Boolean {
+                return item.isHindiDubbed ||
+                    item.originalLanguage.equals("hi", ignoreCase = true) ||
+                    item.originalLanguage.equals("hindi", ignoreCase = true) ||
+                    item.audioBadge.contains("hindi", ignoreCase = true) ||
+                    item.audioBadge.contains("dual", ignoreCase = true)
+            }
+
             fun scoreCandidate(item: MediaItem): Double {
                 val year = parsePrimaryYear(item.releaseYear)
                 val recencyBoost = when {
-                    year >= 2025 -> 4.5
-                    year >= 2023 -> 3.0
+                    year >= 2026 -> 5.4
+                    year >= 2025 -> 4.6
+                    year >= 2023 -> 3.1
                     year >= 2020 -> 1.8
                     else -> 0.5
                 }
                 val genreAffinity = item.genres.sumOf { g -> genreWeights[g.trim().lowercase()] ?: 0.0 }
                 val langAffinity = (languageWeights[item.originalLanguage.trim().lowercase()] ?: 0.0) +
-                    if (item.isHindiDubbed) (languageWeights["hindi"] ?: 0.0) * 0.5 else 0.0
-                val ratingScore = item.rating.coerceIn(0.0, 10.0) * 0.55
-                return recencyBoost + genreAffinity + langAffinity + ratingScore
+                    if (isHindiFriendly(item)) ((languageWeights["hindi"] ?: 1.5) * 0.65) + 1.6 else 0.0
+                val ratingScore = item.rating.coerceIn(0.0, 10.0) * 0.62
+                val posterBonus = if (item.posterUrl.isNotBlank()) 0.75 else -1.5
+                return recencyBoost + genreAffinity + langAffinity + ratingScore + posterBonus
+            }
+
+            fun diversifyByPrimaryGenre(sorted: List<MediaItem>, limit: Int): List<MediaItem> {
+                if (sorted.size <= 3) return sorted.take(limit)
+                val result = mutableListOf<MediaItem>()
+                val deferred = mutableListOf<MediaItem>()
+                val genreCounts = mutableMapOf<String, Int>()
+                for (item in sorted) {
+                    if (result.size >= limit) break
+                    val primaryGenre = item.genres.firstOrNull()?.trim()?.lowercase().orEmpty()
+                    val count = genreCounts[primaryGenre] ?: 0
+                    if (primaryGenre.isBlank() || count < 3) {
+                        result.add(item)
+                        if (primaryGenre.isNotBlank()) genreCounts[primaryGenre] = count + 1
+                    } else {
+                        deferred.add(item)
+                    }
+                }
+                if (result.size < limit) {
+                    result.addAll(deferred.take(limit - result.size))
+                }
+                return result
             }
 
             // "Because You Watched / Saved <Title>" anchor
@@ -476,36 +528,44 @@ class CatalogRepository(
 
             val becauseItems = if (anchorMedia != null) {
                 val anchorGenres = anchorMedia.genres.map { it.lowercase() }.toSet()
-                allPool
+                val rankedBecause = allPool
                     .filter { it.mediaKey != anchorMedia.mediaKey && it.mediaKey !in completedKeys }
                     .sortedByDescending { cand ->
-                        val overlap = cand.genres.count { it.lowercase() in anchorGenres } * 4.0
-                        val sameType = if (cand.mediaType == anchorMedia.mediaType) 2.5 else 0.5
-                        val sameLang = if (cand.originalLanguage.equals(anchorMedia.originalLanguage, true)) 2.0 else 0.0
-                        overlap + sameType + sameLang + scoreCandidate(cand)
+                        val overlap = cand.genres.count { it.lowercase() in anchorGenres } * 4.5
+                        val sameType = if (cand.mediaType == anchorMedia.mediaType) 2.5 else 0.6
+                        val sameLang = if (cand.originalLanguage.equals(anchorMedia.originalLanguage, true)) 2.2 else 0.0
+                        val hindiBonus = if (isHindiFriendly(cand)) 1.4 else 0.0
+                        overlap + sameType + sameLang + hindiBonus + scoreCandidate(cand)
                     }
-                    .take(14)
+                diversifyByPrimaryGenre(rankedBecause, 14)
             } else {
                 emptyList()
             }
 
-            val suggestedMovies = allPool
-                .filter { it.mediaType == MediaType.MOVIE && it.mediaKey !in completedKeys }
-                .sortedByDescending { scoreCandidate(it) }
-                .take(16)
+            val suggestedMovies = diversifyByPrimaryGenre(
+                allPool
+                    .filter { it.mediaType == MediaType.MOVIE && it.mediaKey !in completedKeys }
+                    .sortedByDescending { scoreCandidate(it) },
+                limit = 16
+            )
 
-            val suggestedSeries = allPool
-                .filter { it.mediaType == MediaType.SERIES && it.mediaKey !in completedKeys }
-                .sortedByDescending { scoreCandidate(it) }
-                .take(16)
+            val suggestedSeries = diversifyByPrimaryGenre(
+                allPool
+                    .filter { it.mediaType == MediaType.SERIES && it.mediaKey !in completedKeys }
+                    .sortedByDescending { scoreCandidate(it) },
+                limit = 16
+            )
 
-            val freshReleases = (feed.newReleaseMovies.take(10) + feed.newReleaseSeries.take(10) + feed.recentlyReleased)
-                .distinctBy { it.mediaKey }
-                .sortedWith(
-                    compareByDescending<MediaItem> { parsePrimaryYear(it.releaseYear) }
-                        .thenByDescending { it.rating }
-                )
-                .take(18)
+            val freshReleases = diversifyByPrimaryGenre(
+                (feed.newReleaseMovies.take(12) + feed.newReleaseSeries.take(12) + feed.recentlyReleased + feed.hindiIndianHits.take(6))
+                    .distinctBy { it.mediaKey }
+                    .sortedWith(
+                        compareByDescending<MediaItem> { parsePrimaryYear(it.releaseYear) }
+                            .thenByDescending { if (isHindiFriendly(it)) 1 else 0 }
+                            .thenByDescending { it.rating }
+                    ),
+                limit = 18
+            )
 
             return DynamicSuggestionRows(
                 becauseYouWatchedTitle = anchorMedia?.title?.takeIf { becauseItems.isNotEmpty() },

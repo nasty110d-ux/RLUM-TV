@@ -73,7 +73,7 @@ fun enumerateAudioTracksWithTrackSelector(
     trackSelector: DefaultTrackSelector,
     currentTracks: Tracks,
     playbackProvider: PlaybackProvider = PlaybackProvider(),
-    fallbackLabel: String = "English",
+    fallbackLabel: String = "Original Audio",
     preferredLangCode: String = PlaybackProvider.DEFAULT_AUDIO_LANG
 ): List<ExoAudioTrackItem> {
     val overrides = trackSelector.parameters.overrides
@@ -215,11 +215,16 @@ fun enumerateAudioTracksWithTrackSelector(
     }
 
     val preferredLabel = playbackProvider.resolveAudioTrackLabel(preferredLangCode)
+    val cascadeSubtitle = if (preferredLangCode.equals(com.example.data.playback.NxshaAudioPolicy.CODE_HINDI, ignoreCase = true)) {
+        "Hindi → English fallback"
+    } else {
+        "Auto language selection"
+    }
     val autoItem = ExoAudioTrackItem(
         id = "auto_audio",
         languageCode = preferredLangCode,
         languageLabel = "Auto ($preferredLabel)",
-        secondaryDetail = "",
+        secondaryDetail = cascadeSubtitle,
         badgeTag = "",
         isSelected = !hasManualAudioOverride,
         isAutoOption = true
@@ -293,7 +298,7 @@ private fun resolveNormalizedLangCode(
     if (rawLang.isNotBlank() && rawLang != "und" && rawLang != "unknown" && rawLang != "mul") {
         val base = rawLang.substringBefore("-").substringBefore("_")
         return when (base) {
-            "hi", "hin" -> "hi"
+            "hi", "hin", "hnd" -> "hi"
             "en", "eng" -> "en"
             "ta", "tam" -> "ta"
             "te", "tel" -> "te"
@@ -316,10 +321,10 @@ private fun resolveNormalizedLangCode(
             else -> base
         }
     }
-    val labelText = format.label.orEmpty()
+    val labelText = listOfNotNull(format.label, format.id).joinToString(" ").trim()
     if (labelText.isNotBlank()) {
         val mappedFromLabel = playbackProvider.mapLanguageNameToCode(labelText)
-        if (mappedFromLabel != "en" || labelText.contains("english", ignoreCase = true)) {
+        if (mappedFromLabel != com.example.data.playback.NxshaAudioPolicy.CODE_DEFAULT) {
             return mappedFromLabel
         }
     }
@@ -336,9 +341,10 @@ private fun resolveHumanLanguageLabel(
     val rawLang = format.language?.trim()?.lowercase(Locale.US).orEmpty()
     val hasExplicitLang = rawLang.isNotBlank() && rawLang != "und" && rawLang != "unknown" && rawLang != "mul"
     if (hasExplicitLang) {
-        val mapped = playbackProvider.resolveAudioTrackLabel(normalizedCode)
-        if (mapped.isNotBlank() && !mapped.equals(normalizedCode, ignoreCase = true)) {
-            return mapped
+        if (normalizedCode == com.example.data.playback.NxshaAudioPolicy.CODE_HINDI ||
+            normalizedCode == com.example.data.playback.NxshaAudioPolicy.CODE_ENG
+        ) {
+            return playbackProvider.resolveAudioTrackLabel(normalizedCode)
         }
         val localeName = Locale.forLanguageTag(rawLang).getDisplayLanguage(Locale.ENGLISH)
             .takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) && !it.equals(rawLang, ignoreCase = true) }
@@ -346,8 +352,13 @@ private fun resolveHumanLanguageLabel(
     }
     val cleanLbl = cleanFormatLabel(format.label)
     if (cleanLbl != null) {
-        val mapped = playbackProvider.resolveAudioTrackLabel(cleanLbl)
-        return if (mapped.isNotBlank()) mapped else cleanLbl
+        val mappedCode = playbackProvider.mapLanguageNameToCode(cleanLbl)
+        if (mappedCode == com.example.data.playback.NxshaAudioPolicy.CODE_HINDI ||
+            mappedCode == com.example.data.playback.NxshaAudioPolicy.CODE_ENG
+        ) {
+            return playbackProvider.resolveAudioTrackLabel(mappedCode)
+        }
+        return cleanLbl
     }
     return "Audio Track $ordinalIndex"
 }

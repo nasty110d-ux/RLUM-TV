@@ -1,11 +1,17 @@
 package com.example.vega
 
 import com.example.data.playback.NxshaAudioPolicy
+import com.example.data.playback.NxshaResolutionPolicy
 import com.example.model.DownloadOption
 import com.example.model.PlaybackServer
 import com.example.model.StreamProviderType
 import com.example.model.SubtitleCandidate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -13,15 +19,17 @@ import org.json.JSONArray
 import java.util.Locale
 
 /**
- * Isolated Vega Proof-of-Concept orchestration engine.
+ * Isolated Vega orchestration engine.
  *
  * Enforces:
  * 1. Strict dual-switch isolation: streaming uses ONLY providers where `streamingEnabled == true`,
  *    downloading uses ONLY providers where `downloadingEnabled == true` (zero cross-fallback).
  * 2. Audio priority (`Hindi > English > Original/Source`) for separate dubbed releases
  *    without confusing subtitles with spoken audio.
- * 3. Resolution targeting (`>= 480p` preferred first, stepping up or falling back to `360p` only when needed).
- * 4. Safe format routing into LUMTV's existing Media3 ExoPlayer and DownloadWorker.
+ * 3. Resolution targeting (`>= 480p` preferred first, stepping up or falling back to `360p` only when needed),
+ *    inferring quality accurately from `quality`, `server`, or `link`.
+ * 4. Safe format routing into LUMTV's existing Media3 ExoPlayer and DownloadWorker (rejecting DRM,
+ *    embeds, DASH downloads, and `nonDownloadableServer` cleanly).
  */
 class VegaEngineService(
     private val jsRuntime: VegaJsRuntime = VegaJsRuntime(),
@@ -40,7 +48,7 @@ class VegaEngineService(
                 if (!resp.isSuccessful) {
                     error("HTTP ${resp.code} fetching Vega manifest")
                 }
-                val body = resp.body?.string().orEmpty()
+                val body = VegaJsRuntime.readBoundedResponseText(resp.body, VegaJsRuntime.DEFAULT_MAX_RESPONSE_BYTES)
                 parseManifestJson(body)
             }
         }
@@ -72,7 +80,8 @@ class VegaEngineService(
         meta: VegaMeta,
         preferredAudioLang: String = "hi",
         preferredQuality: String = "480p",
-        manualReleaseIndex: Int? = null
+        manualReleaseIndex: Int? = null,
+        targetYear: String = ""
     ): Result<VegaResolvedBundle> {
         if (providerEntry.disabled) {
             return Result.failure(IllegalStateException("${providerEntry.displayName} is disabled in manifest"))
@@ -89,7 +98,9 @@ class VegaEngineService(
             meta = meta,
             preferredAudioLang = preferredAudioLang,
             preferredQuality = preferredQuality,
-            manualReleaseIndex = manualReleaseIndex
+            manualReleaseIndex = manualReleaseIndex,
+            alsoBuildDownloads = switchState.downloadingEnabled,
+            targetYear = targetYear
         )
     }
 
@@ -104,7 +115,8 @@ class VegaEngineService(
         meta: VegaMeta,
         preferredAudioLang: String = "hi",
         preferredQuality: String = "480p",
-        manualReleaseIndex: Int? = null
+        manualReleaseIndex: Int? = null,
+        targetYear: String = ""
     ): Result<VegaResolvedBundle> {
         if (providerEntry.disabled) {
             return Result.failure(IllegalStateException("${providerEntry.displayName} is disabled in manifest"))
@@ -121,9 +133,72 @@ class VegaEngineService(
             meta = meta,
             preferredAudioLang = preferredAudioLang,
             preferredQuality = preferredQuality,
-            manualReleaseIndex = manualReleaseIndex
+            manualReleaseIndex = manualReleaseIndex,
+            alsoBuildDownloads = true,
+            targetYear = targetYear
         )
     }
+
+    /**
+     * Direct link / episode stream resolution respecting dual-switch enforcement.
+     */
+    suspend fun resolveLinkForMode(
+        providerEntry: VegaProviderManifestEntry,
+        switchState: VegaProviderSwitchState,
+        mode: VegaUsageMode,
+        scriptSource: String,
+        targetLink: String,
+        mediaType: String = "movie",
+        releaseTitle: String = "",
+        preferredQuality: String = "480p",
+        preferredAudioLabelOverride: String? = null
+    ): Result<VegaResolvedBundle> {
+        if (providerEntry.disabled) {
+            return Result.failure(IllegalStateException("${providerEntry.displayName} is disabled in manifest"))
+        }
+        val switchOn = when (mode) {
+            VegaUsageMode.STREAMING -> switchState.streamingEnabled
+            VegaUsageMode.DOWNLOADING -> switchState.downloadingEnabled
+        }
+        if (!switchOn) {
+            val modeLabel = if (mode == VegaUsageMode.STREAMING) "streaming" else "downloading"
+            return Result.failure(
+                IllegalStateException("${providerEntry.displayName} $modeLabel switch is OFF (no fallback allowed)")
+            )
+        }
+        val releaseAudio = if (!preferredAudioLabelOverride.isNullOrBlank()) {
+            classifyReleaseAudio(preferredAudioLabelOverride, preferredAudioLabelOverride)
+        } else {
+            classifyReleaseAudio(releaseTitle, "Original Audio")
+        }
+        val extracted = jsRuntime.executeGetStream(
+            providerId = providerEntry.value,
+            scriptSource = scriptSource,
+            link = targetLink,
+            type = mediaType,
+            isDownload = (mode == VegaUsageMode.DOWNLOADING),
+            releaseTitle = releaseTitle
+        ).getOrElse { return Result.failure(it) }
+
+        return Result.success(
+            buildResolvedBundle(
+                providerEntry = providerEntry,
+                mode = mode,
+                extracted = extracted,
+                releaseAudio = releaseAudio,
+                preferredQuality = preferredQuality,
+                alsoBuildDownloads = switchState.downloadingEnabled
+            )
+        )
+    }
+
+    private data class CandidateLinkTask(
+        val group: VegaLinkGroup,
+        val directItem: VegaDirectLinkItem?,
+        val targetLink: String,
+        val releaseContextText: String,
+        val resolutionHint: String?
+    )
 
     private suspend fun resolveForMode(
         providerEntry: VegaProviderManifestEntry,
@@ -132,42 +207,226 @@ class VegaEngineService(
         meta: VegaMeta,
         preferredAudioLang: String,
         preferredQuality: String,
-        manualReleaseIndex: Int?
+        manualReleaseIndex: Int?,
+        alsoBuildDownloads: Boolean = false,
+        targetYear: String = ""
     ): Result<VegaResolvedBundle> {
         val rankedGroups = rankReleaseGroups(meta.linkList, preferredAudioLang)
         if (rankedGroups.isEmpty()) {
             return Result.failure(IllegalStateException("No playable release groups returned by ${providerEntry.displayName}"))
         }
-        val selectedGroup = if (manualReleaseIndex != null && manualReleaseIndex in meta.linkList.indices) {
-            meta.linkList[manualReleaseIndex]
+        val parsedTargetYear = Regex("""\b(19\d{2}|20\d{2})\b""").find(targetYear)?.value?.toIntOrNull()
+        val yearFilteredGroups = if (parsedTargetYear != null) {
+            val allGroups = rankedGroups.map { it.first }
+            val anyExplicitTargetYear = allGroups.any { grp ->
+                val yrs = Regex("""\b(19\d{2}|20\d{2})\b""").findAll(grp.title).mapNotNull { it.value.toIntOrNull() }.toList()
+                yrs.any { kotlin.math.abs(it - parsedTargetYear) <= 1 }
+            }
+            if (anyExplicitTargetYear) {
+                allGroups.filter { grp ->
+                    val yrs = Regex("""\b(19\d{2}|20\d{2})\b""").findAll(grp.title).mapNotNull { it.value.toIntOrNull() }.toList()
+                    yrs.isEmpty() || yrs.any { kotlin.math.abs(it - parsedTargetYear) <= 1 }
+                }.ifEmpty { allGroups }
+            } else {
+                allGroups
+            }
         } else {
-            rankedGroups.first().first
+            rankedGroups.map { it.first }
         }
-        val releaseAudio = classifyReleaseAudio(
-            title = selectedGroup.title,
-            fallbackOriginalLang = "Original Audio"
+
+        val candidateGroups = if (manualReleaseIndex != null && manualReleaseIndex in meta.linkList.indices) {
+            listOf(meta.linkList[manualReleaseIndex])
+        } else {
+            // Keep up to 6 release groups covering Hindi, English, and distinct resolutions
+            yearFilteredGroups.take(6)
+        }
+
+        val tasks = mutableListOf<CandidateLinkTask>()
+        for (selectedGroup in candidateGroups) {
+            if (tasks.size >= 6) break
+            val nonBlankDirects = selectedGroup.directLinks.filter { it.link.isNotBlank() }
+            if (nonBlankDirects.isNotEmpty()) {
+                val targetCode = normalizeResolutionCode(preferredQuality)
+                val sortedDirects = nonBlankDirects.sortedBy { item ->
+                    val token = detectResolutionToken("${item.quality} ${item.title}") ?: targetCode
+                    if (token == targetCode) 0 else NxshaResolutionPolicy.rankNear480pOrMore(token) + 1
+                }
+                for (item in sortedDirects.take(4)) {
+                    if (tasks.size >= 6) break
+                    val ctxText = listOf(selectedGroup.title, selectedGroup.quality, item.title, item.quality)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                    val resHint = listOf(item.quality, item.title, selectedGroup.quality, selectedGroup.title)
+                        .firstNotNullOfOrNull { detectResolutionToken(it) }
+                    tasks.add(
+                        CandidateLinkTask(
+                            group = selectedGroup,
+                            directItem = item,
+                            targetLink = item.link,
+                            releaseContextText = ctxText,
+                            resolutionHint = resHint
+                        )
+                    )
+                }
+            } else {
+                val epLink = selectedGroup.episodesLink.takeIf { it.isNotBlank() } ?: continue
+                val resolvedEp = jsRuntime.executeGetEpisodes(
+                    providerId = providerEntry.value,
+                    scriptSource = scriptSource,
+                    url = epLink
+                ).getOrNull()?.firstOrNull()?.link?.takeIf { it.isNotBlank() }
+                val ctxText = listOf(selectedGroup.title, selectedGroup.quality)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                val resHint = listOf(selectedGroup.quality, selectedGroup.title)
+                    .firstNotNullOfOrNull { detectResolutionToken(it) }
+                tasks.add(
+                    CandidateLinkTask(
+                        group = selectedGroup,
+                        directItem = null,
+                        targetLink = resolvedEp ?: epLink,
+                        releaseContextText = ctxText,
+                        resolutionHint = resHint
+                    )
+                )
+            }
+        }
+
+        if (tasks.isEmpty()) {
+            return Result.failure(IllegalStateException("Selected release has no resolvable link"))
+        }
+
+        var lastFailure: Throwable? = null
+        val linkSemaphore = Semaphore(4)
+        val perLinkBundles = coroutineScope {
+            tasks.distinctBy { it.targetLink.trim() }.map { task ->
+                async(Dispatchers.IO) {
+                    linkSemaphore.withPermit {
+                        val specificAudio = classifyReleaseAudio(
+                            title = task.releaseContextText,
+                            fallbackOriginalLang = "Original Audio"
+                        )
+                        val releaseAudio = if (specificAudio.isSeparateDubbedRelease) {
+                            specificAudio
+                        } else {
+                            classifyReleaseAudio(
+                                title = "${meta.title} ${task.releaseContextText}",
+                                fallbackOriginalLang = "Original Audio"
+                            )
+                        }
+                        val extractedResult = jsRuntime.executeGetStream(
+                            providerId = providerEntry.value,
+                            scriptSource = scriptSource,
+                            link = task.targetLink,
+                            type = meta.type,
+                            isDownload = (mode == VegaUsageMode.DOWNLOADING),
+                            releaseTitle = task.releaseContextText.ifBlank { task.group.title }
+                        )
+                        extractedResult.fold(
+                            onSuccess = { extracted ->
+                                buildResolvedBundle(
+                                    providerEntry = providerEntry,
+                                    mode = mode,
+                                    extracted = extracted,
+                                    releaseAudio = releaseAudio,
+                                    preferredQuality = preferredQuality,
+                                    contextResolutionHint = task.resolutionHint,
+                                    alsoBuildDownloads = alsoBuildDownloads
+                                ) to null
+                            },
+                            onFailure = { err ->
+                                null to err
+                            }
+                        )
+                    }
+                }
+            }.awaitAll()
+        }
+
+        val resolvedBundles = perLinkBundles.mapNotNull { (b, err) ->
+            if (err != null) lastFailure = err
+            b
+        }
+        if (resolvedBundles.isEmpty()) {
+            return Result.failure(
+                lastFailure ?: IllegalStateException("Selected release has no resolvable link")
+            )
+        }
+
+        val targetAudioCode = NxshaAudioPolicy.normalizeCode(preferredAudioLang)
+        val targetResCode = normalizeResolutionCode(preferredQuality)
+
+        val mergedStreams = resolvedBundles.flatMap { it.streams }
+            .distinctBy { it.link.trim() }
+        val mergedServers = resolvedBundles.flatMap { it.playbackServers }
+            .distinctBy { "${it.streamUrl.trim().lowercase(Locale.US)}|${it.resolutionLabel.lowercase(Locale.US)}|${it.audioPriorityLabel.lowercase(Locale.US)}" }
+            .sortedWith(
+                compareBy<PlaybackServer> { srv ->
+                    val srvCode = NxshaAudioPolicy.normalizeCode(srv.audioPriorityLabel)
+                    when {
+                        srvCode.equals(targetAudioCode, ignoreCase = true) -> 0
+                        srvCode == NxshaAudioPolicy.CODE_HINDI -> 1
+                        srvCode == NxshaAudioPolicy.CODE_ENG -> 2
+                        srv.audioPriorityLabel.isNotBlank() -> 3
+                        else -> 4
+                    }
+                }.thenBy { srv ->
+                    val code = normalizeResolutionCode(srv.resolutionLabel)
+                    if (code == targetResCode) 0 else NxshaResolutionPolicy.rankNear480pOrMore(code) + 1
+                }.thenBy { if (it.isPrimaryMirror) 0 else 1 }
+            )
+            .mapIndexed { idx, srv -> srv.copy(isPrimaryMirror = idx == 0) }
+
+        val mergedDownloads = resolvedBundles.flatMap { it.downloadOptions }
+            .distinctBy { "${it.downloadUrl.trim().lowercase(Locale.US)}|${it.resolutionCode.lowercase(Locale.US)}|${it.audioLabel.lowercase(Locale.US)}" }
+            .sortedWith(
+                compareBy<DownloadOption> { opt ->
+                    val optCode = NxshaAudioPolicy.normalizeCode(opt.audioLabel)
+                    when {
+                        optCode.equals(targetAudioCode, ignoreCase = true) -> 0
+                        optCode == NxshaAudioPolicy.CODE_HINDI -> 1
+                        optCode == NxshaAudioPolicy.CODE_ENG -> 2
+                        else -> 3
+                    }
+                }.thenBy { opt ->
+                    val code = normalizeResolutionCode(opt.resolutionCode)
+                    if (code == targetResCode) 0 else NxshaResolutionPolicy.rankNear480pOrMore(code) + 1
+                }
+            )
+
+        val mergedSubtitles = resolvedBundles.flatMap { it.subtitles }.distinctBy { it.remoteUrl }
+        val mergedRejected = resolvedBundles.flatMap { it.rejectedNotes }.distinct()
+
+        return Result.success(
+            VegaResolvedBundle(
+                providerId = providerEntry.value,
+                providerName = providerEntry.displayName,
+                mode = mode,
+                streams = mergedStreams,
+                playbackServers = mergedServers,
+                downloadOptions = mergedDownloads,
+                subtitles = mergedSubtitles,
+                rejectedNotes = mergedRejected
+            )
         )
+    }
 
-        val targetLink = selectedGroup.directLinks.firstOrNull()?.link
-            ?.takeIf { it.isNotBlank() }
-            ?: selectedGroup.episodesLink.takeIf { it.isNotBlank() }
-            ?: return Result.failure(IllegalStateException("Selected release has no resolvable link"))
-
-        val extracted = jsRuntime.executeGetStream(
-            providerId = providerEntry.value,
-            scriptSource = scriptSource,
-            link = targetLink,
-            type = meta.type,
-            isDownload = (mode == VegaUsageMode.DOWNLOADING),
-            releaseTitle = selectedGroup.title
-        ).getOrElse { return Result.failure(it) }
-
+    private fun buildResolvedBundle(
+        providerEntry: VegaProviderManifestEntry,
+        mode: VegaUsageMode,
+        extracted: List<VegaStream>,
+        releaseAudio: VegaAudioClassification,
+        preferredQuality: String,
+        contextResolutionHint: String? = null,
+        alsoBuildDownloads: Boolean = false
+    ): VegaResolvedBundle {
         val rejected = mutableListOf<String>()
-        val sortedStreams = rankStreamsByResolution(extracted, preferredQuality)
+        val sortedStreams = rankStreamsByResolution(extracted, preferredQuality, contextResolutionHint)
 
         val servers = mutableListOf<PlaybackServer>()
         val downloadOptions = mutableListOf<DownloadOption>()
         val subtitles = mutableListOf<SubtitleCandidate>()
+        val managedProviderId = VegaProviderIds.toManagedId(providerEntry.value)
 
         sortedStreams.forEachIndexed { idx, stream ->
             stream.subtitles.forEachIndexed { subIdx, sub ->
@@ -189,40 +448,87 @@ class VegaEngineService(
                 return@forEachIndexed
             }
 
-            val resCode = normalizeResolutionCode(stream.quality.ifBlank { preferredQuality })
-            val resLabel = if (resCode == "2160p") "4K" else resCode
             val providerType = when {
                 stream.normalizedType in setOf("m3u8", "hls") || stream.link.lowercase().contains(".m3u8") ->
                     StreamProviderType.ADAPTIVE_HLS
                 else -> StreamProviderType.DIRECT_MP4
             }
+            val detectedRes = inferStreamResolutionCode(stream, contextResolutionHint)
+            val fallback480PlusRes = normalizeResolutionCode(preferredQuality)
+                .takeIf { it in setOf("480p", "720p", "1080p", "2160p") }
+                ?: "720p"
+            val effectiveResCode = detectedRes ?: fallback480PlusRes
+            val resLabel = when (effectiveResCode) {
+                "2160p" -> "4K"
+                else -> effectiveResCode
+            }
+            val combinedTitleText = "${stream.server} ${stream.releaseTitle}".lowercase(Locale.US)
+            val isDualOrMultiAudio = Regex("""\b(dual[\s\-_]*audio|multi[\s\-_]*audio)\b""").containsMatchIn(combinedTitleText)
+            val effectiveAudio = if (releaseAudio.isSeparateDubbedRelease) {
+                releaseAudio
+            } else {
+                classifyReleaseAudio("${stream.server} ${stream.releaseTitle}", releaseAudio.label)
+            }
+            val verifiedAudioList = when {
+                isDualOrMultiAudio -> listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG)
+                effectiveAudio.isSeparateDubbedRelease && effectiveAudio.code == NxshaAudioPolicy.CODE_HINDI ->
+                    listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG)
+                effectiveAudio.isSeparateDubbedRelease -> listOf(effectiveAudio.label)
+                providerType == StreamProviderType.ADAPTIVE_HLS -> listOf(effectiveAudio.label.ifBlank { NxshaAudioPolicy.LABEL_HINDI }, NxshaAudioPolicy.LABEL_ENG).distinct()
+                else -> listOfNotNull(effectiveAudio.label.takeIf { it.isNotBlank() })
+            }
+            val audioBadgeText = if (effectiveAudio.isSeparateDubbedRelease) {
+                effectiveAudio.label
+            } else {
+                releaseAudio.label.ifBlank { NxshaAudioPolicy.LABEL_DEFAULT }
+            }
+            val streamQualities = when {
+                detectedRes != null && providerType == StreamProviderType.DIRECT_MP4 -> listOf(detectedRes)
+                providerType == StreamProviderType.ADAPTIVE_HLS -> listOf("480p", "720p", "1080p", effectiveResCode).distinct()
+                else -> listOf(effectiveResCode)
+            }
 
             if (mode == VegaUsageMode.STREAMING) {
+                val badgeParts = listOfNotNull(
+                    resLabel.takeIf { it.isNotBlank() },
+                    audioBadgeText.takeIf { it.isNotBlank() }
+                )
+                val safeSrvSlug = stream.server.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "srv" }
+                val urlSlug = (stream.link.hashCode().toUInt()).toString(16)
                 servers.add(
                     PlaybackServer(
-                        id = "vega_${providerEntry.value}_${idx}_${stream.server.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
+                        id = "vega_${providerEntry.value}_${idx}_${safeSrvSlug}_$urlSlug",
                         name = "${providerEntry.displayName} · ${stream.server}",
-                        qualityBadge = "$resLabel · ${releaseAudio.label}",
+                        qualityBadge = badgeParts.joinToString(" · "),
                         providerType = providerType,
                         streamUrl = stream.link,
-                        providerGroup = "Vega (${providerEntry.displayName})",
-                        upstreamGroup = "vega_${providerEntry.value}",
-                        repoId = "vega_${providerEntry.value}",
-                        audioPriorityLabel = releaseAudio.label,
+                        providerGroup = providerEntry.displayName,
+                        upstreamGroup = managedProviderId,
+                        repoId = managedProviderId,
+                        audioPriorityLabel = audioBadgeText,
                         resolutionLabel = resLabel,
-                        supportedLanguages = listOf(releaseAudio.label),
+                        supportedLanguages = verifiedAudioList,
                         supportedSubtitles = stream.subtitles.map { it.language }.distinct(),
-                        availableQualities = listOf(resCode),
+                        availableQualities = streamQualities,
                         subtitleUrl = stream.subtitles.firstOrNull()?.uri,
                         headers = stream.headers,
-                        statusNote = "Vega POC · ${stream.normalizedType.uppercase(Locale.US)}",
+                        statusNote = null,
                         isPrimaryMirror = idx == 0,
                         supportsDownload = stream.isDownloadableByWorkManager
                     )
                 )
-            } else {
+            }
+
+            if (mode == VegaUsageMode.DOWNLOADING || alsoBuildDownloads) {
                 if (!stream.isDownloadableByWorkManager) {
-                    rejected.add("${stream.server}: DASH/non-downloadable stream rejected for WorkManager")
+                    if (mode == VegaUsageMode.DOWNLOADING) {
+                        val reason = when {
+                            stream.drm != null -> "DRM-protected stream rejected"
+                            stream.nonDownloadableServer -> "marked non-downloadable by provider"
+                            else -> "DASH/non-downloadable stream rejected for WorkManager"
+                        }
+                        rejected.add("${stream.server}: $reason")
+                    }
                     return@forEachIndexed
                 }
                 val mime = when {
@@ -234,13 +540,18 @@ class VegaEngineService(
                         "video/webm"
                     else -> "video/mp4"
                 }
+                val dlResCode = detectedRes ?: fallback480PlusRes
+                val dlResLabel = when (dlResCode) {
+                    "2160p" -> "4K"
+                    else -> dlResCode
+                }
                 downloadOptions.add(
                     DownloadOption(
-                        resolutionCode = resCode,
-                        resolutionLabel = resLabel,
-                        estimatedSizeLabel = "Direct · $resLabel",
-                        audioLabel = releaseAudio.label,
-                        providerRepoId = "vega_${providerEntry.value}",
+                        resolutionCode = dlResCode,
+                        resolutionLabel = dlResLabel,
+                        estimatedSizeLabel = "${providerEntry.displayName} · ${stream.normalizedType.uppercase(Locale.US)}",
+                        audioLabel = audioBadgeText.ifBlank { releaseAudio.label },
+                        providerRepoId = managedProviderId,
                         providerRepoName = providerEntry.displayName,
                         providerServerName = stream.server,
                         downloadUrl = stream.link,
@@ -248,23 +559,22 @@ class VegaEngineService(
                         fallbackUrl = "",
                         mimeType = mime,
                         isAuthorizedDirect = true,
-                        isNxshaInPlayerDownload = false
+                        isNxshaInPlayerDownload = false,
+                        headers = stream.headers
                     )
                 )
             }
         }
 
-        return Result.success(
-            VegaResolvedBundle(
-                providerId = providerEntry.value,
-                providerName = providerEntry.displayName,
-                mode = mode,
-                streams = sortedStreams,
-                playbackServers = servers,
-                downloadOptions = downloadOptions,
-                subtitles = subtitles.distinctBy { it.remoteUrl },
-                rejectedNotes = rejected
-            )
+        return VegaResolvedBundle(
+            providerId = providerEntry.value,
+            providerName = providerEntry.displayName,
+            mode = mode,
+            streams = sortedStreams,
+            playbackServers = servers,
+            downloadOptions = downloadOptions,
+            subtitles = subtitles.distinctBy { it.remoteUrl },
+            rejectedNotes = rejected
         )
     }
 
@@ -306,7 +616,7 @@ class VegaEngineService(
             fallbackOriginalLang: String = "Original Audio"
         ): VegaAudioClassification {
             val cleanedWithoutSubtitles = title
-                .replace(Regex("""\b(hindi|english|eng|hi)\s*(sub|subs|subtitle|subtitles|cc)\b""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""\b(hindi|english|eng|hi|tamil|telugu|japanese|korean)\s*(sub|subs|subtitle|subtitles|cc)\b""", RegexOption.IGNORE_CASE), " ")
                 .replace(Regex("""\b(e-?sub|esub|hc\s*sub|hardsub)\b""", RegexOption.IGNORE_CASE), " ")
                 .lowercase(Locale.US)
 
@@ -314,6 +624,18 @@ class VegaEngineService(
                 .containsMatchIn(cleanedWithoutSubtitles)
             val hasEnglish = Regex("""\b(english|eng)\b""")
                 .containsMatchIn(cleanedWithoutSubtitles)
+            val regionalOrForeign: Pair<String, String>? = when {
+                Regex("""\b(tamil|tam)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "ta" to "Tamil"
+                Regex("""\b(telugu|tel)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "te" to "Telugu"
+                Regex("""\b(malayalam|mal)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "ml" to "Malayalam"
+                Regex("""\b(kannada|kan)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "kn" to "Kannada"
+                Regex("""\b(japanese|jpn)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "ja" to "Japanese"
+                Regex("""\b(korean|kor)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "ko" to "Korean"
+                Regex("""\b(bengali|bangla)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "bn" to "Bengali"
+                Regex("""\b(marathi)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "mr" to "Marathi"
+                Regex("""\b(punjabi)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "pa" to "Punjabi"
+                else -> null
+            }
 
             return when {
                 hasHindi -> VegaAudioClassification(
@@ -326,6 +648,12 @@ class VegaEngineService(
                     priorityRank = 1,
                     label = NxshaAudioPolicy.LABEL_ENG,
                     code = NxshaAudioPolicy.CODE_ENG,
+                    isSeparateDubbedRelease = true
+                )
+                regionalOrForeign != null -> VegaAudioClassification(
+                    priorityRank = 2,
+                    label = regionalOrForeign.second,
+                    code = regionalOrForeign.first,
                     isSeparateDubbedRelease = true
                 )
                 else -> VegaAudioClassification(
@@ -362,33 +690,53 @@ class VegaEngineService(
             })
         }
 
-        fun normalizeResolutionCode(raw: String?): String {
-            val clean = raw.orEmpty().trim().lowercase(Locale.US)
-            return when {
-                clean.contains("2160") || clean.contains("4k") -> "2160p"
-                clean.contains("1080") -> "1080p"
-                clean.contains("720") -> "720p"
-                clean.contains("360") -> "360p"
-                clean.contains("480") -> "480p"
-                else -> "480p"
+        internal fun inferStreamResolutionCode(
+            stream: VegaStream,
+            fallbackHint: String? = null
+        ): String? {
+            val sources = listOf(stream.quality, stream.server, stream.link, stream.releaseTitle, fallbackHint.orEmpty())
+            for (src in sources) {
+                val matched = detectResolutionToken(src)
+                if (matched != null) return matched
             }
+            return null
+        }
+
+        internal fun detectResolutionToken(raw: String?): String? {
+            val clean = raw.orEmpty().trim().lowercase(Locale.US)
+            if (clean.isBlank()) return null
+            return when {
+                Regex("""\b(2160p?|4k|uhd)\b""").containsMatchIn(clean) || clean.contains("2160") -> "2160p"
+                Regex("""\b(1440p?|2k|qhd)\b""").containsMatchIn(clean) || clean.contains("1440") -> "1440p"
+                Regex("""\b1080p?\b""").containsMatchIn(clean) || clean.contains("1080p") || clean.contains("_1080") -> "1080p"
+                Regex("""\b720p?\b""").containsMatchIn(clean) || clean.contains("720p") || clean.contains("_720") -> "720p"
+                Regex("""\b480p?\b""").containsMatchIn(clean) || clean.contains("480p") || clean.contains("_480") -> "480p"
+                Regex("""\b360p?\b""").containsMatchIn(clean) || clean.contains("360p") || clean.contains("_360") -> "360p"
+                else -> null
+            }
+        }
+
+        fun normalizeResolutionCode(raw: String?): String {
+            return detectResolutionToken(raw) ?: "480p"
         }
 
         fun rankStreamsByResolution(
             streams: List<VegaStream>,
-            preferredQuality: String = "480p"
+            preferredQuality: String = "480p",
+            fallbackHint: String? = null
         ): List<VegaStream> {
             val target = normalizeResolutionCode(preferredQuality)
             fun score(stream: VegaStream): Int {
-                val res = normalizeResolutionCode(stream.quality)
+                val res = inferStreamResolutionCode(stream, fallbackHint) ?: "480p"
                 if (res == target) return 0
                 return when (res) {
                     "480p" -> 1
                     "720p" -> 2
                     "1080p" -> 3
-                    "2160p" -> 4
+                    "1440p" -> 4
+                    "2160p" -> 5
                     "360p" -> 10 // Avoid sub-480p whenever >= 480p exists
-                    else -> 5
+                    else -> 6
                 }
             }
             return streams.sortedBy { score(it) }

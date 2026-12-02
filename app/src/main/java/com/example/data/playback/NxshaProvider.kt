@@ -125,12 +125,14 @@ object NxshaAudioPolicy {
             .substringBefore("_")
             .trim()
         return when {
-            baseSubtag in setOf("hi", "hin") ||
+            baseSubtag in setOf("hi", "hin", "hnd") ||
                 clean.contains("hindi") ||
                 clean.contains("हिन्दी") ||
-                clean.contains("हिंदी") -> CODE_HINDI
+                clean.contains("हिंदी") ||
+                Regex("""\b(hi|hin|hnd)\b""").containsMatchIn(clean) -> CODE_HINDI
             baseSubtag in setOf("en", "eng") ||
-                clean.contains("english") -> CODE_ENG
+                clean.contains("english") ||
+                Regex("""\b(en|eng)\b""").containsMatchIn(clean) -> CODE_ENG
             else -> CODE_DEFAULT
         }
     }
@@ -172,7 +174,9 @@ object NxshaAudioPolicy {
 
     /**
      * Filters out any subtitle/caption entries and returns the index of the best matching audio
-     * track for [preferredLangCode], or null if no audio track matches.
+     * track using the automatic cascade sequence:
+     * - When preferred is Hindi (`hi`): 1) Hindi (`hi`/`hin`/`Hindi`), 2) English (`en`/`eng`/`English`) fallback.
+     * - When preferred is English (`en`): 1) English (`en`), 2) Hindi (`hi`) fallback.
      */
     fun findPreferredAudioTrackIndex(
         detectedAudioTracks: List<Pair<Int, String>>,
@@ -181,8 +185,16 @@ object NxshaAudioPolicy {
         val cleanTracks = detectedAudioTracks.filterNot { (_, label) -> isSubtitleOrCaptionLabel(label) }
         if (cleanTracks.isEmpty()) return null
         val targetCode = normalizeCode(preferredLangCode)
-        if (targetCode == CODE_DEFAULT) return null
-        return cleanTracks.firstOrNull { (_, label) -> normalizeCode(label) == targetCode }?.first
+        val cascadeCodes = when (targetCode) {
+            CODE_HINDI -> listOf(CODE_HINDI, CODE_ENG)
+            CODE_ENG -> listOf(CODE_ENG, CODE_HINDI)
+            else -> return null
+        }
+        for (code in cascadeCodes) {
+            val match = cleanTracks.firstOrNull { (_, label) -> normalizeCode(label) == code }
+            if (match != null) return match.first
+        }
+        return null
     }
 
     /**
@@ -464,16 +476,10 @@ class NxshaProvider(
 
         val builtServers = mutableListOf<PlaybackServer>()
         val cleanPreferredServer = preferredServer.trim()
-        // When Hindi audio is preferred and no custom server is pinned, route primary embed to
-        // Nxsha's multilingual server WITHOUT forcing one_server=true so server fallback remains intact.
-        val effectivePrimaryServer = when {
-            cleanPreferredServer.isNotBlank() -> cleanPreferredServer
-            normalizedAudio == NxshaAudioPolicy.CODE_HINDI -> {
-                liveServers.firstOrNull { it.name.equals(DEFAULT_MULTI_LANG_SERVER, ignoreCase = true) }?.name
-                    ?: DEFAULT_MULTI_LANG_SERVER
-            }
-            else -> null
-        }
+        // When no custom server is pinned, keep server=null on the primary embed URL so Nxsha's
+        // multi-scraper router prioritizes lang=hi across ALL working scrapers without getting stuck
+        // if a title (e.g. "Guarding Stars") is not hosted on a single scraper like MbPly-[Multi-Lang].
+        val effectivePrimaryServer = cleanPreferredServer.takeIf { it.isNotBlank() }
         val primaryOneServer = oneServerOnly && cleanPreferredServer.isNotBlank()
         val autoEmbedUrl = buildEmbedUrl(
             mediaType = media.mediaType,
@@ -494,19 +500,19 @@ class NxshaProvider(
 
         builtServers.add(
             PlaybackServer(
-                id = if (cleanPreferredServer.isNotBlank()) "nxsha_${sanitizeId(cleanPreferredServer)}" else "nxsha_auto",
-                name = effectivePrimaryServer?.let { "Nxsha · $it" } ?: "Nxsha Auto",
-                qualityBadge = matchedPinned?.quality?.ifBlank { targetResLabel } ?: targetResLabel,
+                id = if (cleanPreferredServer.isNotBlank()) "nxsha_${sanitizeId(cleanPreferredServer)}" else "nxsha_auto_router_hi",
+                name = effectivePrimaryServer?.let { "Nxsha · $it" } ?: "Nxsha Auto ($audioLabel Priority)",
+                qualityBadge = "${matchedPinned?.quality?.ifBlank { targetResLabel } ?: targetResLabel} · $audioLabel",
                 providerType = StreamProviderType.WEB_EMBED,
                 streamUrl = autoEmbedUrl,
                 providerGroup = "Nxsha",
                 upstreamGroup = "nxsha_auto",
                 repoId = PROVIDER_ID,
                 audioPriorityLabel = audioLabel,
-                resolutionLabel = targetResLabel,
+                resolutionLabel = matchedPinned?.quality?.ifBlank { targetResLabel } ?: targetResLabel,
                 supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
                 supportedSubtitles = listOf("en", "hi"),
-                availableQualities = listOf("480p", "720p", "1080p", "2160p"),
+                availableQualities = listOf("480p", "720p", "1080p"),
                 headers = NxshaNetworkConfig.defaultNxshaHeaders(),
                 isAuthorized = true,
                 isPrimaryMirror = true,
@@ -520,13 +526,24 @@ class NxshaProvider(
                     effectivePrimaryServer != null && srv.name.equals(effectivePrimaryServer, ignoreCase = true)
                 }
                 .sortedWith(
-                    compareByDescending<NxshaLiveServerInfo> { it.isMultiLang || it.name.contains("Multi", ignoreCase = true) }
+                    compareByDescending<NxshaLiveServerInfo> { it.isMultiLang || it.name.contains("Multi", ignoreCase = true) || it.name.contains("Hindi", ignoreCase = true) }
                         .thenByDescending { it.dlSupport }
                         .thenBy { NxshaResolutionPolicy.rankNear480pOrMore(it.quality) }
                 )
+                .ifEmpty {
+                    listOf(
+                        NxshaLiveServerInfo(name = DEFAULT_MULTI_LANG_SERVER, quality = targetResLabel, isMultiLang = true),
+                        NxshaLiveServerInfo(name = "AwsPly-[Multi-Lang]", quality = targetResLabel, isMultiLang = true),
+                        NxshaLiveServerInfo(name = "Nitro - [Multi-Lang]", quality = targetResLabel, isMultiLang = true),
+                        NxshaLiveServerInfo(name = "VidHindi", quality = targetResLabel, isMultiLang = true),
+                        NxshaLiveServerInfo(name = "CastVid", quality = targetResLabel, isMultiLang = false),
+                        NxshaLiveServerInfo(name = "StremFx", quality = targetResLabel, isMultiLang = false)
+                    )
+                }
                 .take(8)
 
             orderedLive.forEach { srv ->
+                val srvRes = srv.quality.ifBlank { targetResLabel }
                 val srvUrl = buildEmbedUrl(
                     mediaType = media.mediaType,
                     contentId = contentId,
@@ -542,32 +559,111 @@ class NxshaProvider(
                 builtServers.add(
                     PlaybackServer(
                         id = "nxsha_${sanitizeId(srv.name)}",
-                        name = srv.name,
-                        qualityBadge = srv.quality.ifBlank { "480p+" },
+                        name = "Nxsha · ${srv.name}",
+                        qualityBadge = "$srvRes · $audioLabel",
                         providerType = StreamProviderType.WEB_EMBED,
                         streamUrl = srvUrl,
                         providerGroup = "Nxsha",
                         upstreamGroup = "nxsha_${sanitizeId(srv.scraper.ifBlank { srv.name })}",
                         repoId = PROVIDER_ID,
                         audioPriorityLabel = audioLabel,
-                        resolutionLabel = srv.quality.ifBlank { targetResLabel },
+                        resolutionLabel = srvRes,
                         supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
                         supportedSubtitles = listOf("en", "hi"),
-                        availableQualities = listOf("480p", "720p", "1080p", "2160p"),
+                        availableQualities = listOf("480p", "720p", "1080p"),
+                        headers = NxshaNetworkConfig.defaultNxshaHeaders(),
+                        isAuthorized = true,
+                        isPrimaryMirror = srv.isMultiLang,
+                        supportsDownload = srv.dlSupport
+                    )
+                )
+            }
+
+            // Explicit English fallback route when Hindi is preferred so titles without a Hindi dub
+            // seamlessly cascade to English on Nxsha.
+            if (normalizedAudio == NxshaAudioPolicy.CODE_HINDI) {
+                val engFallbackUrl = buildEmbedUrl(
+                    mediaType = media.mediaType,
+                    contentId = contentId,
+                    season = seasonNumber,
+                    episode = episodeNumber,
+                    lang = "en",
+                    sub = subQuery ?: "en",
+                    server = null,
+                    oneServer = false,
+                    disableDlButton = disableDownloadButton,
+                    disableAppAd = disableAppAd
+                )
+                builtServers.add(
+                    PlaybackServer(
+                        id = "nxsha_en_fallback",
+                        name = "Nxsha Auto (English Fallback)",
+                        qualityBadge = "$targetResLabel · ${NxshaAudioPolicy.LABEL_ENG}",
+                        providerType = StreamProviderType.WEB_EMBED,
+                        streamUrl = engFallbackUrl,
+                        providerGroup = "Nxsha",
+                        upstreamGroup = "nxsha_en_fallback",
+                        repoId = PROVIDER_ID,
+                        audioPriorityLabel = NxshaAudioPolicy.LABEL_ENG,
+                        resolutionLabel = targetResLabel,
+                        supportedLanguages = listOf(NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
+                        supportedSubtitles = listOf("en", "hi"),
+                        availableQualities = listOf("480p", "720p", "1080p"),
                         headers = NxshaNetworkConfig.defaultNxshaHeaders(),
                         isAuthorized = true,
                         isPrimaryMirror = false,
-                        supportsDownload = srv.dlSupport
+                        supportsDownload = autoDlSupported
+                    )
+                )
+            }
+
+            // Universal Original Audio fallback (omits ?lang= filter so international/single-track titles always resolve)
+            if (langQuery != null) {
+                val universalOrigUrl = buildEmbedUrl(
+                    mediaType = media.mediaType,
+                    contentId = contentId,
+                    season = seasonNumber,
+                    episode = episodeNumber,
+                    lang = null,
+                    sub = subQuery ?: "en",
+                    server = null,
+                    oneServer = false,
+                    disableDlButton = disableDownloadButton,
+                    disableAppAd = disableAppAd
+                )
+                builtServers.add(
+                    PlaybackServer(
+                        id = "nxsha_universal_orig",
+                        name = "Nxsha Auto (Original Audio)",
+                        qualityBadge = "$targetResLabel · ${NxshaAudioPolicy.LABEL_DEFAULT}",
+                        providerType = StreamProviderType.WEB_EMBED,
+                        streamUrl = universalOrigUrl,
+                        providerGroup = "Nxsha",
+                        upstreamGroup = "nxsha_universal_orig",
+                        repoId = PROVIDER_ID,
+                        audioPriorityLabel = NxshaAudioPolicy.LABEL_DEFAULT,
+                        resolutionLabel = targetResLabel,
+                        supportedLanguages = listOf(NxshaAudioPolicy.LABEL_DEFAULT, NxshaAudioPolicy.LABEL_ENG),
+                        supportedSubtitles = listOf("en", "hi"),
+                        availableQualities = listOf("480p", "720p", "1080p"),
+                        headers = NxshaNetworkConfig.defaultNxshaHeaders(),
+                        isAuthorized = true,
+                        isPrimaryMirror = false,
+                        supportsDownload = autoDlSupported
                     )
                 )
             }
         }
 
-        val hasHindi = media.isHindiDubbed || media.audioBadge.equals("Hindi", ignoreCase = true)
-        val hasEnglish = media.originalLanguage.equals("English", ignoreCase = true) ||
-            media.spokenLanguages.any { it.equals("English", ignoreCase = true) } ||
-            media.audioBadge.equals("Eng", ignoreCase = true)
+        val hasHindi = media.isHindiDubbed || media.audioBadge.contains("Hindi", ignoreCase = true) || normalizedAudio == NxshaAudioPolicy.CODE_HINDI
+        val hasEnglish = true
         val audioOptions = NxshaAudioPolicy.resolveStrictOptions(hasHindi = hasHindi, hasEnglish = hasEnglish)
+        val qualityOptions = listOf(
+            "auto" to "Auto",
+            "480p" to "480p",
+            "720p" to "720p",
+            "1080p" to "1080p"
+        )
         val downloadOptions = resolveDownloads(
             media = media,
             seasonNumber = seasonNumber,
@@ -581,10 +677,10 @@ class NxshaProvider(
             ProviderStreamResult(
                 providerId = providerId,
                 providerName = displayName,
-                servers = builtServers.distinctBy { it.id },
+                servers = builtServers.distinctBy { it.streamUrl },
                 downloadOptions = downloadOptions,
                 availableAudioOptions = audioOptions,
-                availableQualityOptions = NxshaResolutionPolicy.defaultQualityOptions(),
+                availableQualityOptions = qualityOptions,
                 matchedTitle = media.title,
                 subjectId = contentId,
                 sourceTier = if (liveServers.isNotEmpty()) "Nxsha (${liveServers.size} live servers)" else "Nxsha Auto"

@@ -78,7 +78,7 @@ fun openExternalContactUrl(context: Context, url: String) {
 fun TelegramVectorIcon(
     modifier: Modifier = Modifier,
     size: Dp = 18.dp,
-    tint: Color = Color(0xFF38BDF8)
+    tint: Color = LumYellow
 ) {
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
@@ -113,9 +113,9 @@ fun InstagramVectorIcon(
 ) {
     val igBrush = Brush.linearGradient(
         colors = listOf(
-            Color(0xFFF59E0B),
-            Color(0xFFEC4899),
-            Color(0xFFFB7185)
+            LumYellow,
+            LumGold,
+            Color(0xFF7D1128)
         )
     )
     Canvas(modifier = modifier.size(size)) {
@@ -137,7 +137,7 @@ fun InstagramVectorIcon(
             style = Stroke(width = strokeW)
         )
         drawCircle(
-            color = Color(0xFFF472B6),
+            color = LumYellow,
             radius = w * 0.07f,
             center = Offset(w * 0.74f, h * 0.26f)
         )
@@ -158,7 +158,7 @@ fun DeveloperContactPills(
             onClick = { openExternalContactUrl(context, DeveloperLinks.TELEGRAM_URL) },
             shape = RoundedCornerShape(14.dp),
             color = CardSurface,
-            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
+            border = BorderStroke(1.dp, LumYellow.copy(alpha = 0.28f)),
             modifier = Modifier
                 .weight(1f)
                 .height(48.dp)
@@ -185,7 +185,7 @@ fun DeveloperContactPills(
             onClick = { openExternalContactUrl(context, DeveloperLinks.INSTAGRAM_URL) },
             shape = RoundedCornerShape(14.dp),
             color = CardSurface,
-            border = BorderStroke(1.dp, Color(0xFFEC4899).copy(alpha = 0.35f)),
+            border = BorderStroke(1.dp, LumGold.copy(alpha = 0.36f)),
             modifier = Modifier
                 .weight(1f)
                 .height(48.dp)
@@ -281,7 +281,7 @@ fun DeveloperContactDialog(
                 ContactLinkRow(
                     title = "Telegram",
                     handle = DeveloperLinks.TELEGRAM_HANDLE,
-                    accentColor = Color(0xFF38BDF8),
+                    accentColor = LumYellow,
                     icon = { TelegramVectorIcon(size = 20.dp) },
                     onClick = {
                         openExternalContactUrl(context, DeveloperLinks.TELEGRAM_URL)
@@ -295,7 +295,7 @@ fun DeveloperContactDialog(
                 ContactLinkRow(
                     title = "Instagram",
                     handle = DeveloperLinks.INSTAGRAM_HANDLE,
-                    accentColor = Color(0xFFEC4899),
+                    accentColor = LumGold,
                     icon = { InstagramVectorIcon(size = 20.dp) },
                     onClick = {
                         openExternalContactUrl(context, DeveloperLinks.INSTAGRAM_URL)

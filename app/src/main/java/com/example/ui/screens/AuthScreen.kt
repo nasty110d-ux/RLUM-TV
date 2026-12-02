@@ -255,13 +255,13 @@ fun AuthScreen(
             val h = size.height
             val phase = if (reducedMotion) 0f else auroraPhase
 
-            // Deep warm obsidian base gradient
+            // Deep velvet obsidian-burgundy base gradient
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF130F08),
+                        Color(0xFF1A0910),
                         ObsidianBlack,
-                        Color(0xFF0A0805)
+                        Color(0xFF0E070A)
                     )
                 )
             )

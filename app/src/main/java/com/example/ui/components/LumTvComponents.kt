@@ -75,7 +75,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,6 +85,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -103,16 +106,23 @@ import com.example.model.MediaItem
 import com.example.model.MediaType
 import com.example.model.WatchHistoryItem
 import com.example.ui.theme.CardSurface
+import com.example.ui.theme.DeepBurgundy
+import com.example.ui.theme.DeepSurface
 import com.example.ui.theme.ElevatedSurface
 import com.example.ui.theme.LumAmber
 import com.example.ui.theme.LumGold
 import com.example.ui.theme.LumYellow
 import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.PearlWhite
+import com.example.ui.theme.PearlescentSilver
 import com.example.ui.theme.RatingGold
+import com.example.ui.theme.RichMaroon
+import com.example.ui.theme.RubyCrimson
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
+import kotlin.math.absoluteValue
 
 fun categoryIconFor(categoryId: String): ImageVector = when (categoryId.lowercase()) {
     "hindi" -> Icons.Rounded.GraphicEq
@@ -331,13 +341,12 @@ fun HeroFeaturedCarousel(
     val targetMoodColor = remember(currentHero.mediaKey, currentHero.genres, currentHero.mediaType) {
         val g = currentHero.genres.joinToString(" ").lowercase()
         when {
-            "sci-fi" in g || "science" in g -> Color(0xFF1D4ED8)
-            "horror" in g || "thriller" in g -> Color(0xFF991B1B)
-            "action" in g || "adventure" in g -> Color(0xFFFF3B5C)
-            "animation" in g || "anime" in g -> Color(0xFF7C3AED)
-            "comedy" in g -> Color(0xFFD97706)
-            currentHero.mediaType == MediaType.SERIES -> Color(0xFFE11D48)
-            else -> LumGold
+            "horror" in g || "thriller" in g -> RubyCrimson
+            "action" in g || "adventure" in g -> RichMaroon
+            "drama" in g || "romance" in g -> DeepBurgundy
+            "sci-fi" in g || "science" in g || "animation" in g || "anime" in g -> PearlescentSilver
+            currentHero.mediaType == MediaType.SERIES -> RichMaroon
+            else -> RubyCrimson
         }
     }
     val ambientMoodColor by animateColorAsState(
@@ -346,10 +355,12 @@ fun HeroFeaturedCarousel(
         label = "hero_dynamic_mood_glow"
     )
 
+    val safeHeroHeight = if (heroHeight < 485.dp) 485.dp else heroHeight
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(heroHeight)
+            .height(safeHeroHeight)
     ) {
         HorizontalPager(
             state = pagerState,
@@ -358,6 +369,7 @@ fun HeroFeaturedCarousel(
             val media = items[page]
             val heroTransitionKey = "poster_hero_${media.mediaKey}"
             val saved = isSaved(media.mediaKey)
+            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
             val bookmarkScale by animateFloatAsState(
                 targetValue = if (saved) 1.08f else 1f,
                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
@@ -367,6 +379,12 @@ fun HeroFeaturedCarousel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        val depthScale = 1f - (pageOffset * 0.045f)
+                        scaleX = depthScale
+                        scaleY = depthScale
+                        alpha = 1f - (pageOffset * 0.25f)
+                    }
                     .clickable { onMoreDetails(media, heroTransitionKey) }
             ) {
                 AsyncImage(
@@ -375,21 +393,25 @@ fun HeroFeaturedCarousel(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer {
+                            translationX = pageOffset * 28f
+                        }
                         .lumTvSharedPosterBounds(
                             transitionKey = heroTransitionKey,
                             cornerRadius = 0.dp
                         )
                 )
 
-                // Top scrim for brand header legibility
+                // Top scrim for brand header & status bar legibility
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(148.dp)
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    ObsidianBlack.copy(alpha = 0.88f),
+                                    ObsidianBlack.copy(alpha = 0.92f),
+                                    ObsidianBlack.copy(alpha = 0.48f),
                                     Color.Transparent
                                 )
                             )
@@ -404,8 +426,8 @@ fun HeroFeaturedCarousel(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
                                     0.0f to Color.Transparent,
-                                    0.32f to ambientMoodColor.copy(alpha = 0.14f),
-                                    0.64f to ObsidianBlack.copy(alpha = 0.86f),
+                                    0.28f to ambientMoodColor.copy(alpha = 0.12f),
+                                    0.58f to ObsidianBlack.copy(alpha = 0.84f),
                                     1.0f to ObsidianBlack
                                 )
                             )
@@ -429,7 +451,8 @@ fun HeroFeaturedCarousel(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 22.dp)
+                        .statusBarsPadding()
+                        .padding(top = 84.dp, start = 20.dp, end = 20.dp, bottom = 18.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -441,20 +464,20 @@ fun HeroFeaturedCarousel(
                             border = BorderStroke(1.dp, ambientMoodColor.copy(alpha = 0.65f))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(7.dp)
+                                        .size(6.dp)
                                         .clip(CircleShape)
                                         .background(ambientMoodColor)
                                 )
                                 Text(
                                     text = dynamicBadgeLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        letterSpacing = 1.2.sp,
+                                        letterSpacing = 1.1.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     ),
                                     color = Color.White
@@ -470,45 +493,54 @@ fun HeroFeaturedCarousel(
                             )
                         }
                         val isHindiBadge = strictAudioBadge.contains("Hindi", ignoreCase = true)
-                        Surface(
-                            color = if (isHindiBadge) LumGold else ObsidianBlack.copy(alpha = 0.78f),
-                            shape = CircleShape,
-                            border = if (isHindiBadge) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        val showHeroAudioBadge = isHindiBadge ||
+                            strictAudioBadge.equals("English", ignoreCase = true) ||
+                            strictAudioBadge.contains("Dual", ignoreCase = true)
+                        if (showHeroAudioBadge) {
+                            Surface(
+                                color = if (isHindiBadge) LumGold else ObsidianBlack.copy(alpha = 0.76f),
+                                shape = CircleShape,
+                                border = if (isHindiBadge) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = "Audio track",
-                                    tint = if (isHindiBadge) Color.White else LumYellow,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = strictAudioBadge,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 0.6.sp
-                                    ),
-                                    color = Color.White
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = "Audio track",
+                                        tint = if (isHindiBadge) Color.White else LumYellow,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = if (isHindiBadge) "HINDI" else strictAudioBadge.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 0.7.sp
+                                        ),
+                                        color = Color.White
+                                    )
+                                }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
                         text = media.title,
-                        style = MaterialTheme.typography.displayMedium,
+                        style = MaterialTheme.typography.displayMedium.copy(
+                            fontSize = 26.sp,
+                            lineHeight = 32.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
                         color = TextPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -544,18 +576,18 @@ fun HeroFeaturedCarousel(
                     }
 
                     if (media.overview.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
 
                         Text(
                             text = media.overview,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
+                            color = TextSecondary.copy(alpha = 0.9f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -589,7 +621,7 @@ fun HeroFeaturedCarousel(
                         Surface(
                             onClick = { onMoreDetails(media, heroTransitionKey) },
                             shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.10f),
+                            color = Color.White.copy(alpha = 0.11f),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                             modifier = Modifier
                                 .height(48.dp)
@@ -608,7 +640,7 @@ fun HeroFeaturedCarousel(
                                 )
                                 Text(
                                     text = "Details",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = TextPrimary
                                 )
                             }
@@ -619,10 +651,10 @@ fun HeroFeaturedCarousel(
                         Surface(
                             onClick = { onToggleWatchlist(media) },
                             shape = CircleShape,
-                            color = if (saved) LumGold.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
+                            color = if (saved) LumGold.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.11f),
                             border = BorderStroke(
                                 1.dp,
-                                if (saved) LumGold else Color.White.copy(alpha = 0.16f)
+                                if (saved) LumGold else Color.White.copy(alpha = 0.18f)
                             ),
                             modifier = Modifier
                                 .size(48.dp)
@@ -639,9 +671,9 @@ fun HeroFeaturedCarousel(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    // Animated Golden pager bars
+                    // Animated accent pager bars
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -649,7 +681,7 @@ fun HeroFeaturedCarousel(
                         repeat(items.size) { index ->
                             val isActive = index == pagerState.currentPage
                             val barWidth by animateDpAsState(
-                                targetValue = if (isActive) 28.dp else 12.dp,
+                                targetValue = if (isActive) 26.dp else 10.dp,
                                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                                 label = "indicator_width"
                             )
@@ -698,7 +730,30 @@ fun MediaSectionRow(
 ) {
     if (items.isEmpty()) return
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    val reducedMotion = rememberReducedMotion()
+    var revealed by remember(sectionKey) { mutableStateOf(reducedMotion) }
+    LaunchedEffect(sectionKey, reducedMotion) {
+        if (!reducedMotion) revealed = true
+    }
+    val revealAlpha by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 280),
+        label = "section_reveal_alpha"
+    )
+    val revealOffsetY by animateFloatAsState(
+        targetValue = if (revealed) 0f else 16f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "section_reveal_offset"
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = revealAlpha
+                translationY = revealOffsetY
+            }
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -709,38 +764,61 @@ fun MediaSectionRow(
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (icon != null) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = LumGold,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                Box(
+                    modifier = Modifier
+                        .width(3.5.dp)
+                        .height(20.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(PearlWhite, RubyCrimson, DeepBurgundy)
+                            )
+                        )
+                )
                 Column {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = TextPrimary
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.3).sp
+                        ),
+                        color = PearlWhite
                     )
                     if (subtitle.isNotBlank()) {
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                            color = PearlescentSilver.copy(alpha = 0.85f)
                         )
                     }
                 }
             }
             if (onSeeAllClick != null) {
-                TextButton(onClick = onSeeAllClick) {
-                    Text(
-                        text = "See all",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = LumGold
-                    )
+                Surface(
+                    onClick = onSeeAllClick,
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.06f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "See all",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary.copy(alpha = 0.88f)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = LumGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }
@@ -758,7 +836,7 @@ fun MediaSectionRow(
                     media = media,
                     transitionKey = transitionKey,
                     onClick = { onItemClick(media, transitionKey) },
-                    modifier = Modifier.width(136.dp)
+                    modifier = Modifier.width(140.dp)
                 )
             }
         }
@@ -776,12 +854,17 @@ fun PosterCard(
     val pressed by interactionSource.collectIsPressedAsState()
     val reducedMotion = rememberReducedMotion()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) 0.95f else 1f,
+        targetValue = if (pressed && !reducedMotion) 0.955f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "poster_press_scale"
+    )
+    val posterBorderColor by animateColorAsState(
+        targetValue = if (pressed) RubyCrimson.copy(alpha = 0.82f) else PearlWhite.copy(alpha = 0.14f),
+        animationSpec = tween(durationMillis = 160),
+        label = "poster_press_border"
     )
 
     Column(
@@ -805,47 +888,99 @@ fun PosterCard(
                 )
                 .clip(RoundedCornerShape(16.dp))
                 .background(CardSurface)
-                .border(1.dp, SubtleBorder.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                .border(1.dp, posterBorderColor, RoundedCornerShape(16.dp))
         ) {
-            // Instant subtle placeholder shown while poster decodes or on slow connections
-            Icon(
-                imageVector = Icons.Rounded.Movie,
-                contentDescription = null,
-                tint = TextSecondary.copy(alpha = 0.18f),
+            val primaryPosterUrl = remember(media.posterUrl, media.backdropUrl, media.imdbId, media.id) {
+                val imdbCandidate = media.imdbId?.takeIf { it.startsWith("tt") }
+                    ?: media.id.takeIf { it.startsWith("tt") }
+                when {
+                    media.posterUrl.isNotBlank() -> media.posterUrl
+                    media.backdropUrl.isNotBlank() -> media.backdropUrl
+                    !imdbCandidate.isNullOrBlank() -> "https://images.metahub.space/poster/medium/$imdbCandidate/img"
+                    else -> ""
+                }
+            }
+            var useSecondaryPoster by remember(primaryPosterUrl) { mutableStateOf(false) }
+            val secondaryPosterUrl = remember(media.backdropUrl, media.imdbId, media.id, primaryPosterUrl) {
+                val imdbCandidate = media.imdbId?.takeIf { it.startsWith("tt") }
+                    ?: media.id.takeIf { it.startsWith("tt") }
+                val metahubUrl = imdbCandidate?.let { "https://images.metahub.space/poster/medium/$it/img" }.orEmpty()
+                when {
+                    metahubUrl.isNotBlank() && metahubUrl != primaryPosterUrl -> metahubUrl
+                    media.backdropUrl.isNotBlank() && media.backdropUrl != primaryPosterUrl -> media.backdropUrl
+                    else -> primaryPosterUrl
+                }
+            }
+            Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(28.dp)
-            )
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                ElevatedSurface,
+                                DeepSurface,
+                                ObsidianBlack
+                            )
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = LumGold.copy(alpha = 0.35f),
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Text(
+                        text = media.title,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextSecondary.copy(alpha = 0.55f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
-                    .data(media.posterUrl.ifBlank { media.backdropUrl })
+                    .data(if (useSecondaryPoster) secondaryPosterUrl else primaryPosterUrl)
                     .size(360, 540)
                     .precision(coil.size.Precision.INEXACT)
                     .allowRgb565(true)
                     .crossfade(180)
                     .build(),
+                onError = {
+                    if (!useSecondaryPoster && secondaryPosterUrl != primaryPosterUrl) {
+                        useSecondaryPoster = true
+                    }
+                },
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Subtle cinema depth vignette along top & bottom edges
+            // Clean cinema depth vignette
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to ObsidianBlack.copy(alpha = 0.20f),
-                                0.24f to Color.Transparent,
-                                0.74f to Color.Transparent,
-                                1.0f to ObsidianBlack.copy(alpha = 0.38f)
+                                0.0f to ObsidianBlack.copy(alpha = 0.18f),
+                                0.25f to Color.Transparent,
+                                0.72f to Color.Transparent,
+                                1.0f to ObsidianBlack.copy(alpha = 0.48f)
                             )
                         )
                     )
             )
 
-            // Top-left crisp Audio badge (Hindi > Eng > Default Audio)
+            // Only show a top-left audio badge when it is a meaningful highlight (e.g. HINDI / DUAL),
+            // never spam "Original Audio" across every single poster card.
             val strictPosterBadge = remember(media.audioBadge, media.originalLanguage, media.isHindiDubbed) {
                 AudioLanguageResolver.normalizeStrictAudioBadge(
                     rawBadge = media.audioBadge,
@@ -854,72 +989,72 @@ fun PosterCard(
                 )
             }
             val isHindiPosterBadge = strictPosterBadge.contains("Hindi", ignoreCase = true)
-            Surface(
-                color = if (isHindiPosterBadge) LumGold else ObsidianBlack.copy(alpha = 0.84f),
-                shape = RoundedCornerShape(8.dp),
-                border = if (isHindiPosterBadge) null else BorderStroke(0.5.dp, Color.White.copy(alpha = 0.18f)),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(7.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+            val isDualPosterBadge = strictPosterBadge.contains("Dual", ignoreCase = true)
+            if (isHindiPosterBadge || isDualPosterBadge) {
+                Surface(
+                    color = LumGold.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = if (isHindiPosterBadge) Color.White else LumYellow,
-                        modifier = Modifier.size(10.dp)
-                    )
                     Text(
-                        text = strictPosterBadge,
+                        text = if (isDualPosterBadge) "DUAL" else "HINDI",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 9.sp,
-                            letterSpacing = 0.4.sp
+                            letterSpacing = 0.6.sp
                         ),
                         color = Color.White,
-                        maxLines = 1
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
                     )
                 }
             }
 
-            Surface(
-                color = ObsidianBlack.copy(alpha = 0.82f),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(7.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+            if (media.rating > 0.0) {
+                Surface(
+                    color = ObsidianBlack.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Star,
-                        contentDescription = null,
-                        tint = RatingGold,
-                        modifier = Modifier.size(11.dp)
-                    )
-                    Text(
-                        text = media.formattedRating,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = RatingGold,
+                            modifier = Modifier.size(10.5.dp)
+                        )
+                        Text(
+                            text = media.formattedRating,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            ),
+                            color = TextPrimary
+                        )
+                    }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(7.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Text(
             text = media.title,
-            style = MaterialTheme.typography.titleSmall,
-            color = TextPrimary,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp,
+                letterSpacing = (-0.15).sp
+            ),
+            color = PearlWhite,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -928,8 +1063,8 @@ fun PosterCard(
 
         Text(
             text = media.subtitleMeta,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+            color = PearlescentSilver.copy(alpha = 0.80f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

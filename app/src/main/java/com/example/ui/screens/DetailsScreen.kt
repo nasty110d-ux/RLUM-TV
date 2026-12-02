@@ -41,10 +41,14 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HighQuality
@@ -66,6 +70,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -92,10 +97,12 @@ import androidx.compose.ui.unit.dp
 import androidx.work.WorkManager
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.data.download.DownloadRepository
 import com.example.data.playback.NxshaAudioPolicy
 import com.example.data.playback.NxshaResolutionPolicy
 import com.example.data.playback.PlaybackProvider
 import com.example.model.AudioLanguageResolver
+import com.example.vega.UnavailableSourceEntry
 import com.example.model.CastMember
 import com.example.model.DownloadOption
 import com.example.model.DownloadRecord
@@ -104,6 +111,7 @@ import com.example.model.EpisodeItem
 import com.example.model.MediaDetails
 import com.example.model.MediaItem
 import com.example.model.MediaType
+import com.example.model.PlaybackServer
 import com.example.model.PlayerLaunchRequest
 import com.example.model.PreStreamTrackSummary
 import com.example.model.SubtitleCandidate
@@ -142,6 +150,10 @@ fun DetailsScreen(
     dataSaverEnabled: Boolean = true,
     resolveDownloadOptions: (MediaItem, Int, Int, String) -> List<DownloadOption> = { _, _, _, _ -> emptyList() },
     resolveDownloadOptionsAsync: (suspend (MediaItem, Int, Int, String) -> List<DownloadOption>)? = null,
+    resolveVerifiedDownloadCandidates: (suspend (MediaItem, Int, Int, String) -> Pair<List<DownloadOption>, List<UnavailableSourceEntry>>)? = null,
+    resolveStreamingServersAsync: (suspend (MediaItem, Int, Int, String) -> List<PlaybackServer>)? = null,
+    unavailableProviders: List<UnavailableSourceEntry> = emptyList(),
+    onRetryUnavailableProvider: (String) -> Unit = {},
     onSelectAudioLanguage: (String) -> Unit = {},
     onSelectStreamQuality: (String) -> Unit = {},
     onStartDownload: (MediaItem, DownloadOption, Int, Int, String) -> Unit = { _, _, _, _, _ -> },
@@ -159,6 +171,8 @@ fun DetailsScreen(
     subtitles: List<SubtitleCandidate> = emptyList(),
     subtitleStatusMessage: String? = null,
     preStreamTracks: PreStreamTrackSummary = PreStreamTrackSummary(),
+    vegaActive: Boolean = false,
+    onSwitchToVegaForDownloads: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -171,35 +185,29 @@ fun DetailsScreen(
     val activePreStream = remember(preStreamTracks, media.mediaKey) {
         preStreamTracks.takeIf { it.mediaKey == media.mediaKey }
     }
-    val isPlayableStreamResolved = remember(media, activePreStream) {
-        media.hasNxshaPlayableId ||
+    val isPlayableStreamResolved = remember(media, activePreStream, vegaActive) {
+        vegaActive ||
+            media.hasNxshaPlayableId ||
             activePreStream?.resolvedDirectServers?.isNotEmpty() == true ||
             !media.previewStreamUrl.isNullOrBlank()
     }
-    val liveVerifiedAudioOptions = remember(activePreStream) {
-        activePreStream?.takeIf { it.isLiveSynced || it.isVerifiedManifest }
-            ?.availableAudioOptions
-            ?.filterNot { (_, label) -> NxshaAudioPolicy.isSubtitleOrCaptionLabel(label) }
-            .orEmpty()
+    val isStreamMetadataVerified = remember(activePreStream) {
+        activePreStream != null && (activePreStream.isLiveSynced || activePreStream.isVerifiedManifest)
     }
-    val genuineAudioOptions = remember(liveVerifiedAudioOptions, media) {
-        if (liveVerifiedAudioOptions.isNotEmpty()) {
-            liveVerifiedAudioOptions
+    val genuineAudioOptions = remember(activePreStream, isStreamMetadataVerified) {
+        if (!isStreamMetadataVerified) {
+            emptyList()
         } else {
-            val merged = linkedMapOf<String, String>()
-            PlaybackProvider.SUPPORTED_LANGUAGES.forEach { (c, l) -> merged[c] = l }
-            qualityHelper.resolveTruthfulAudioOptionsForMedia(media).forEach { (c, l) ->
-                if (!NxshaAudioPolicy.isSubtitleOrCaptionLabel(l)) {
-                    merged.putIfAbsent(NxshaAudioPolicy.normalizeCode(c), l)
-                }
-            }
-            merged.entries.map { it.key to it.value }
+            activePreStream?.availableAudioOptions
+                ?.filterNot { (_, label) -> NxshaAudioPolicy.isSubtitleOrCaptionLabel(label) }
+                ?.distinctBy { it.first.lowercase() }
+                .orEmpty()
         }
     }
     val effectiveHasHindi = remember(
         media.isHindiDubbed,
         media.spokenLanguages,
-        liveVerifiedAudioOptions
+        genuineAudioOptions
     ) {
         media.isHindiDubbed ||
             media.spokenLanguages.any {
@@ -209,7 +217,7 @@ fun DetailsScreen(
                         it.equals("hin", ignoreCase = true)
                     )
             } ||
-            liveVerifiedAudioOptions.any { (code, label) ->
+            genuineAudioOptions.any { (code, label) ->
                 code.equals("hi", ignoreCase = true) ||
                     code.equals("hin", ignoreCase = true) ||
                     label.contains("hindi", ignoreCase = true)
@@ -218,7 +226,7 @@ fun DetailsScreen(
     val effectiveHasEnglish = remember(
         media.originalLanguage,
         media.spokenLanguages,
-        liveVerifiedAudioOptions
+        genuineAudioOptions
     ) {
         media.originalLanguage.equals("English", ignoreCase = true) ||
             media.spokenLanguages.any {
@@ -228,25 +236,28 @@ fun DetailsScreen(
                         it.equals("eng", ignoreCase = true)
                     )
             } ||
-            liveVerifiedAudioOptions.any { (code, label) ->
+            genuineAudioOptions.any { (code, label) ->
                 code.equals("en", ignoreCase = true) ||
                     code.equals("eng", ignoreCase = true) ||
                     label.contains("eng", ignoreCase = true)
             }
     }
-    val effectiveAudioBadge = remember(effectiveHasHindi, effectiveHasEnglish) {
-        AudioLanguageResolver.resolveStrictAudioBadge(
-            hasHindi = effectiveHasHindi,
-            hasEnglish = effectiveHasEnglish
-        )
+    val effectiveAudioBadge = remember(effectiveHasHindi, effectiveHasEnglish, media.originalLanguage) {
+        when {
+            effectiveHasHindi || effectiveHasEnglish -> AudioLanguageResolver.resolveStrictAudioBadge(
+                hasHindi = effectiveHasHindi,
+                hasEnglish = effectiveHasEnglish
+            )
+            media.originalLanguage.isNotBlank() -> media.originalLanguage
+            else -> ""
+        }
     }
-    val genuineQualityOptions = remember(activePreStream, isPlayableStreamResolved) {
-        activePreStream?.availableQualityOptions?.takeIf { it.isNotEmpty() }
-            ?: if (isPlayableStreamResolved) {
-                NxshaResolutionPolicy.defaultQualityOptions()
-            } else {
-                emptyList()
-            }
+    val genuineQualityOptions = remember(activePreStream, isStreamMetadataVerified) {
+        if (!isStreamMetadataVerified) {
+            emptyList()
+        } else {
+            activePreStream?.availableQualityOptions.orEmpty()
+        }
     }
 
     var selectedSeasonIndex by remember(media.mediaKey, seasons.size) { mutableIntStateOf(0) }
@@ -263,16 +274,18 @@ fun DetailsScreen(
         mutableStateOf(qualityHelper.resolveResolutionCode(defaultStreamQuality))
     }
 
-    LaunchedEffect(liveVerifiedAudioOptions, activePreStream?.isLiveSynced, activePreStream?.activeAudioLabel) {
-        if (liveVerifiedAudioOptions.isNotEmpty()) {
+    LaunchedEffect(genuineAudioOptions, activePreStream?.isLiveSynced, activePreStream?.activeAudioLabel) {
+        if (genuineAudioOptions.isNotEmpty()) {
             val liveLabel = activePreStream?.takeIf { it.isLiveSynced }?.activeAudioLabel.orEmpty()
             val liveMatch = if (liveLabel.isNotBlank()) {
-                liveVerifiedAudioOptions.firstOrNull { it.second.equals(liveLabel, ignoreCase = true) }
+                genuineAudioOptions.firstOrNull { it.second.equals(liveLabel, ignoreCase = true) }
             } else {
                 null
             }
             if (liveMatch != null && !userManuallyPickedAudio) {
                 selectedAudioLang = liveMatch.first
+            } else if (genuineAudioOptions.none { it.first.equals(selectedAudioLang, ignoreCase = true) }) {
+                selectedAudioLang = genuineAudioOptions.first().first
             }
         }
     }
@@ -302,6 +315,7 @@ fun DetailsScreen(
 
     var downloadTargetEpisode by remember(media.mediaKey) { mutableStateOf<EpisodeItem?>(null) }
     var showDownloadSheet by remember(media.mediaKey) { mutableStateOf(false) }
+    var initialSourceSheetTab by remember(media.mediaKey) { mutableIntStateOf(1) } // 0 = Streaming, 1 = Downloads
     var showAudioPickerSheet by remember(media.mediaKey) { mutableStateOf(false) }
     var showQualityPickerSheet by remember(media.mediaKey) { mutableStateOf(false) }
     var overviewExpanded by remember(media.mediaKey) { mutableStateOf(false) }
@@ -483,31 +497,33 @@ fun DetailsScreen(
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
-                            Surface(
-                                color = if (effectiveHasHindi) LumGold else Color.White.copy(alpha = 0.14f),
-                                shape = CircleShape,
-                                border = if (effectiveHasHindi) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                                modifier = Modifier.testTag("details_hero_audio_badge")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            if (effectiveAudioBadge.isNotBlank()) {
+                                Surface(
+                                    color = if (effectiveHasHindi) LumGold else Color.White.copy(alpha = 0.14f),
+                                    shape = CircleShape,
+                                    border = if (effectiveHasHindi) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                    modifier = Modifier.testTag("details_hero_audio_badge")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.GraphicEq,
-                                        contentDescription = "Audio label",
-                                        tint = if (effectiveHasHindi) Color.White else LumYellow,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = effectiveAudioBadge,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                        color = Color.White
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = "Audio label",
+                                            tint = if (effectiveHasHindi) Color.White else LumYellow,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = effectiveAudioBadge,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = Color.White
+                                        )
+                                    }
                                 }
+                                Spacer(modifier = Modifier.height(6.dp))
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = media.title,
                                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
@@ -559,100 +575,111 @@ fun DetailsScreen(
                         .padding(horizontal = 20.dp, vertical = 8.dp)
                 ) {
                     val canResume = resumeHistory != null && !resumeHistory.completed && resumeHistory.positionMs > 1500L
+                    val showAudioSelector = genuineAudioOptions.size > 1
+                    val showQualitySelector = genuineQualityOptions.size > 1
 
-                    // Sleek 2-card Audio & Quality quick selectors
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            onClick = { showAudioPickerSheet = true },
-                            color = CardSurface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, SubtleBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("details_audio_selector")
+                    if (showAudioSelector || showQualitySelector) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = LumGold,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Audio",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextSecondary
-                                    )
-                                    Text(
-                                        text = activeAudioLabel,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                            if (showAudioSelector) {
+                                Surface(
+                                    onClick = { showAudioPickerSheet = true },
+                                    color = CardSurface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, SubtleBorder),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 52.dp)
+                                        .testTag("details_audio_selector")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = null,
+                                            tint = LumGold,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Audio Track",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = activeAudioLabel,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Select audio track",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                 }
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Change audio",
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            }
+
+                            if (showQualitySelector) {
+                                Surface(
+                                    onClick = { showQualityPickerSheet = true },
+                                    color = CardSurface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, SubtleBorder),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 52.dp)
+                                        .testTag("details_quality_selector")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.HighQuality,
+                                            contentDescription = null,
+                                            tint = LumGold,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Resolution",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = activeQualityShort,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Select resolution",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
 
-                        Surface(
-                            onClick = { showQualityPickerSheet = true },
-                            color = CardSurface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, SubtleBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("details_quality_selector")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.HighQuality,
-                                    contentDescription = null,
-                                    tint = LumGold,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Quality",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextSecondary
-                                    )
-                                    Text(
-                                        text = activeQualityShort,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Change quality",
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
-
-                    Spacer(modifier = Modifier.height(12.dp))
 
                     // Primary Watch / Resume button
                     Button(
@@ -765,6 +792,7 @@ fun DetailsScreen(
                                     )
                                 } else {
                                     downloadTargetEpisode = activeHeroEpisode
+                                    initialSourceSheetTab = 1
                                     showDownloadSheet = true
                                 }
                             },
@@ -861,6 +889,40 @@ fun DetailsScreen(
                                 maxLines = 1
                             )
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            downloadTargetEpisode = activeHeroEpisode
+                            initialSourceSheetTab = 0
+                            showDownloadSheet = true
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = CardSurface.copy(alpha = 0.65f),
+                            contentColor = TextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("details_sources_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Dns,
+                            contentDescription = null,
+                            tint = LumGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Streaming & Download Sources",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     if (media.genres.isNotEmpty()) {
@@ -976,13 +1038,9 @@ fun DetailsScreen(
                         }
                     }
 
-                    if (subtitles.isNotEmpty() || !subtitleStatusMessage.isNullOrBlank()) {
+                    if (subtitles.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        val subSummary = if (subtitles.isNotEmpty()) {
-                            "Subtitles: ${subtitles.map { it.languageLabel }.distinct().joinToString(" / ")}"
-                        } else {
-                            subtitleStatusMessage.orEmpty()
-                        }
+                        val subSummary = "Subtitles: ${subtitles.map { it.languageLabel }.distinct().joinToString(" / ")}"
                         Text(
                             text = subSummary,
                             style = MaterialTheme.typography.labelSmall,
@@ -1219,6 +1277,7 @@ fun DetailsScreen(
                                 },
                                 onDownload = {
                                     downloadTargetEpisode = ep
+                                    initialSourceSheetTab = 1
                                     showDownloadSheet = true
                                 }
                             )
@@ -1241,15 +1300,10 @@ fun DetailsScreen(
             }
         }
 
-        if (showAudioPickerSheet) {
-            val audioSubtitle = if (effectiveHasHindi) {
-                "Hindi Dubbed · Choose preferred audio language"
-            } else {
-                "Choose preferred audio language"
-            }
+        if (showAudioPickerSheet && genuineAudioOptions.size > 1) {
             DetailsSelectionBottomSheet(
                 title = "Audio",
-                subtitle = audioSubtitle,
+                subtitle = "Available audio tracks",
                 options = genuineAudioOptions,
                 selectedId = selectedAudioLang,
                 onSelect = { code ->
@@ -1262,14 +1316,11 @@ fun DetailsScreen(
             )
         }
 
-        if (showQualityPickerSheet) {
-            val qualOpts = genuineQualityOptions.ifEmpty {
-                listOf("auto" to "Auto")
-            }
+        if (showQualityPickerSheet && genuineQualityOptions.size > 1) {
             DetailsSelectionBottomSheet(
                 title = "Quality",
-                subtitle = "Preferred streaming resolution",
-                options = qualOpts,
+                subtitle = "Available stream resolutions",
+                options = genuineQualityOptions,
                 selectedId = selectedResolutionCode,
                 onSelect = { code ->
                     userManuallyPickedQuality = true
@@ -1285,17 +1336,48 @@ fun DetailsScreen(
             MultiResolutionDownloadSheet(
                 media = media,
                 episode = downloadTargetEpisode,
+                initialTab = initialSourceSheetTab,
                 initialAudioLang = selectedAudioLang,
                 availableAudioOptions = genuineAudioOptions,
                 preferredQualityCode = selectedResolutionCode,
                 downloads = downloads,
                 resolveOptions = resolveDownloadOptions,
                 resolveOptionsAsync = resolveDownloadOptionsAsync,
+                resolveVerifiedCandidates = resolveVerifiedDownloadCandidates,
+                resolveStreamingServersAsync = resolveStreamingServersAsync,
                 preStreamTracksKey = activePreStream,
+                vegaActive = vegaActive,
+                globalUnavailableProviders = unavailableProviders,
+                onSwitchToVegaForDownloads = onSwitchToVegaForDownloads,
+                onRetryUnavailableProvider = onRetryUnavailableProvider,
                 onSelectAudio = { code ->
                     userManuallyPickedAudio = true
                     selectedAudioLang = code
                     onSelectAudioLanguage(code)
+                },
+                onWatchStreamingSource = { server ->
+                    showDownloadSheet = false
+                    val ep = downloadTargetEpisode
+                    val seasonEps = if (ep != null) {
+                        seasons.firstOrNull { it.seasonNumber == ep.seasonNumber }?.episodes.orEmpty()
+                    } else emptyList()
+                    val preferredRes = server.resolutionLabel.takeIf {
+                        it.isNotBlank() && !it.equals("auto", ignoreCase = true)
+                    }?.lowercase() ?: selectedResolutionCode
+                    val canResumeHere = resumeHistory != null && !resumeHistory.completed && resumeHistory.positionMs > 1500L
+                    onPlayRequest(
+                        PlayerLaunchRequest(
+                            media = media,
+                            seasonNumber = ep?.seasonNumber ?: 0,
+                            episodeNumber = ep?.episodeNumber ?: 0,
+                            episodeTitle = ep?.title.orEmpty(),
+                            resumePositionMs = if (canResumeHere && resumeHistory != null) resumeHistory.positionMs else 0L,
+                            episodesInSeason = seasonEps,
+                            initialAudioLang = selectedAudioLang,
+                            initialResolution = preferredRes,
+                            preferredRepoId = server.repoId
+                        )
+                    )
                 },
                 onSelectDownload = { option ->
                     userManuallyPickedQuality = true
@@ -1630,14 +1712,22 @@ private fun EpisodeCard(
 private fun MultiResolutionDownloadSheet(
     media: MediaItem,
     episode: EpisodeItem?,
+    initialTab: Int = 1,
     initialAudioLang: String,
     availableAudioOptions: List<Pair<String, String>>,
     preferredQualityCode: String,
     downloads: List<DownloadRecord> = emptyList(),
     resolveOptions: (MediaItem, Int, Int, String) -> List<DownloadOption>,
     resolveOptionsAsync: (suspend (MediaItem, Int, Int, String) -> List<DownloadOption>)? = null,
+    resolveVerifiedCandidates: (suspend (MediaItem, Int, Int, String) -> Pair<List<DownloadOption>, List<UnavailableSourceEntry>>)? = null,
+    resolveStreamingServersAsync: (suspend (MediaItem, Int, Int, String) -> List<PlaybackServer>)? = null,
     preStreamTracksKey: Any? = null,
+    vegaActive: Boolean = false,
+    globalUnavailableProviders: List<UnavailableSourceEntry> = emptyList(),
+    onSwitchToVegaForDownloads: () -> Unit = {},
+    onRetryUnavailableProvider: (String) -> Unit = {},
     onSelectAudio: (String) -> Unit,
+    onWatchStreamingSource: (PlaybackServer) -> Unit = {},
     onSelectDownload: (DownloadOption) -> Unit,
     onPauseDownload: (String) -> Unit = {},
     onResumeDownload: (String) -> Unit = {},
@@ -1652,14 +1742,32 @@ private fun MultiResolutionDownloadSheet(
     val helper = remember { PlaybackProvider() }
     val targetSeason = episode?.seasonNumber ?: 0
     val targetEpisode = episode?.episodeNumber ?: 0
+    var activeTab by remember(media.mediaKey, targetSeason, targetEpisode, initialTab) {
+        mutableIntStateOf(initialTab.coerceIn(0, 1))
+    }
     var asyncResolvedOptions by remember(media.mediaKey, targetSeason, targetEpisode) {
         mutableStateOf<List<DownloadOption>?>(null)
     }
-    val audioPool = remember(availableAudioOptions, media, asyncResolvedOptions) {
-        val base = availableAudioOptions.ifEmpty { PlaybackProvider.SUPPORTED_LANGUAGES }
+    var streamingServers by remember(media.mediaKey, targetSeason, targetEpisode) {
+        mutableStateOf<List<PlaybackServer>>(emptyList())
+    }
+    var isResolvingStreaming by remember(media.mediaKey, targetSeason, targetEpisode) {
+        mutableStateOf(false)
+    }
+    var unavailableSources by remember(media.mediaKey, targetSeason, targetEpisode) {
+        mutableStateOf<List<UnavailableSourceEntry>>(emptyList())
+    }
+    var unavailableExpanded by remember(media.mediaKey, targetSeason, targetEpisode) {
+        mutableStateOf(false)
+    }
+    var verificationRefreshNonce by remember(media.mediaKey, targetSeason, targetEpisode) {
+        mutableIntStateOf(0)
+    }
+
+    val audioPool = remember(availableAudioOptions, asyncResolvedOptions) {
         val merged = linkedMapOf<String, String>()
-        base.forEach { (c, l) ->
-            if (!NxshaAudioPolicy.isSubtitleOrCaptionLabel(l)) {
+        availableAudioOptions.forEach { (c, l) ->
+            if (!NxshaAudioPolicy.isSubtitleOrCaptionLabel(l) && l.isNotBlank()) {
                 merged[NxshaAudioPolicy.normalizeCode(c)] = l
             }
         }
@@ -1667,7 +1775,7 @@ private fun MultiResolutionDownloadSheet(
             val label = opt.audioLabel.trim()
             if (label.isNotBlank() && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(label)) {
                 val code = NxshaAudioPolicy.normalizeCode(label)
-                merged.putIfAbsent(code, NxshaAudioPolicy.labelForCode(code))
+                merged.putIfAbsent(code, label)
             }
         }
         merged.entries
@@ -1678,16 +1786,15 @@ private fun MultiResolutionDownloadSheet(
     var chosenAudioLang by remember(initialAudioLang, media.mediaKey) {
         val validInitial = audioPool.firstOrNull { it.first.equals(initialAudioLang, ignoreCase = true) }?.first
             ?: audioPool.firstOrNull()?.first
-            ?: PlaybackProvider.DEFAULT_AUDIO_LANG
+            ?: NxshaAudioPolicy.normalizeCode(initialAudioLang.ifBlank { PlaybackProvider.DEFAULT_AUDIO_LANG })
         mutableStateOf(validInitial)
     }
     LaunchedEffect(audioPool) {
         if (!userPickedSheetAudio && audioPool.isNotEmpty()) {
-            val hindi = audioPool.firstOrNull { it.first.equals("hi", ignoreCase = true) }
-            val english = audioPool.firstOrNull { it.first.equals("en", ignoreCase = true) }
-            val preferred = hindi ?: english ?: audioPool.first()
-            if (audioPool.none { it.first.equals(chosenAudioLang, ignoreCase = true) } || hindi != null) {
-                chosenAudioLang = preferred.first
+            val preferredMatch = audioPool.firstOrNull { it.first.equals(initialAudioLang, ignoreCase = true) }
+            val chosen = preferredMatch ?: audioPool.first()
+            if (audioPool.none { it.first.equals(chosenAudioLang, ignoreCase = true) } || preferredMatch != null) {
+                chosenAudioLang = chosen.first
             }
         }
     }
@@ -1695,38 +1802,66 @@ private fun MultiResolutionDownloadSheet(
         audioPool.firstOrNull { it.first.equals(chosenAudioLang, ignoreCase = true) }?.second
             ?: helper.resolveAudioTrackLabel(chosenAudioLang)
     }
-    val syncOptions = remember(media.mediaKey, targetSeason, targetEpisode, chosenAudioLang, preStreamTracksKey) {
+    val syncOptions = remember(media.mediaKey, targetSeason, targetEpisode, chosenAudioLang, preStreamTracksKey, vegaActive) {
         resolveOptions(media, targetSeason, targetEpisode, chosenAudioLang)
     }
-    var isResolvingDirectLinks by remember(media.mediaKey, targetSeason, targetEpisode, chosenAudioLang) {
+    var isResolvingDirectLinks by remember(media.mediaKey, targetSeason, targetEpisode, chosenAudioLang, vegaActive) {
         mutableStateOf(false)
     }
-    LaunchedEffect(media.mediaKey, targetSeason, targetEpisode, chosenAudioLang, preStreamTracksKey) {
-        val fetcher = resolveOptionsAsync ?: return@LaunchedEffect
-        isResolvingDirectLinks = true
-        val fetched = runCatching {
-            fetcher(media, targetSeason, targetEpisode, chosenAudioLang)
-        }.getOrNull()
-        if (!fetched.isNullOrEmpty()) {
-            asyncResolvedOptions = fetched
+    LaunchedEffect(media.mediaKey, targetSeason, targetEpisode, chosenAudioLang, preStreamTracksKey, vegaActive, verificationRefreshNonce) {
+        if (!vegaActive) {
+            asyncResolvedOptions = null
+            unavailableSources = emptyList()
+            isResolvingDirectLinks = false
+            return@LaunchedEffect
         }
-        isResolvingDirectLinks = false
+        if (resolveVerifiedCandidates != null) {
+            isResolvingDirectLinks = true
+            val pair = runCatching {
+                resolveVerifiedCandidates(media, targetSeason, targetEpisode, chosenAudioLang)
+            }.getOrNull()
+            asyncResolvedOptions = pair?.first.orEmpty()
+            unavailableSources = pair?.second.orEmpty()
+            isResolvingDirectLinks = false
+        } else {
+            val fetcher = resolveOptionsAsync ?: return@LaunchedEffect
+            isResolvingDirectLinks = true
+            val fetched = runCatching {
+                fetcher(media, targetSeason, targetEpisode, chosenAudioLang)
+            }.getOrNull()
+            asyncResolvedOptions = fetched.orEmpty()
+            unavailableSources = emptyList()
+            isResolvingDirectLinks = false
+        }
+    }
+    LaunchedEffect(activeTab, media.mediaKey, targetSeason, targetEpisode, chosenAudioLang, vegaActive, verificationRefreshNonce) {
+        if (activeTab != 0) return@LaunchedEffect
+        val streamer = resolveStreamingServersAsync ?: return@LaunchedEffect
+        isResolvingStreaming = true
+        val resolved = runCatching {
+            streamer(media, targetSeason, targetEpisode, chosenAudioLang)
+        }.getOrNull().orEmpty()
+        streamingServers = resolved
+        isResolvingStreaming = false
     }
     val downloadOptions = remember(asyncResolvedOptions, syncOptions, chosenAudioLabel) {
         val raw = asyncResolvedOptions ?: syncOptions
-        val filteredByAudio = raw.filter { it.audioLabel.equals(chosenAudioLabel, ignoreCase = true) }
-            .ifEmpty { raw }
+        val valid = raw.filter { it.isAuthorizedDirect }
+        val filteredByAudio = if (audioPool.size > 1) {
+            valid.filter { it.audioLabel.equals(chosenAudioLabel, ignoreCase = true) }.ifEmpty { valid }
+        } else {
+            valid
+        }
         filteredByAudio.sortedWith(
-            compareBy<DownloadOption> { opt ->
-                NxshaResolutionPolicy.rankNear480pOrMore(opt.resolutionCode)
-            }
+            compareBy<DownloadOption> { opt -> NxshaResolutionPolicy.rankNear480pOrMore(opt.resolutionCode) }
         )
     }
     val matchingDownloads = remember(downloads, media.mediaKey, targetSeason, targetEpisode) {
-        downloads.filter { rec ->
+        val rawMatching = downloads.filter { rec ->
             rec.mediaKey == media.mediaKey &&
                 (episode == null || (rec.seasonNumber == targetSeason && rec.episodeNumber == targetEpisode))
-        }.sortedByDescending { it.createdAtMs }
+        }
+        DownloadRepository.groupDuplicateFailedRecords(rawMatching)
     }
 
     val workProgressMap by produceState<Map<String, Pair<Int, Long>>>(
@@ -1752,8 +1887,10 @@ private fun MultiResolutionDownloadSheet(
         }
     }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = DeepSurface,
         contentColor = TextPrimary
     ) {
@@ -1810,7 +1947,11 @@ private fun MultiResolutionDownloadSheet(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "$chosenAudioLabel · Offline",
+                                text = if (activeTab == 0) {
+                                    "$chosenAudioLabel · ${if (vegaActive) "Vega Streaming" else "Nxsha Streaming"}"
+                                } else {
+                                    "$chosenAudioLabel · Vega Downloads"
+                                },
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = LumYellow
                             )
@@ -1819,6 +1960,344 @@ private fun MultiResolutionDownloadSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Unified Streaming & Downloads segmented tabs
+            Surface(
+                color = CardSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val tabs = listOf(
+                        0 to "Streaming",
+                        1 to "Downloads"
+                    )
+                    tabs.forEach { (tabIdx, label) ->
+                        val selected = activeTab == tabIdx
+                        Surface(
+                            onClick = { activeTab = tabIdx },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) LumGold else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .testTag(
+                                    if (tabIdx == 0) "source_sheet_tab_streaming"
+                                    else "source_sheet_tab_downloads"
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (tabIdx == 0) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    tint = if (selected) Color.White else TextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = if (selected) Color.White else TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeTab == 0) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (vegaActive) "Verified Vega Streaming Sources" else "Verified Streaming Sources",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = TextSecondary
+                    )
+                    IconButton(
+                        onClick = { verificationRefreshNonce++ },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("source_sheet_streaming_refresh")
+                    ) {
+                        if (isResolvingStreaming) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = LumGold,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh streaming sources",
+                                tint = LumGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                if (isResolvingStreaming && streamingServers.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = LumGold,
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = "Checking verified streaming sources...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                } else if (streamingServers.isEmpty()) {
+                    Surface(
+                        color = CardSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No verified streaming sources found right now. Try refreshing or switching providers in Settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        streamingServers.forEachIndexed { idx, srv ->
+                            val realAudios = srv.supportedLanguages
+                                .filter { it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true) }
+                                .ifEmpty {
+                                    listOfNotNull(
+                                        srv.audioPriorityLabel.takeIf {
+                                            it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true)
+                                        }
+                                    )
+                                }
+                                .distinct()
+                            val realQualities = srv.availableQualities
+                                .filter { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+                                .ifEmpty {
+                                    listOfNotNull(
+                                        srv.resolutionLabel.takeIf {
+                                            it.isNotBlank() && !it.equals("auto", ignoreCase = true)
+                                        }
+                                    )
+                                }
+                                .distinct()
+                            Surface(
+                                onClick = { onWatchStreamingSource(srv) },
+                                color = if (idx == 0) LumGold.copy(alpha = 0.12f) else CardSurface,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, if (idx == 0) LumGold.copy(alpha = 0.6f) else SubtleBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("streaming_source_card_$idx")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = srv.name.ifBlank { srv.providerGroup.ifBlank { "Streaming Source" } },
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Surface(
+                                                color = if (idx == 0) SuccessGreen.copy(alpha = 0.16f) else ElevatedSurface,
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (idx == 0) "Best Match" else "Ready",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (idx == 0) SuccessGreen else LumYellow,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        if (realAudios.isNotEmpty() || realQualities.isNotEmpty()) {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                items(realAudios) { audio ->
+                                                    val isHindi = audio.contains("hindi", ignoreCase = true)
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = if (isHindi) LumGold.copy(alpha = 0.16f) else ElevatedSurface
+                                                    ) {
+                                                        Text(
+                                                            text = audio,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = if (isHindi) LumGold else TextSecondary,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                items(realQualities) { quality ->
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = LumYellow.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            text = quality,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = LumYellow,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { onWatchStreamingSource(srv) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = LumGold,
+                                            contentColor = Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 40.dp)
+                                            .testTag("streaming_source_watch_$idx")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "Watch",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Watch",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val streamUnavailable = globalUnavailableProviders
+                if (streamUnavailable.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Surface(
+                        color = CardSurface.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("streaming_sheet_unavailable_section")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { unavailableExpanded = !unavailableExpanded }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Unavailable Providers (${streamUnavailable.size})",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = TextSecondary
+                                )
+                                Icon(
+                                    imageVector = if (unavailableExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (unavailableExpanded) "Collapse" else "Expand",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            if (unavailableExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    streamUnavailable.forEach { entry ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(
+                                                    text = entry.providerName,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = entry.reason,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextSecondary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onRetryUnavailableProvider(entry.providerId)
+                                                    verificationRefreshNonce++
+                                                },
+                                                shape = CircleShape,
+                                                border = BorderStroke(1.dp, SubtleBorder),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Retry",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = LumGold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeTab == 1) {
             if (matchingDownloads.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
@@ -2022,12 +2501,42 @@ private fun MultiResolutionDownloadSheet(
                 }
             }
 
+            if (audioPool.size > 1) {
+                Spacer(modifier = Modifier.height(12.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("download_sheet_audio_chips")
+                ) {
+                    items(audioPool, key = { it.first }) { (code, label) ->
+                        val active = code.equals(chosenAudioLang, ignoreCase = true)
+                        Surface(
+                            onClick = {
+                                userPickedSheetAudio = true
+                                chosenAudioLang = code
+                                onSelectAudio(code)
+                            },
+                            shape = CircleShape,
+                            color = if (active) LumGold else CardSurface,
+                            border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (active) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
 
             val hasAuthorizedDirect = downloadOptions.any { it.isAuthorizedDirect }
-            val hasAnyNxshaDownload = downloadOptions.any { it.isAuthorizedDirect || it.isNxshaInPlayerDownload }
 
-            if (isResolvingDirectLinks && !hasAnyNxshaDownload) {
+            if (isResolvingDirectLinks) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2041,72 +2550,81 @@ private fun MultiResolutionDownloadSheet(
                         strokeWidth = 2.dp
                     )
                     Text(
-                        text = "Checking Nxsha download servers...",
+                        text = "Verifying downloadable sources...",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                 }
-            } else if (!hasAnyNxshaDownload) {
+            }
+            if (!isResolvingDirectLinks && !hasAuthorizedDirect) {
                 Surface(
-                    color = LumAmber.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, LumAmber.copy(alpha = 0.45f)),
+                    color = if (!vegaActive) CardSurface else LumAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (!vegaActive) LumGold.copy(alpha = 0.45f) else LumAmber.copy(alpha = 0.45f)
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp)
                         .testTag("download_stream_only_banner")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = LumAmber,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Download unavailable for this source.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LumYellow
-                        )
-                    }
-                }
-            } else if (!hasAuthorizedDirect) {
-                Surface(
-                    color = LumGold.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp)
-                        .testTag("download_nxsha_player_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            tint = LumGold,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Nxsha Server Download · Select a server below to open Nxsha with Download enabled.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LumYellow
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = if (!vegaActive) LumGold else LumAmber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (!vegaActive) {
+                                    "Offline downloads require Vega providers. Enable Vega to download (Nxsha will turn off)."
+                                } else {
+                                    "No working download links found for this title right now. Retry an unavailable source or enable another Vega provider."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (!vegaActive) TextPrimary else LumYellow
+                            )
+                        }
+                        if (!vegaActive) {
+                            Button(
+                                onClick = onSwitchToVegaForDownloads,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = LumGold,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("download_switch_to_vega_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Enable Vega for Downloads",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             if (downloadOptions.isNotEmpty()) {
                 Text(
-                    text = if (hasAuthorizedDirect) "Select Quality" else "Nxsha Download Servers",
+                    text = "Available Download Options",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     color = TextSecondary
                 )
@@ -2114,10 +2632,9 @@ private fun MultiResolutionDownloadSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                downloadOptions.forEach { option ->
+                downloadOptions.filter { it.isAuthorizedDirect }.forEach { option ->
                     val isPreferred = option.resolutionCode.equals(preferredQualityCode, ignoreCase = true)
-                    val isRecommended = option.resolutionCode.equals("480p", ignoreCase = true)
-                    val enabled = option.isAuthorizedDirect || option.isNxshaInPlayerDownload
+                    val enabled = option.isAuthorizedDirect
                     val activeOptionDownload = matchingDownloads.firstOrNull { rec ->
                         rec.resolution.equals(option.resolutionCode, ignoreCase = true)
                     }
@@ -2186,26 +2703,15 @@ private fun MultiResolutionDownloadSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Surface(
-                                            color = LumGold.copy(alpha = 0.2f),
-                                            shape = RoundedCornerShape(6.dp)
-                                        ) {
-                                            Text(
-                                                text = option.audioLabel,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = LumYellow,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        if (isRecommended && enabled && activeOptionDownload == null) {
+                                        if (option.providerRepoName.isNotBlank()) {
                                             Surface(
-                                                color = LumGold,
+                                                color = SuccessGreen.copy(alpha = 0.16f),
                                                 shape = RoundedCornerShape(6.dp)
                                             ) {
                                                 Text(
-                                                    text = "480p",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                                    color = Color.White,
+                                                    text = option.providerRepoName,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = SuccessGreen,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
                                             }
@@ -2218,18 +2724,23 @@ private fun MultiResolutionDownloadSheet(
                                         DownloadState.QUEUED -> "Queued (${optionPercent ?: 0}%)"
                                         DownloadState.PAUSED -> "Paused at ${optionPercent ?: 0}% · Tap to resume"
                                         DownloadState.FAILED -> activeOptionDownload.errorMessage ?: "Failed · Tap to retry"
-                                        else -> option.estimatedSizeLabel
+                                        else -> listOfNotNull(
+                                            option.audioLabel.takeIf { it.isNotBlank() },
+                                            option.estimatedSizeLabel.takeIf { it.isNotBlank() }
+                                        ).joinToString(" · ")
                                     }
-                                    Text(
-                                        text = subStatus,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = when (activeOptionDownload?.state) {
-                                            DownloadState.COMPLETED -> SuccessGreen
-                                            DownloadState.DOWNLOADING, DownloadState.QUEUED -> LumYellow
-                                            DownloadState.FAILED -> ErrorCrimson
-                                            else -> TextSecondary
-                                        }
-                                    )
+                                    if (subStatus.isNotBlank()) {
+                                        Text(
+                                            text = subStatus,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = when (activeOptionDownload?.state) {
+                                                DownloadState.COMPLETED -> SuccessGreen
+                                                DownloadState.DOWNLOADING, DownloadState.QUEUED -> LumYellow
+                                                DownloadState.FAILED -> ErrorCrimson
+                                                else -> TextSecondary
+                                            }
+                                        )
+                                    }
                                 }
 
                                 IconButton(
@@ -2283,8 +2794,8 @@ private fun MultiResolutionDownloadSheet(
                                         )
                                         else -> Icon(
                                             imageVector = Icons.Rounded.Download,
-                                            contentDescription = if (enabled) "Download ${option.resolutionLabel}" else "Stream only",
-                                            tint = if (enabled) LumGold else TextSecondary,
+                                            contentDescription = "Download ${option.resolutionLabel}",
+                                            tint = LumGold,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
@@ -2308,6 +2819,90 @@ private fun MultiResolutionDownloadSheet(
                                     color = if (activeOptionDownload.state == DownloadState.PAUSED) LumAmber else LumGold,
                                     trackColor = SubtleBorder
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (unavailableSources.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Surface(
+                    color = CardSurface.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_sheet_unavailable_section")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { unavailableExpanded = !unavailableExpanded }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Unavailable Sources (${unavailableSources.size})",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = TextSecondary
+                            )
+                            Icon(
+                                imageVector = if (unavailableExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (unavailableExpanded) "Collapse unavailable sources" else "Expand unavailable sources",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        if (unavailableExpanded) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                unavailableSources.forEach { entry ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = entry.providerName,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = entry.reason,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                onRetryUnavailableProvider(entry.providerId)
+                                                verificationRefreshNonce++
+                                            },
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, SubtleBorder),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                                        ) {
+                                            Text(
+                                                text = "Retry",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = LumGold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2343,6 +2938,7 @@ private fun MultiResolutionDownloadSheet(
                     }
                 }
             }
+            } // end activeTab == 1 (Downloads)
         }
     }
 }

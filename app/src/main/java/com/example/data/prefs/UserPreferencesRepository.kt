@@ -54,7 +54,7 @@ class UserPreferencesRepository(private val context: Context) {
             rawSearches.split("||").map { it.trim() }.filter { it.isNotEmpty() }
         }
         val rawItemsJson = prefs[recentSearchedItemsJsonKey].orEmpty()
-        val recentItems = decodeRecentMediaItems(rawItemsJson).filter { it.hasNxshaPlayableId }
+        val recentItems = decodeRecentMediaItems(rawItemsJson)
 
         UserPreferences(
             autoPlayNextEpisode = prefs[autoPlayNextKey] ?: true,
@@ -195,7 +195,7 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun addRecentSearchedMedia(item: MediaItem) {
-        if (!item.hasNxshaPlayableId) return
+        if (item.id.isBlank() || item.title.isBlank()) return
         context.dataStore.edit { prefs ->
             val existing = decodeRecentMediaItems(prefs[recentSearchedItemsJsonKey].orEmpty())
                 .filterNot { it.mediaKey == item.mediaKey }
@@ -257,7 +257,7 @@ class UserPreferencesRepository(private val context: Context) {
                     val id = obj.optString("id").trim()
                     val title = obj.optString("title").trim()
                     if (id.isBlank() || title.isBlank()) continue
-                    val origLang = obj.optString("originalLanguage", "English")
+                    val origLang = obj.optString("originalLanguage", "")
                     val isHindi = obj.optBoolean("isHindiDubbed", false)
                     val rawBadge = obj.optString("audioBadge", "")
                     add(

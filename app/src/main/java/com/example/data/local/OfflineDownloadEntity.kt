@@ -31,12 +31,20 @@ data class OfflineDownloadEntity(
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
     val episodeTitle: String? = null,
-    val qualityLabel: String = "720p",
-    val providerName: String = "Nxsha",
-    @ColumnInfo(defaultValue = "nxsha")
-    val providerId: String = "nxsha",
+    val qualityLabel: String = "480p",
+    val providerName: String = "Vega",
+    @ColumnInfo(defaultValue = "vega")
+    val providerId: String = "vega",
+    @ColumnInfo(defaultValue = "")
+    val audioLabel: String = "",
     val sourceUrl: String,
     val headersJson: String = "{}",
+    @ColumnInfo(defaultValue = "[]")
+    val fallbackCandidatesJson: String = "[]",
+    @ColumnInfo(defaultValue = "0")
+    val retryAfterEpochMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0")
+    val failureCount: Int = 0,
     val localFilePath: String,
     val mimeType: String = "video/mp4",
     val status: String = STATUS_QUEUED,

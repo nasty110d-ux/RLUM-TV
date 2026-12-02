@@ -207,8 +207,8 @@ class ResilientOkHttpDataSource(
     }
 
     private fun shouldAttemptHeaderOrProtocolRecovery(httpCode: Int, rawUrl: String): Boolean {
-        if (httpCode == 426) return true
-        if (httpCode == 403 && NxshaNetworkConfig.isNxshaHost(rawUrl)) return true
+        if (httpCode == 426 || httpCode == 429) return true
+        if (httpCode == 403 && (NxshaNetworkConfig.isNxshaHost(rawUrl) || rawUrl.contains("moviebox") || rawUrl.contains("hlowb"))) return true
         return false
     }
 
@@ -218,15 +218,29 @@ class ResilientOkHttpDataSource(
         initialHeaders: Map<String, String>,
         failedResponse: Response
     ): Response? {
-        val profiles = NxshaNetworkConfig.fallbackPlaybackHeaderProfiles(initialHeaders)
+        val rawUrl = dataSpec.uri.toString()
+        val isNxsha = NxshaNetworkConfig.isNxshaHost(rawUrl)
+        val profiles = if (isNxsha) {
+            NxshaNetworkConfig.fallbackPlaybackHeaderProfiles(initialHeaders)
+        } else {
+            buildList {
+                if (initialHeaders.isNotEmpty()) {
+                    add(initialHeaders)
+                    val withoutOrigin = initialHeaders.filterKeys { !it.equals("Origin", ignoreCase = true) }
+                    if (withoutOrigin.size != initialHeaders.size) {
+                        add(withoutOrigin)
+                    }
+                }
+                add(mapOf("User-Agent" to NxshaNetworkConfig.DEFAULT_USER_AGENT))
+            }
+        }
         val attempts = buildList<Pair<OkHttpClient, Map<String, String>>> {
-            if (initialCode == 426) {
-                // First try HTTP/1.1 with clean headers (strips Origin / resolves H2->H1.1 426)
+            if (initialCode == 426 || initialCode == 429) {
                 profiles.firstOrNull()?.let { add(http11FallbackClient to it) }
             }
             profiles.forEach { profile ->
                 add(client to profile)
-                if (initialCode == 426) {
+                if (initialCode == 426 || initialCode == 429) {
                     add(http11FallbackClient to profile)
                 }
             }
@@ -234,7 +248,18 @@ class ResilientOkHttpDataSource(
             .take(MAX_RECOVERY_ATTEMPTS)
 
         var lastFailed: Response = failedResponse
-        for ((attemptClient, attemptHeaders) in attempts) {
+        val retryAfterSec = failedResponse.header("Retry-After")?.trim()?.toLongOrNull()
+        val initialBackoffMs = if (retryAfterSec != null && retryAfterSec > 0L) {
+            (retryAfterSec * 1000L).coerceAtMost(1_500L)
+        } else {
+            350L
+        }
+        for ((idx, entry) in attempts.withIndex()) {
+            val (attemptClient, attemptHeaders) = entry
+            if (initialCode == 429) {
+                val sleepMs = if (idx == 0) initialBackoffMs else (350L * (idx + 1)).coerceAtMost(1_200L)
+                runCatching { Thread.sleep(sleepMs) }
+            }
             val req = runCatching { makeRequest(dataSpec, attemptHeaders) }.getOrNull() ?: continue
             val candidate = runCatching { attemptClient.newCall(req).execute() }.getOrNull() ?: continue
             if (candidate.isSuccessful) {
@@ -318,7 +343,7 @@ class ResilientOkHttpDataSource(
 
         val headersBuilder = Headers.Builder()
         effectiveHeaders.forEach { (k, v) ->
-            if (k.isNotBlank() && v.isNotBlank()) {
+            if (k.isNotBlank()) {
                 headersBuilder.set(k, v)
             }
         }

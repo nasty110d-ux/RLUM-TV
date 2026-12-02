@@ -98,6 +98,53 @@ interface OfflineDownloadDao {
     )
     suspend fun markInterruptedDownloadsPaused(updatedAtEpochMs: Long = System.currentTimeMillis())
 
+    @Query("SELECT * FROM offline_downloads WHERE status IN ('DOWNLOADING', 'QUEUED') ORDER BY createdAtEpochMs ASC")
+    suspend fun getInterruptedOrQueued(): List<OfflineDownloadEntity>
+
+    @Query(
+        "UPDATE offline_downloads SET " +
+            "providerId = :providerId, " +
+            "providerName = :providerName, " +
+            "sourceUrl = :sourceUrl, " +
+            "headersJson = :headersJson, " +
+            "mimeType = :mimeType, " +
+            "fallbackCandidatesJson = :fallbackCandidatesJson, " +
+            "retryAfterEpochMs = 0, " +
+            "errorMessage = NULL, " +
+            "updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE downloadKey = :downloadKey"
+    )
+    suspend fun updateActiveSource(
+        downloadKey: String,
+        providerId: String,
+        providerName: String,
+        sourceUrl: String,
+        headersJson: String,
+        mimeType: String,
+        fallbackCandidatesJson: String,
+        updatedAtEpochMs: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        "UPDATE offline_downloads SET " +
+            "status = :status, " +
+            "errorMessage = :errorMessage, " +
+            "retryAfterEpochMs = :retryAfterEpochMs, " +
+            "failureCount = :failureCount, " +
+            "speedBytesPerSec = 0, " +
+            "etaSeconds = 0, " +
+            "updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE downloadKey = :downloadKey"
+    )
+    suspend fun updateFailureState(
+        downloadKey: String,
+        status: String,
+        errorMessage: String?,
+        retryAfterEpochMs: Long,
+        failureCount: Int,
+        updatedAtEpochMs: Long = System.currentTimeMillis()
+    )
+
     @Query("SELECT * FROM offline_downloads ORDER BY updatedAtEpochMs DESC")
     suspend fun getAllOnce(): List<OfflineDownloadEntity>
 

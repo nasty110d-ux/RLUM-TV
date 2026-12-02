@@ -14,6 +14,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -66,7 +67,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -80,6 +84,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -174,9 +179,14 @@ import com.example.model.ServerHealthStatus
 import com.example.model.ServerProbeResult
 import com.example.model.StreamProviderType
 import com.example.model.SubtitleCandidate
+import com.example.vega.UnavailableSourceEntry
+import com.example.vega.VegaProviderHealthTracker
+import com.example.vega.VegaProviderIds
+import com.example.vega.VegaProviderRuntimeStatus
 import com.example.ui.player.PipHelper
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.DeepSurface
+import com.example.ui.theme.ElevatedSurface
 import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.LumAmber
 import com.example.ui.theme.LumGold
@@ -265,6 +275,9 @@ fun PlayerScreen(
         activeHeight: Int,
         bitrateKbps: Int
     ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    unavailableProviders: List<UnavailableSourceEntry> = emptyList(),
+    vegaRuntimeHealth: Map<String, VegaProviderRuntimeStatus> = emptyMap(),
+    onRetryUnavailableProvider: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -458,20 +471,34 @@ fun PlayerScreen(
                 it.providerType == StreamProviderType.DIRECT_MP4 ||
                     it.providerType == StreamProviderType.ADAPTIVE_HLS
             }
-            if (nativeDirect.isNotEmpty()) {
-                nativeDirect
-            } else {
-                baseServers
+            val webEmbed = baseServers.filter {
+                it.providerType == StreamProviderType.WEB_EMBED
             }
+            // Keep direct Vega/native streams prioritized first while preserving Nxsha WEB_EMBED
+            // servers in the pool for manual switching and automatic failover.
+            nativeDirect + webEmbed
         }
     }
 
-    // Rank servers smoothly using live simultaneous diagnostic probes
-    val servers = remember(baseResolvedServers, serverProbes, activeServerPriority) {
+    // Exclude providers temporarily cooling down due to 403/429/errors from primary pool,
+    // while keeping them inspectable & retryable in Unavailable Sources.
+    val healthyResolvedServers = remember(baseResolvedServers, vegaRuntimeHealth) {
+        val tracker = VegaProviderHealthTracker.shared
+        baseResolvedServers.filterNot { srv ->
+            val cleanProv = VegaProviderIds.extractVegaValue(srv.repoId).lowercase(Locale.US)
+            val runtime = vegaRuntimeHealth[cleanProv]
+            (runtime?.isCoolingDown() == true) ||
+                tracker.isUrlOrProviderUnavailable(srv.streamUrl, srv.repoId)
+        }.ifEmpty { baseResolvedServers }
+    }
+
+    // Rank servers smoothly using live simultaneous diagnostic probes while preserving Hindi -> English -> Original Audio priority
+    val servers = remember(healthyResolvedServers, serverProbes, activeServerPriority, selectedLangCode) {
         StreamDiagnosticsService.rankServersByHealth(
-            servers = baseResolvedServers,
+            servers = healthyResolvedServers,
             probesById = serverProbes,
-            preferredPriority = activeServerPriority
+            preferredPriority = activeServerPriority,
+            preferredAudioLang = selectedLangCode
         )
     }
 
@@ -513,34 +540,38 @@ fun PlayerScreen(
                 it.id !in failedServerIds &&
                     it.providerType != StreamProviderType.WEB_EMBED
             }
-            if (directCandidates.isNotEmpty()) {
+            val candidatePool = directCandidates.ifEmpty {
+                servers.filter { it.id !in failedServerIds }
+            }
+            if (candidatePool.isNotEmpty()) {
                 val targetHeight = selectedQualityCode
                     ?.filter { it.isDigit() }
                     ?.toIntOrNull()
                     ?.takeIf { it > 0 }
                     ?: 480
-                val bestDirect = directCandidates.minWithOrNull(
+                val bestCandidate = candidatePool.minWithOrNull(
                     compareBy<PlaybackServer> { srv ->
-                        val code = playbackProvider.mapLanguageNameToCode(srv.audioPriorityLabel)
-                        when {
-                            code.equals(selectedLangCode, ignoreCase = true) -> 0
-                            code == "hi" -> 1
-                            code == "en" -> 2
-                            else -> 3
-                        }
+                        StreamDiagnosticsService.resolveServerAudioRank(srv, selectedLangCode)
                     }.thenBy { srv ->
                         val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull() ?: 480
                         kotlin.math.abs(h - targetHeight)
                     }
                 )
                 val current = activeServer
-                if (bestDirect != null && (
+                val currentAudioRank = current?.let {
+                    StreamDiagnosticsService.resolveServerAudioRank(it, selectedLangCode)
+                } ?: Int.MAX_VALUE
+                val bestAudioRank = bestCandidate?.let {
+                    StreamDiagnosticsService.resolveServerAudioRank(it, selectedLangCode)
+                } ?: Int.MAX_VALUE
+                if (bestCandidate != null && (
                         current == null ||
                             current.id in failedServerIds ||
-                            current.providerType == StreamProviderType.WEB_EMBED
+                            (current.providerType == StreamProviderType.WEB_EMBED && bestCandidate.providerType != StreamProviderType.WEB_EMBED) ||
+                            (autoAudioSelectionEnabled && !manualAudioSelected && bestAudioRank < currentAudioRank)
                         )
                 ) {
-                    activeServerId = bestDirect.id
+                    activeServerId = bestCandidate.id
                 }
             }
         }
@@ -604,12 +635,11 @@ fun PlayerScreen(
         )
     }
     val activeAudioLabel = remember(
-        selectedLangCode,
         diagnosedAudioTrack,
         embedDetectedAudioTracks,
         embedActiveAudioIndex,
         activeServer?.audioPriorityLabel,
-        audioTrackStatus
+        activeServer?.supportedLanguages
     ) {
         val activeEmbedAudio = if (embedActiveAudioIndex >= 0) {
             embedDetectedAudioTracks.firstOrNull { it.first == embedActiveAudioIndex }?.second
@@ -617,16 +647,18 @@ fun PlayerScreen(
             null
         }
         val directServerAudio = activeServer
-            ?.takeIf { it.providerType == StreamProviderType.DIRECT_MP4 }
-            ?.audioPriorityLabel
-            ?.takeIf { it.isNotBlank() && !it.contains(">") }
-        activeEmbedAudio?.takeIf { it.isNotBlank() && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) }
-            ?: directServerAudio
-            ?: diagnosedAudioTrack.takeIf { it.isNotBlank() && !it.contains(">") && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) }
-            ?: when {
-                selectedLangCode == NxshaAudioPolicy.CODE_HINDI -> audioTrackStatus.displayLabel
-                else -> playbackProvider.resolveAudioTrackLabel(selectedLangCode)
+            ?.takeIf { it.providerType != StreamProviderType.WEB_EMBED }
+            ?.let { srv ->
+                srv.audioPriorityLabel.takeIf {
+                    it.isNotBlank() &&
+                        !it.equals("Default Audio", ignoreCase = true) &&
+                        !it.contains(">")
+                } ?: srv.supportedLanguages.firstOrNull { it.isNotBlank() }
             }
+        activeEmbedAudio?.takeIf { it.isNotBlank() && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) }
+            ?: diagnosedAudioTrack.takeIf { it.isNotBlank() && !it.contains(">") && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) }
+            ?: directServerAudio
+            ?: ""
     }
     val activeQualityShort = remember(
         selectedQualityCode,
@@ -638,15 +670,12 @@ fun PlayerScreen(
     ) {
         val isAutoSelected = playbackProvider.isAutoQuality(selectedQualityCode)
         val directServerRes = activeServer
-            ?.takeIf { it.providerType == StreamProviderType.DIRECT_MP4 }
+            ?.takeIf { it.providerType != StreamProviderType.WEB_EMBED }
             ?.resolutionLabel
             ?.takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
         when {
             embedActiveQualityHeight > 0 -> {
                 if (embedActiveQualityHeight >= 2160) "4K" else "${embedActiveQualityHeight}p"
-            }
-            !directServerRes.isNullOrBlank() -> {
-                if (directServerRes == "2160p") "4K" else directServerRes
             }
             diagnosedVideoHeight > 0 -> {
                 StreamDiagnosticsService.diagnoseResolutionLabel(
@@ -654,6 +683,9 @@ fun PlayerScreen(
                     height = diagnosedVideoHeight,
                     requestedResolution = effectiveResolutionCode
                 )
+            }
+            !directServerRes.isNullOrBlank() -> {
+                if (directServerRes == "2160p") "4K" else directServerRes
             }
             !isAutoSelected -> {
                 playbackProvider.resolveQualityShortTag(selectedQualityCode)
@@ -713,6 +745,7 @@ fun PlayerScreen(
     }
     var playbackError by remember(request) { mutableStateOf<String?>(null) }
     var pendingSeekPositionMs by remember(request) { mutableLongStateOf(request.resumePositionMs) }
+    val exoPositionProvider = remember { java.util.concurrent.atomic.AtomicReference<(() -> Long)?>(null) }
 
     val tryNextAutoServer: (String) -> Boolean = { reason ->
         val failedId = activeServer?.id
@@ -743,13 +776,7 @@ fun PlayerScreen(
                     ServerHealthStatus.OFFLINE -> 3
                 }
             }.thenBy { srv ->
-                val code = playbackProvider.mapLanguageNameToCode(srv.audioPriorityLabel)
-                when {
-                    code.equals(selectedLangCode, ignoreCase = true) -> 0
-                    code == "hi" -> 1
-                    code == "en" -> 2
-                    else -> 3
-                }
+                StreamDiagnosticsService.resolveServerAudioRank(srv, selectedLangCode)
             }.thenBy { srv ->
                 if (srv.upstreamGroup !in failedGroups) 0 else 1
             }.thenBy { srv ->
@@ -763,6 +790,18 @@ fun PlayerScreen(
         when {
             autoProviderFallback && nextCandidate != null && autoFailoverAttempts < maxAttempts -> {
                 autoFailoverAttempts++
+                val livePos = (exoPositionProvider.get()?.invoke() ?: currentPositionMs)
+                if (livePos > 1500L) pendingSeekPositionMs = livePos
+                // Adjust quality to Auto if next provider does not support the previous manual resolution
+                val prevQual = selectedQualityCode
+                if (!prevQual.isNullOrBlank() &&
+                    !prevQual.equals("auto", ignoreCase = true) &&
+                    nextCandidate.availableQualities.isNotEmpty() &&
+                    nextCandidate.availableQualities.none { it.equals(prevQual, ignoreCase = true) }
+                ) {
+                    selectedQualityCode = "auto"
+                    qualityPresetMode = "auto_saver"
+                }
                 playbackError = null
                 isBuffering = true
                 capturedNativeStream = null
@@ -776,8 +815,7 @@ fun PlayerScreen(
                 diagnosedVideoBitrateKbps = 0
                 diagnosedAudioTrack = ""
                 diagnosedAudioTrackCount = 0
-                val resTag = nextCandidate.resolutionLabel.takeIf { it.isNotBlank() && it != "auto" } ?: "stream"
-                autoSwitchNotice = "Switching to $resTag (${nextCandidate.audioPriorityLabel})..."
+                autoSwitchNotice = "Switching to ${nextCandidate.name}..."
                 activeServerId = nextCandidate.id
                 true
             }
@@ -785,6 +823,8 @@ fun PlayerScreen(
                 !hasRefreshedSignedLinks &&
                 resolveServersAsync != null &&
                 request.media.previewStreamUrl?.startsWith("file://") != true -> {
+                val livePos = (exoPositionProvider.get()?.invoke() ?: currentPositionMs)
+                if (livePos > 1500L) pendingSeekPositionMs = livePos
                 hasRefreshedSignedLinks = true
                 failedServerIds = emptySet()
                 autoFailoverAttempts = 0
@@ -832,7 +872,8 @@ fun PlayerScreen(
                 val ranked = StreamDiagnosticsService.rankServersByHealth(
                     servers = baseResolvedServers,
                     probesById = map,
-                    preferredPriority = activeServerPriority
+                    preferredPriority = activeServerPriority,
+                    preferredAudioLang = selectedLangCode
                 )
                 val best = ranked.firstOrNull { srv ->
                     srv.id != currentSrv.id &&
@@ -948,6 +989,95 @@ fun PlayerScreen(
                 volume = 1f
                 playWhenReady = true
             }
+    }
+    exoPositionProvider.set {
+        if (!isEmbedMode && !isDisposed) {
+            runCatching { exoPlayer.currentPosition }.getOrDefault(currentPositionMs)
+        } else {
+            currentPositionMs
+        }
+    }
+
+    // Clear stale track overrides & cached track lists whenever active provider switches
+    LaunchedEffect(activeServer?.id, trackSelector) {
+        qualityOptions = emptyList()
+        exoAudioTracks = emptyList()
+        subtitleOptions = listOf(TrackOption("off", "Off", isSelected = selectedSubCode == "off"))
+        if (!isDisposed) {
+            trackSelector.setParameters(
+                trackSelector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .build()
+            )
+        }
+    }
+
+    val realAudioTrackCount = remember(
+        isEmbedMode,
+        embedDetectedAudioTracks,
+        exoAudioTracks,
+        servers,
+        activeServer?.supportedLanguages
+    ) {
+        if (isEmbedMode) {
+            maxOf(
+                embedDetectedAudioTracks.size,
+                activeServer?.supportedLanguages?.size ?: 3
+            )
+        } else {
+            val exoCodes = exoAudioTracks
+                .filter { !it.isAutoOption }
+                .map { item ->
+                    val raw = item.languageCode.trim().lowercase(Locale.US)
+                    if (raw.isBlank() || raw == "und" || raw == "default") {
+                        item.languageLabel.trim().lowercase(Locale.US)
+                    } else {
+                        playbackProvider.mapLanguageNameToCode(raw).let { mapped ->
+                            if (mapped == NxshaAudioPolicy.CODE_DEFAULT) raw else mapped
+                        }
+                    }
+                }
+            val extraDubLangs = servers.filter {
+                it.providerType != StreamProviderType.WEB_EMBED &&
+                    !it.streamUrl.startsWith("file://") &&
+                    it.audioPriorityLabel.isNotBlank() &&
+                    !it.audioPriorityLabel.equals("Default Audio", ignoreCase = true) &&
+                    !it.audioPriorityLabel.equals("Original Audio", ignoreCase = true)
+            }.map { srv ->
+                val mapped = playbackProvider.mapLanguageNameToCode(srv.audioPriorityLabel)
+                if (mapped == NxshaAudioPolicy.CODE_DEFAULT) {
+                    srv.audioPriorityLabel.trim().lowercase(Locale.US)
+                } else {
+                    mapped
+                }
+            }
+            maxOf(exoCodes.size, (exoCodes + extraDubLangs).distinct().size)
+        }
+    }
+    val hasMultipleAudioTracks = realAudioTrackCount > 1
+
+    val hasMultipleQualities = remember(
+        isEmbedMode,
+        embedDetectedHeights,
+        qualityOptions,
+        servers,
+        activeServer?.availableQualities
+    ) {
+        if (isEmbedMode) {
+            embedDetectedHeights.distinct().size > 1 ||
+                (activeServer?.availableQualities?.size ?: 0) > 1 ||
+                servers.any { it.providerType == StreamProviderType.WEB_EMBED }
+        } else {
+            val exoVariantCount = qualityOptions.count { it.id != "auto_saver" }
+            val directServerQualities = servers.filter {
+                it.providerType != StreamProviderType.WEB_EMBED &&
+                    !it.streamUrl.startsWith("file://") &&
+                    it.resolutionLabel.isNotBlank() &&
+                    !it.resolutionLabel.equals("auto", ignoreCase = true)
+            }.distinctBy { it.resolutionLabel.lowercase(Locale.US) }.size
+            exoVariantCount > 1 || directServerQualities > 1
+        }
     }
 
     // Fullscreen Landscape / Portrait orientation + Lock layout orientation control + Keep Screen On
@@ -1341,6 +1471,17 @@ fun PlayerScreen(
         }
     }
 
+    // Honest empty-stream recovery: if async resolution finishes with zero verified servers,
+    // stop buffering immediately and show recovery actions instead of spinning forever.
+    LaunchedEffect(asyncResolutionCompleted, servers.size, isDisposed, isClosingPlayer) {
+        if (asyncResolutionCompleted && servers.isEmpty() && !isDisposed && !isClosingPlayer) {
+            isBuffering = false
+            if (playbackError == null) {
+                playbackError = "No verified stream found for ${request.media.title} on active providers. Try enabling more providers or switching streaming engine in Settings."
+            }
+        }
+    }
+
     // Smart Failover Watchdog: gives mobile connections 15s to connect or start playing before auto-switching
     LaunchedEffect(activeServer?.id, isEmbedMode, isBuffering, embedVideoDetected, playbackError, embedReloadNonce, asyncResolutionCompleted) {
         val srv = activeServer
@@ -1445,19 +1586,25 @@ fun PlayerScreen(
                     putAll(NxshaNetworkConfig.defaultNxshaHeaders())
                 }
                 put("User-Agent", EmbedStreamExtractor.DEFAULT_MOBILE_USER_AGENT)
-                resolvedHeaders.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) put(k, v) }
+                resolvedHeaders.forEach { (k, v) -> if (k.isNotBlank()) put(k, v) }
             }
 
             if (!resolvedUri.startsWith("file://")) {
                 val httpFactory = ResilientOkHttpDataSource.Factory(initialHeaders = effectiveHeaders)
                 val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-                val mediaSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItemBuilder.build())
+                val isHlsStream = cleanLowerUri.endsWith(".m3u8") ||
+                    cleanLowerUri.contains(".m3u8") ||
+                    server.providerType == StreamProviderType.ADAPTIVE_HLS ||
+                    capturedNativeStream?.isHls == true
+                val mediaSource = if (isHlsStream) {
+                    androidx.media3.exoplayer.hls.HlsMediaSource.Factory(dataSourceFactory)
+                        .createMediaSource(mediaItemBuilder.build())
+                } else {
+                    DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItemBuilder.build())
+                }
                 exoPlayer.setMediaSource(mediaSource)
             } else {
                 exoPlayer.setMediaItem(mediaItemBuilder.build())
-            }
-            if (pendingSeekPositionMs > 0L) {
-                exoPlayer.seekTo(pendingSeekPositionMs)
             }
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
@@ -1467,7 +1614,14 @@ fun PlayerScreen(
                 ExtractedStreamCache.invalidate(streamCacheKey)
                 capturedNativeStream = null
             }
-            tryNextAutoServer(err.localizedMessage ?: "Stream failed to initialize")
+            val msg = err.localizedMessage.orEmpty()
+            val reason = if (msg.contains("429") || msg.contains("Rate limit", ignoreCase = true)) {
+                "Server rate limited (429) · Switching mirror..."
+            } else {
+                msg.ifBlank { "Stream failed to initialize · Switching mirror..." }
+            }
+            autoSwitchNotice = reason
+            tryNextAutoServer(reason)
         }
     }
 
@@ -1517,10 +1671,15 @@ fun PlayerScreen(
                     }
                     val actualDurMs = runCatching { exoPlayer.duration }.getOrDefault(durationMs)
                         .takeIf { it >= 30_000L } ?: durationMs
-                    val fallbackAudioLabel = playbackProvider.resolveTruthfulAudioLabelForMedia(
-                        request.media,
-                        selectedLangCode
-                    )
+                    val serverAudioFallback = activeServer
+                        ?.takeIf { it.providerType != StreamProviderType.WEB_EMBED }
+                        ?.audioPriorityLabel
+                        ?.takeIf { it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true) }
+                    val fallbackAudioLabel = serverAudioFallback
+                        ?: playbackProvider.resolveTruthfulAudioLabelForMedia(
+                            request.media,
+                            selectedLangCode
+                        )
                     qualityOptions = extractVideoQualityOptions(
                         tracks = tracks,
                         player = exoPlayer,
@@ -1536,6 +1695,35 @@ fun PlayerScreen(
                         preferredLangCode = selectedLangCode
                     )
                     val concreteAudioTracks = exoAudioTracks.filterNot { it.isAutoOption }
+                    val currentSrv = activeServer
+                    val streamHasHindiTrack = concreteAudioTracks.any {
+                        it.languageCode.equals(NxshaAudioPolicy.CODE_HINDI, ignoreCase = true) ||
+                            NxshaAudioPolicy.normalizeCode(it.languageLabel) == NxshaAudioPolicy.CODE_HINDI
+                    }
+                    if (autoAudioSelectionEnabled &&
+                        !manualAudioSelected &&
+                        !userManuallySelectedServer &&
+                        selectedLangCode == NxshaAudioPolicy.CODE_HINDI &&
+                        concreteAudioTracks.isNotEmpty() &&
+                        !streamHasHindiTrack &&
+                        currentSrv != null &&
+                        !currentSrv.streamUrl.startsWith("file://")
+                    ) {
+                        val betterHindiServer = servers.firstOrNull { candidate ->
+                            candidate.id != currentSrv.id &&
+                                candidate.id !in failedServerIds &&
+                                candidate.providerType != StreamProviderType.WEB_EMBED &&
+                                StreamDiagnosticsService.resolveServerAudioRank(candidate, NxshaAudioPolicy.CODE_HINDI) == 0
+                        }
+                        if (betterHindiServer != null) {
+                            failedServerIds = failedServerIds + currentSrv.id
+                            capturedNativeStream = null
+                            isBuffering = true
+                            activeServerId = betterHindiServer.id
+                            autoSwitchNotice = "Switching to ${betterHindiServer.name} (Hindi)..."
+                            return
+                        }
+                    }
                     subtitleOptions = extractSubtitleOptions(tracks, exoPlayer)
                     val activeAudio = concreteAudioTracks.firstOrNull { it.isSelected }?.languageLabel
                         ?: exoAudioTracks.firstOrNull { it.isSelected }?.languageLabel.orEmpty()
@@ -1778,10 +1966,29 @@ fun PlayerScreen(
                         }
                     },
                     onDetectedQualityLevels = { heights, activeH, bitrateKbps ->
-                        if (heights.isNotEmpty()) {
-                            embedDetectedHeights = heights.distinct().sorted()
+                        val sortedHeights = heights.distinct().sorted()
+                        if (sortedHeights.isNotEmpty()) {
+                            embedDetectedHeights = sortedHeights
                         }
-                        embedActiveQualityHeight = activeH
+                        val bestHeight = NxshaResolutionPolicy.selectBestHeight(
+                            availableHeights = sortedHeights,
+                            preferredCode = effectiveResolutionCode
+                        )
+                        val chosenHeight = if (
+                            qualityPresetMode != "manual" &&
+                            bestHeight != null &&
+                            bestHeight > 0 &&
+                            bestHeight != activeH
+                        ) {
+                            embedCommandInvoker?.invoke("quality_height:$bestHeight")
+                            bestHeight
+                        } else {
+                            activeH.takeIf { it > 0 } ?: (bestHeight ?: 0)
+                        }
+                        embedActiveQualityHeight = chosenHeight
+                        if (chosenHeight > 0) {
+                            diagnosedVideoHeight = chosenHeight
+                        }
                         if (bitrateKbps > 0) {
                             diagnosedVideoBitrateKbps = bitrateKbps
                         }
@@ -1789,8 +1996,8 @@ fun PlayerScreen(
                             null,
                             null,
                             null,
-                            heights.distinct().sorted().takeIf { it.isNotEmpty() },
-                            activeH.takeIf { it > 0 } ?: diagnosedVideoHeight,
+                            sortedHeights.takeIf { it.isNotEmpty() },
+                            chosenHeight.takeIf { it > 0 } ?: diagnosedVideoHeight,
                             bitrateKbps.takeIf { it > 0 }
                         )
                     },
@@ -1925,7 +2132,7 @@ fun PlayerScreen(
                             showUnlockPill = true
                         },
                         onOpenSettings = { activeSheet = PlayerSheetType.SETTINGS },
-                        onOpenAudioQuality = { activeSheet = PlayerSheetType.AUDIO }
+                        onOpenAudioQuality = { activeSheet = PlayerSheetType.QUALITY }
                     )
                 }
 
@@ -2069,21 +2276,24 @@ fun PlayerScreen(
                                 modifier = Modifier.weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                item {
-                                    PlayerActionChip(
-                                        icon = Icons.Rounded.Audiotrack,
-                                        label = activeAudioLabel,
-                                        highlighted = true,
-                                        onClick = { activeSheet = PlayerSheetType.AUDIO },
-                                        testTag = "embed_audio_button"
-                                    )
+                                if (hasMultipleAudioTracks) {
+                                    item {
+                                        PlayerActionChip(
+                                            icon = Icons.Rounded.GraphicEq,
+                                            label = activeAudioLabel.ifBlank { "Audio" },
+                                            highlighted = true,
+                                            onClick = { activeSheet = PlayerSheetType.AUDIO },
+                                            testTag = "embed_audio_button"
+                                        )
+                                    }
                                 }
                                 item {
                                     PlayerActionChip(
                                         icon = Icons.Rounded.HighQuality,
                                         label = activeQualityShort,
-                                        highlighted = true,
-                                        onClick = { activeSheet = PlayerSheetType.QUALITY },
+                                        highlighted = hasMultipleQualities,
+                                        enabled = hasMultipleQualities,
+                                        onClick = { if (hasMultipleQualities) activeSheet = PlayerSheetType.QUALITY },
                                         testTag = "embed_quality_button"
                                     )
                                 }
@@ -2200,10 +2410,16 @@ fun PlayerScreen(
                 }
             }
         } else {
-            // Native Media3 ExoPlayer View backed by TextureView (prevents SurfaceView black screens in Compose & PiP)
+            // Native Media3 ExoPlayer View backed by TextureView (prevents SurfaceView black screens in Compose & emulator)
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    val inflated = runCatching {
+                        android.view.LayoutInflater.from(ctx)
+                            .inflate(com.example.R.layout.lumtv_texture_player_view, null, false) as PlayerView
+                    }.getOrElse {
+                        PlayerView(ctx)
+                    }
+                    inflated.apply {
                         useController = false
                         player = exoPlayer
                         this.resizeMode = resizeMode
@@ -2343,7 +2559,7 @@ fun PlayerScreen(
                                 showUnlockPill = true
                             },
                             onOpenSettings = { activeSheet = PlayerSheetType.SETTINGS },
-                            onOpenAudioQuality = { activeSheet = PlayerSheetType.AUDIO },
+                            onOpenAudioQuality = { activeSheet = PlayerSheetType.QUALITY },
                             modifier = Modifier.align(Alignment.TopCenter)
                         )
 
@@ -2538,21 +2754,24 @@ fun PlayerScreen(
                                         modifier = Modifier.weight(1f),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        item {
-                                            PlayerActionChip(
-                                                icon = Icons.Rounded.Audiotrack,
-                                                label = activeAudioLabel,
-                                                highlighted = true,
-                                                onClick = { activeSheet = PlayerSheetType.AUDIO },
-                                                testTag = "player_audio_button"
-                                            )
+                                        if (hasMultipleAudioTracks) {
+                                            item {
+                                                PlayerActionChip(
+                                                    icon = Icons.Rounded.GraphicEq,
+                                                    label = activeAudioLabel.ifBlank { "Audio" },
+                                                    highlighted = true,
+                                                    onClick = { activeSheet = PlayerSheetType.AUDIO },
+                                                    testTag = "player_audio_button"
+                                                )
+                                            }
                                         }
                                         item {
                                             PlayerActionChip(
                                                 icon = Icons.Rounded.HighQuality,
                                                 label = activeQualityShort,
-                                                highlighted = true,
-                                                onClick = { activeSheet = PlayerSheetType.QUALITY },
+                                                highlighted = hasMultipleQualities,
+                                                enabled = hasMultipleQualities,
+                                                onClick = { if (hasMultipleQualities) activeSheet = PlayerSheetType.QUALITY },
                                                 testTag = "player_quality_button"
                                             )
                                         }
@@ -2574,8 +2793,8 @@ fun PlayerScreen(
                                         }
                                         item {
                                             PlayerActionChip(
-                                                icon = Icons.Rounded.Dns,
-                                                label = "Streams",
+                                                icon = Icons.Rounded.SwapHoriz,
+                                                label = "Source",
                                                 onClick = { activeSheet = PlayerSheetType.SERVERS },
                                                 testTag = "player_server_priority_button"
                                             )
@@ -2841,7 +3060,7 @@ fun PlayerScreen(
                         text = playbackError.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
-                        maxLines = 2,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(14.dp))
@@ -2994,52 +3213,40 @@ fun PlayerScreen(
                             embedDetectedHeights,
                             embedActiveQualityHeight,
                             diagnosedVideoHeight,
-                            preStreamTracks,
-                            request.media.mediaKey,
-                            selectedQualityCode
+                            selectedQualityCode,
+                            effectiveResolutionCode
                         ) {
                             when {
-                                embedDetectedHeights.isNotEmpty() -> {
+                                embedDetectedHeights.distinct().size > 1 -> {
                                     val sorted = embedDetectedHeights.distinct().sorted()
                                     buildList {
-                                        if (sorted.size > 1) {
-                                            add(
-                                                Triple(
-                                                    "auto",
-                                                    "Auto",
-                                                    embedActiveQualityHeight == 0
-                                                )
+                                        add(
+                                            Triple(
+                                                "auto",
+                                                "Auto",
+                                                embedActiveQualityHeight == 0
                                             )
-                                        }
+                                        )
                                         sorted.forEach { h ->
                                             val tag = if (h >= 2160) "4K" else "${h}p"
                                             add(
                                                 Triple(
                                                     "h_$h",
                                                     tag,
-                                                    embedActiveQualityHeight == h || (sorted.size == 1)
+                                                    embedActiveQualityHeight == h
                                                 )
                                             )
                                         }
                                     }
                                 }
-                                diagnosedVideoHeight > 0 -> {
-                                    val tag = if (diagnosedVideoHeight >= 2160) "4K" else "${diagnosedVideoHeight}p"
-                                    listOf(Triple("fixed_$diagnosedVideoHeight", tag, true))
-                                }
-                                preStreamTracks.mediaKey == request.media.mediaKey &&
-                                    preStreamTracks.availableQualityOptions.isNotEmpty() -> {
-                                    preStreamTracks.availableQualityOptions.mapIndexed { idx, (code, label) ->
-                                        Triple(
-                                            code,
-                                            label,
-                                            code.equals(selectedQualityCode ?: "auto", ignoreCase = true) ||
-                                                (preStreamTracks.availableQualityOptions.size == 1 && idx == 0)
-                                        )
-                                    }
-                                }
                                 else -> {
-                                    listOf(Triple("auto", "Auto", true))
+                                    val curCode = (selectedQualityCode ?: effectiveResolutionCode).lowercase(Locale.US)
+                                    listOf(
+                                        Triple("auto", "Auto (Best Available)", curCode == "auto"),
+                                        Triple("h_480", "480p", curCode.contains("480") || (curCode != "auto" && !curCode.contains("720") && !curCode.contains("1080") && !curCode.contains("2160"))),
+                                        Triple("h_720", "720p HD", curCode.contains("720")),
+                                        Triple("h_1080", "1080p Full HD", curCode.contains("1080"))
+                                    )
                                 }
                             }
                         }
@@ -3052,16 +3259,18 @@ fun PlayerScreen(
                                 embedQualRows.getOrNull(idx)?.let { (key, label, _) ->
                                     when {
                                         key == "auto" -> {
+                                            qualityPresetMode = "auto_saver"
                                             embedActiveQualityHeight = 0
                                             selectedQualityCode = "auto"
                                             onSelectStreamQuality("auto")
                                             embedCommandInvoker?.invoke("quality_auto")
                                             emitLiveTracksSync(null, null, null, null, 0, null)
-                                            autoSwitchNotice = "Auto · $activeAudioLabel"
+                                            autoSwitchNotice = "Auto · ${activeAudioLabel.ifBlank { "Hindi Priority" }}"
                                         }
                                         key.startsWith("h_") -> {
                                             val h = key.removePrefix("h_").toIntOrNull() ?: 0
                                             if (h > 0) {
+                                                qualityPresetMode = "manual"
                                                 embedActiveQualityHeight = h
                                                 diagnosedVideoHeight = h
                                                 val code = if (h >= 2160) "2160p" else "${h}p"
@@ -3069,7 +3278,7 @@ fun PlayerScreen(
                                                 onSelectStreamQuality(code)
                                                 embedCommandInvoker?.invoke("quality_height:$h")
                                                 emitLiveTracksSync(null, null, null, null, h, null)
-                                                autoSwitchNotice = "${playbackProvider.resolveQualityShortTag(code)} · $activeAudioLabel"
+                                                autoSwitchNotice = "${playbackProvider.resolveQualityShortTag(code)} · ${activeAudioLabel.ifBlank { "Hindi Priority" }}"
                                             }
                                         }
                                         key.startsWith("fixed_") -> {
@@ -3080,16 +3289,18 @@ fun PlayerScreen(
                                             onSelectStreamQuality(key)
                                             val h = key.filter { it.isDigit() }.toIntOrNull() ?: 0
                                             if (h > 0) {
+                                                qualityPresetMode = "manual"
                                                 embedActiveQualityHeight = h
                                                 diagnosedVideoHeight = h
                                                 embedCommandInvoker?.invoke("quality_height:$h")
                                                 emitLiveTracksSync(null, null, null, null, h, null)
                                             } else {
+                                                qualityPresetMode = "auto_saver"
                                                 embedActiveQualityHeight = 0
                                                 embedCommandInvoker?.invoke("quality_auto")
                                                 emitLiveTracksSync(null, null, null, null, 0, null)
                                             }
-                                            autoSwitchNotice = "$label · $activeAudioLabel"
+                                            autoSwitchNotice = "$label · ${activeAudioLabel.ifBlank { "Hindi Priority" }}"
                                         }
                                     }
                                 }
@@ -3100,23 +3311,24 @@ fun PlayerScreen(
                         val directQualityServers = remember(servers, activeServer?.audioPriorityLabel) {
                             val activeAudio = activeServer?.audioPriorityLabel.orEmpty()
                             val matchingAudioDirect = servers.filter {
-                                it.providerType == StreamProviderType.DIRECT_MP4 &&
+                                it.providerType != StreamProviderType.WEB_EMBED &&
                                     !it.streamUrl.startsWith("file://") &&
                                     it.resolutionLabel.isNotBlank() &&
-                                    it.resolutionLabel != "auto" &&
+                                    !it.resolutionLabel.equals("auto", ignoreCase = true) &&
                                     (activeAudio.isBlank() || it.audioPriorityLabel.equals(activeAudio, ignoreCase = true))
                             }.distinctBy { it.resolutionLabel.lowercase(Locale.US) }
                             matchingAudioDirect.ifEmpty {
                                 servers.filter {
-                                    it.providerType == StreamProviderType.DIRECT_MP4 &&
+                                    it.providerType != StreamProviderType.WEB_EMBED &&
                                         !it.streamUrl.startsWith("file://") &&
                                         it.resolutionLabel.isNotBlank() &&
-                                        it.resolutionLabel != "auto"
+                                        !it.resolutionLabel.equals("auto", ignoreCase = true)
                                 }.distinctBy { it.resolutionLabel.lowercase(Locale.US) }
                             }
                         }
+                        val exoHasMultiQuality = qualityOptions.count { it.id != "auto_saver" } > 1
 
-                        if (directQualityServers.isNotEmpty()) {
+                        if (!exoHasMultiQuality && directQualityServers.size > 1) {
                             val directRows = directQualityServers.map { srv ->
                                 val resTag = if (srv.resolutionLabel == "2160p") "4K" else srv.resolutionLabel
                                 val sizeNote = srv.statusNote?.takeIf { it.isNotBlank() && it != "Direct Stream" }
@@ -3222,98 +3434,99 @@ fun PlayerScreen(
                         val canTryNextServerForHindi = selectedLangCode == NxshaAudioPolicy.CODE_HINDI &&
                             servers.size > 1 &&
                             audioTrackStatus != AudioTrackStatus.HINDI_SELECTED
-                        if (embedDetectedAudioTracks.isNotEmpty()) {
-                            val activeIdx = embedActiveAudioIndex.takeIf { it >= 0 }
-                                ?: embedDetectedAudioTracks.first().first
-                            val embedItems = embedDetectedAudioTracks.map { (trackIdx, rawLabel) ->
-                                val code = playbackProvider.mapLanguageNameToCode(rawLabel)
-                                val friendly = playbackProvider.resolveAudioTrackLabel(code)
-                                val displayName = if (rawLabel.equals(code, ignoreCase = true) && friendly.isNotBlank()) {
-                                    friendly
-                                } else {
-                                    rawLabel
+                        val embedItems = remember(embedDetectedAudioTracks, embedActiveAudioIndex, selectedLangCode) {
+                            if (embedDetectedAudioTracks.isNotEmpty()) {
+                                val activeIdx = embedActiveAudioIndex.takeIf { it >= 0 }
+                                    ?: embedDetectedAudioTracks.first().first
+                                embedDetectedAudioTracks.map { (trackIdx, rawLabel) ->
+                                    val code = playbackProvider.mapLanguageNameToCode(rawLabel)
+                                    val friendly = playbackProvider.resolveAudioTrackLabel(code)
+                                    val displayName = if (rawLabel.equals(code, ignoreCase = true) && friendly.isNotBlank()) {
+                                        friendly
+                                    } else {
+                                        rawLabel
+                                    }
+                                    ExoAudioTrackItem(
+                                        id = "embed_$trackIdx",
+                                        languageCode = code,
+                                        languageLabel = displayName,
+                                        secondaryDetail = "",
+                                        badgeTag = "",
+                                        isSelected = trackIdx == activeIdx,
+                                        trackIndex = trackIdx
+                                    )
                                 }
-                                ExoAudioTrackItem(
-                                    id = "embed_$trackIdx",
-                                    languageCode = code,
-                                    languageLabel = displayName,
-                                    secondaryDetail = "",
-                                    badgeTag = "",
-                                    isSelected = trackIdx == activeIdx,
-                                    trackIndex = trackIdx
+                            } else {
+                                val cur = NxshaAudioPolicy.normalizeCode(selectedLangCode)
+                                listOf(
+                                    ExoAudioTrackItem(
+                                        id = "embed_lang_hi",
+                                        languageCode = NxshaAudioPolicy.CODE_HINDI,
+                                        languageLabel = "Hindi (Auto → English Fallback)",
+                                        secondaryDetail = "Prefers Hindi audio, falls back to English",
+                                        badgeTag = "HINDI",
+                                        isSelected = cur == NxshaAudioPolicy.CODE_HINDI,
+                                        trackIndex = 0
+                                    ),
+                                    ExoAudioTrackItem(
+                                        id = "embed_lang_en",
+                                        languageCode = NxshaAudioPolicy.CODE_ENG,
+                                        languageLabel = "English",
+                                        secondaryDetail = "English audio stream",
+                                        badgeTag = "ENG",
+                                        isSelected = cur == NxshaAudioPolicy.CODE_ENG,
+                                        trackIndex = 1
+                                    ),
+                                    ExoAudioTrackItem(
+                                        id = "embed_lang_default",
+                                        languageCode = NxshaAudioPolicy.CODE_DEFAULT,
+                                        languageLabel = "Original Audio",
+                                        secondaryDetail = "Source default audio track",
+                                        badgeTag = "ORIG",
+                                        isSelected = cur == NxshaAudioPolicy.CODE_DEFAULT,
+                                        trackIndex = 2
+                                    )
                                 )
                             }
-                            ExoAudioTrackBottomSheet(
-                                title = "Audio",
-                                subtitle = audioTrackStatus.displayLabel,
-                                tracks = embedItems,
-                                showSearchHindiNextServer = canTryNextServerForHindi,
-                                onSelectTrack = { chosen ->
-                                    manualAudioSelected = true
-                                    embedActiveAudioIndex = chosen.trackIndex
-                                    diagnosedAudioTrack = chosen.languageLabel
-                                    selectedLangCode = chosen.languageCode
-                                    onSelectAudioLanguage(chosen.languageCode)
-                                    embedCommandInvoker?.invoke("audio_index:${chosen.trackIndex}")
-                                    val pairs = embedItems.map { it.languageCode to it.languageLabel }
-                                    emitLiveTracksSync(pairs, chosen.languageLabel, chosen.languageCode, null, null, null)
-                                    autoSwitchNotice = "Audio: ${chosen.languageLabel}"
-                                    activeSheet = null
-                                },
-                                onSearchHindiNextServer = {
-                                    tryNextAutoServer("Trying next server for Hindi audio...")
-                                    activeSheet = null
-                                },
-                                onDismiss = { activeSheet = null }
-                            )
-                        } else {
-                            val backupAudioOptions = remember(preStreamTracks, request.media) {
-                                val merged = linkedMapOf<String, String>()
-                                PlaybackProvider.SUPPORTED_LANGUAGES.forEach { (c, l) -> merged[c] = l }
-                                preStreamTracks.takeIf { it.mediaKey == request.media.mediaKey }
-                                    ?.availableAudioOptions
-                                    ?.filterNot { (_, lbl) -> NxshaAudioPolicy.isSubtitleOrCaptionLabel(lbl) }
-                                    ?.forEach { (c, l) -> merged.putIfAbsent(NxshaAudioPolicy.normalizeCode(c), l) }
-                                merged.entries.map { it.key to it.value }
-                            }
-                            val embedItems = backupAudioOptions.map { (code, name) ->
-                                ExoAudioTrackItem(
-                                    id = "pref_$code",
-                                    languageCode = code,
-                                    languageLabel = name,
-                                    secondaryDetail = "",
-                                    badgeTag = "",
-                                    isSelected = code.equals(selectedLangCode, ignoreCase = true)
-                                )
-                            }
-                            ExoAudioTrackBottomSheet(
-                                title = "Audio",
-                                subtitle = audioTrackStatus.displayLabel,
-                                tracks = embedItems,
-                                showSearchHindiNextServer = canTryNextServerForHindi,
-                                onSelectTrack = { chosen ->
-                                    val changed = !chosen.languageCode.equals(selectedLangCode, ignoreCase = true)
-                                    manualAudioSelected = true
-                                    selectedLangCode = chosen.languageCode
-                                    onSelectAudioLanguage(chosen.languageCode)
+                        }
+                        ExoAudioTrackBottomSheet(
+                            title = "Audio",
+                            subtitle = audioTrackStatus.displayLabel,
+                            tracks = embedItems,
+                            showSearchHindiNextServer = canTryNextServerForHindi,
+                            onSelectTrack = { chosen ->
+                                manualAudioSelected = true
+                                embedActiveAudioIndex = chosen.trackIndex
+                                diagnosedAudioTrack = chosen.languageLabel
+                                val prevLang = selectedLangCode
+                                selectedLangCode = chosen.languageCode
+                                onSelectAudioLanguage(chosen.languageCode)
+                                if (chosen.id.startsWith("embed_lang_")) {
                                     embedCommandInvoker?.invoke("audio:${chosen.languageCode}")
-                                    if (changed) {
-                                        pendingSeekPositionMs = currentPositionMs
+                                    if (!prevLang.equals(chosen.languageCode, ignoreCase = true)) {
                                         embedReloadNonce++
                                     }
-                                    autoSwitchNotice = "Audio: ${chosen.languageLabel}"
-                                    activeSheet = null
-                                },
-                                onSearchHindiNextServer = {
-                                    tryNextAutoServer("Trying next server for Hindi audio...")
-                                    activeSheet = null
-                                },
-                                onDismiss = { activeSheet = null }
-                            )
-                        }
+                                } else {
+                                    embedCommandInvoker?.invoke("audio_index:${chosen.trackIndex}")
+                                }
+                                val pairs = embedItems.map { it.languageCode to it.languageLabel }
+                                emitLiveTracksSync(pairs, chosen.languageLabel, chosen.languageCode, null, null, null)
+                                autoSwitchNotice = "Audio: ${chosen.languageLabel}"
+                                activeSheet = null
+                            },
+                            onSearchHindiNextServer = {
+                                tryNextAutoServer("Trying next server for Hindi audio...")
+                                activeSheet = null
+                            },
+                            onDismiss = { activeSheet = null }
+                        )
                     } else {
-                        val fallbackAudioLabel = remember(request.media, selectedLangCode) {
-                            playbackProvider.resolveTruthfulAudioLabelForMedia(request.media, selectedLangCode)
+                        val fallbackAudioLabel = remember(request.media, selectedLangCode, activeServer?.id) {
+                            activeServer
+                                ?.takeIf { it.providerType != StreamProviderType.WEB_EMBED }
+                                ?.audioPriorityLabel
+                                ?.takeIf { it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true) }
+                                ?: playbackProvider.resolveTruthfulAudioLabelForMedia(request.media, selectedLangCode)
                         }
                         val baseExoTracks = remember(exoAudioTracks, exoPlayer.currentTracks, fallbackAudioLabel, selectedLangCode) {
                             exoAudioTracks.ifEmpty {
@@ -3329,9 +3542,17 @@ fun PlayerScreen(
                         val directAudioServersByLang = remember(servers) {
                             servers.filter {
                                 it.providerType != StreamProviderType.WEB_EMBED &&
-                                    !it.streamUrl.startsWith("file://")
-                            }.groupBy {
-                                playbackProvider.mapLanguageNameToCode(it.audioPriorityLabel)
+                                    !it.streamUrl.startsWith("file://") &&
+                                    it.audioPriorityLabel.isNotBlank() &&
+                                    !it.audioPriorityLabel.equals("Default Audio", ignoreCase = true) &&
+                                    !it.audioPriorityLabel.equals("Original Audio", ignoreCase = true)
+                            }.groupBy { srv ->
+                                val mapped = playbackProvider.mapLanguageNameToCode(srv.audioPriorityLabel)
+                                if (mapped == NxshaAudioPolicy.CODE_DEFAULT) {
+                                    srv.audioPriorityLabel.trim().lowercase(Locale.US)
+                                } else {
+                                    mapped
+                                }
                             }
                         }
                         val sheetTracks = remember(baseExoTracks, directAudioServersByLang, selectedLangCode, activeServer?.id) {
@@ -3532,34 +3753,84 @@ fun PlayerScreen(
                 }
 
                 PlayerSheetType.SERVERS -> {
+                    val usableSources = remember(servers, failedServerIds, vegaRuntimeHealth) {
+                        val tracker = VegaProviderHealthTracker.shared
+                        servers.filterNot { srv ->
+                            srv.id in failedServerIds ||
+                                tracker.isUrlOrProviderUnavailable(srv.streamUrl, srv.repoId)
+                        }
+                    }
+                    val unavailableServerEntries = remember(baseResolvedServers, failedServerIds, unavailableProviders, vegaRuntimeHealth) {
+                        val list = mutableListOf<UnavailableSourceEntry>()
+                        baseResolvedServers.filter { it.id in failedServerIds }.forEach { srv ->
+                            list.add(
+                                UnavailableSourceEntry(
+                                    id = srv.id,
+                                    providerId = VegaProviderIds.extractVegaValue(srv.repoId),
+                                    providerName = srv.name,
+                                    reason = "Playback failed on this source",
+                                    url = srv.streamUrl
+                                )
+                            )
+                        }
+                        unavailableProviders.forEach { list.add(it) }
+                        list.distinctBy { "${it.providerId}|${it.id}" }
+                    }
                     PlayerServerPrioritySheet(
-                        servers = servers,
+                        servers = usableSources,
+                        unavailableEntries = unavailableServerEntries,
                         serverProbes = serverProbes,
                         isProbing = isProbingServers,
-                        selectedIndex = safeServerIndex,
+                        activeServerId = activeServer?.id,
                         activeLangLabel = activeAudioLabel,
                         activeQualityLabel = activeQualityShort,
                         onReprobeAll = { probeTriggerNonce++ },
+                        onRetryUnavailable = { entry ->
+                            failedServerIds = failedServerIds - entry.id
+                            onRetryUnavailableProvider(entry.providerId)
+                            probeTriggerNonce++
+                        },
                         onSelectAutoFastest = {
                             activeServerPriority = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST
                             onSelectServerPriority(PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST)
                             failedServerIds = emptySet()
                             capturedNativeStream = null
                             embedVideoDetected = false
-                            activeServerId = servers.firstOrNull()?.id
+                            val nextBest = usableSources.firstOrNull() ?: servers.firstOrNull()
+                            if (nextBest != null && nextBest.id != activeServer?.id) {
+                                if (!isEmbedMode && !isDisposed) {
+                                    val livePos = runCatching { exoPlayer.currentPosition }.getOrDefault(currentPositionMs)
+                                    if (livePos > 1500L) pendingSeekPositionMs = livePos
+                                } else if (currentPositionMs > 1500L) {
+                                    pendingSeekPositionMs = currentPositionMs
+                                }
+                                activeServerId = nextBest.id
+                            }
                             autoFailoverAttempts = 0
                             playbackError = null
                             isBuffering = true
                             probeTriggerNonce++
-                            autoSwitchNotice = "Auto-selected fastest stream"
+                            autoSwitchNotice = "Auto-selected best source"
                             activeSheet = null
                         },
                         onDismiss = { activeSheet = null },
-                        onSelectIndex = { idx ->
-                            val picked = servers.getOrNull(idx)
-                            if (picked != null && picked.id != activeServer?.id) {
+                        onSelectServer = { picked ->
+                            if (picked.id != activeServer?.id) {
                                 if (!isEmbedMode && !isDisposed) {
-                                    pendingSeekPositionMs = runCatching { exoPlayer.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
+                                    val livePos = runCatching { exoPlayer.currentPosition }.getOrDefault(currentPositionMs)
+                                    if (livePos > 1500L) pendingSeekPositionMs = livePos
+                                } else if (currentPositionMs > 1500L) {
+                                    pendingSeekPositionMs = currentPositionMs
+                                }
+                                // Adjust quality if new provider does not support previous manual quality
+                                val prevQual = selectedQualityCode
+                                if (!prevQual.isNullOrBlank() &&
+                                    !prevQual.equals("auto", ignoreCase = true) &&
+                                    picked.availableQualities.isNotEmpty() &&
+                                    picked.availableQualities.none { it.equals(prevQual, ignoreCase = true) }
+                                ) {
+                                    selectedQualityCode = "auto"
+                                    qualityPresetMode = "auto_saver"
                                 }
                                 failedServerIds = emptySet()
                                 autoFailoverAttempts = 0
@@ -3570,6 +3841,9 @@ fun PlayerScreen(
                                 diagnosedVideoWidth = 0
                                 diagnosedVideoHeight = 0
                                 diagnosedAudioTrack = ""
+                                diagnosedAudioTrackCount = 0
+                                embedDetectedAudioTracks = emptyList()
+                                embedDetectedHeights = emptyList()
                                 userManuallySelectedServer = true
                                 activeServerId = picked.id
                                 autoSwitchNotice = "Switched to ${picked.name}"
@@ -3586,8 +3860,10 @@ fun PlayerScreen(
                         serverProbes = serverProbes,
                         isProbing = isProbingServers,
                         isStreamMuted = isStreamMuted,
-                        diagnosedAudioLabel = activeAudioLabel,
+                        diagnosedAudioLabel = activeAudioLabel.ifBlank { "Single Track" },
                         diagnosedResolutionLabel = activeQualityShort,
+                        showAudioChange = hasMultipleAudioTracks,
+                        showQualityChange = hasMultipleQualities,
                         onUnmute = {
                             isStreamMuted = false
                             embedCommandInvoker?.invoke("unmute")
@@ -3690,13 +3966,14 @@ fun PlayerScreen(
 }
 
 @OptIn(UnstableApi::class)
-private fun buildDataSaverHindiParameters(
+internal fun buildDataSaverHindiParameters(
     base: androidx.media3.common.TrackSelectionParameters,
     preferredLang: String,
     targetResolutionCode: String = PlaybackProvider.DEFAULT_QUALITY_CODE,
     dataSaverMode: Boolean,
     subtitlesOff: Boolean = true
 ): androidx.media3.common.TrackSelectionParameters {
+    val normalizedPref = NxshaAudioPolicy.normalizeCode(preferredLang)
     val priorityLangs = if (
         preferredLang.equals("default", ignoreCase = true) ||
         preferredLang.equals("orig", ignoreCase = true)
@@ -3704,11 +3981,28 @@ private fun buildDataSaverHindiParameters(
         emptyArray()
     } else {
         buildList {
-            if (preferredLang.isNotBlank() && preferredLang != "auto") add(preferredLang)
-            add("hi")
-            add("hin")
-            add("en")
-            add("eng")
+            if (normalizedPref == NxshaAudioPolicy.CODE_ENG) {
+                add("en")
+                add("eng")
+                add("en-US")
+                add("en-GB")
+                add("en-IN")
+                add("hi")
+                add("hin")
+                add("hi-IN")
+                add("hnd")
+            } else {
+                if (preferredLang.isNotBlank() && preferredLang != "auto") add(preferredLang)
+                add("hi")
+                add("hin")
+                add("hi-IN")
+                add("hnd")
+                add("en")
+                add("eng")
+                add("en-US")
+                add("en-GB")
+                add("en-IN")
+            }
         }.distinct().toTypedArray()
     }
 
@@ -3772,48 +4066,103 @@ private fun buildDataSaverHindiParameters(
 }
 
 @OptIn(UnstableApi::class)
-private fun applyPreferredAudioCascade(
+internal fun applyPreferredAudioCascade(
     tracks: Tracks,
     trackSelector: DefaultTrackSelector,
     preferredLang: String
-) {
+): String? {
+    val rawPref = preferredLang.trim().lowercase(Locale.US)
+    if (rawPref == "default" || rawPref == "orig") return null
     val normalizedPref = NxshaAudioPolicy.normalizeCode(preferredLang)
-    if (normalizedPref == NxshaAudioPolicy.CODE_DEFAULT) return
+        .takeIf { it != NxshaAudioPolicy.CODE_DEFAULT }
+        ?: NxshaAudioPolicy.CODE_HINDI
     val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-    if (audioGroups.isEmpty()) return
+    if (audioGroups.isEmpty()) return null
 
-    val candidates = mutableListOf<Triple<TrackGroup, Int, Int>>() // group, index, priority (lower = better)
+    data class AudioTrackCandidate(
+        val group: TrackGroup,
+        val trackIndex: Int,
+        val resolvedLangCode: String,
+        val priority: Int,
+        val isCommentary: Boolean,
+        val channelCount: Int,
+        val bitrate: Int
+    )
+
+    val candidates = mutableListOf<AudioTrackCandidate>()
     audioGroups.forEach { group ->
         for (i in 0 until group.length) {
             if (!group.isTrackSupported(i)) continue
             val fmt = group.getTrackFormat(i)
-            val lang = fmt.language.orEmpty().lowercase(Locale.US)
-            val label = fmt.label.orEmpty().lowercase(Locale.US)
+            val lang = fmt.language.orEmpty().trim().lowercase(Locale.US)
+            val label = fmt.label.orEmpty().trim().lowercase(Locale.US)
+            val idTag = fmt.id.orEmpty().trim().lowercase(Locale.US)
             if (NxshaAudioPolicy.isSubtitleOrCaptionLabel(label)) continue
-            val isHindi = lang == "hi" || lang == "hin" || lang.startsWith("hi-") || label.contains("hindi")
-            val isEnglish = lang == "en" || lang == "eng" || lang.startsWith("en-") || label.contains("english")
-            val matchesPreferred = normalizedPref.isNotBlank() &&
-                (lang == normalizedPref || lang.startsWith("$normalizedPref-"))
 
+            val combined = "$lang $label $idTag"
+            val normalizedTrackCode = NxshaAudioPolicy.normalizeCode(combined)
+            val isHindi = normalizedTrackCode == NxshaAudioPolicy.CODE_HINDI ||
+                lang == "hi" || lang == "hin" || lang == "hnd" || lang.startsWith("hi-")
+            val isEnglish = normalizedTrackCode == NxshaAudioPolicy.CODE_ENG ||
+                lang == "en" || lang == "eng" || lang.startsWith("en-")
+            val matchesPreferred = when (normalizedPref) {
+                NxshaAudioPolicy.CODE_HINDI -> isHindi
+                NxshaAudioPolicy.CODE_ENG -> isEnglish
+                else -> lang == rawPref || lang.startsWith("$rawPref-") || label.contains(rawPref)
+            }
+
+            // Cascade sequence:
+            // When preferred is Hindi ('hi'): 0 = Hindi, 2 = English fallback, 4 = Other/Unlabeled
+            // When preferred is English ('en'): 0 = English, 1 = Hindi fallback, 4 = Other/Unlabeled
             val priority = when {
-                normalizedPref == "hi" && isHindi -> 0
-                matchesPreferred -> 1
-                isHindi -> 2
-                isEnglish -> 3
+                matchesPreferred -> 0
+                isHindi -> 1
+                isEnglish -> 2
                 else -> 4
             }
-            candidates.add(Triple(group.mediaTrackGroup, i, priority))
+            val resolvedCode = when {
+                isHindi -> NxshaAudioPolicy.CODE_HINDI
+                isEnglish -> NxshaAudioPolicy.CODE_ENG
+                normalizedTrackCode != NxshaAudioPolicy.CODE_DEFAULT -> normalizedTrackCode
+                else -> lang.ifBlank { NxshaAudioPolicy.CODE_DEFAULT }
+            }
+            val isCommentary = (fmt.roleFlags and C.ROLE_FLAG_COMMENTARY) != 0 ||
+                label.contains("commentary") ||
+                label.contains("descriptive")
+            candidates.add(
+                AudioTrackCandidate(
+                    group = group.mediaTrackGroup,
+                    trackIndex = i,
+                    resolvedLangCode = resolvedCode,
+                    priority = priority,
+                    isCommentary = isCommentary,
+                    channelCount = fmt.channelCount.coerceAtLeast(0),
+                    bitrate = fmt.bitrate.coerceAtLeast(0)
+                )
+            )
         }
     }
 
-    val best = candidates.minByOrNull { it.third } ?: return
-    val currentOverride = trackSelector.parameters.overrides[best.first]
-    if (currentOverride?.trackIndices?.contains(best.second) == true) return
+    val best = candidates
+        .filter { it.priority < 4 }
+        .minWithOrNull(
+            compareBy<AudioTrackCandidate> { it.priority }
+                .thenBy { if (it.isCommentary) 1 else 0 }
+                .thenByDescending { it.channelCount }
+                .thenByDescending { it.bitrate }
+        ) ?: return null
+
+    val currentOverride = trackSelector.parameters.overrides[best.group]
+    if (currentOverride?.trackIndices?.contains(best.trackIndex) == true) {
+        return best.resolvedLangCode
+    }
 
     trackSelector.setParameters(
         trackSelector.buildUponParameters()
-            .setOverrideForType(TrackSelectionOverride(best.first, best.second))
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setOverrideForType(TrackSelectionOverride(best.group, best.trackIndex))
     )
+    return best.resolvedLangCode
 }
 
 @Composable
@@ -3872,21 +4221,27 @@ private fun PlayerTopBar(
                             maxLines = 1
                         )
                     }
-                    Surface(
-                        onClick = onOpenAudioQuality,
-                        shape = CircleShape,
-                        color = LumGold.copy(alpha = 0.20f),
-                        border = BorderStroke(0.8.dp, LumGold.copy(alpha = 0.55f)),
-                        modifier = Modifier.testTag("player_live_audio_quality_pill")
-                    ) {
-                        Text(
-                            text = "$activeAudioLabel · $activeQualityLabel",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = LumYellow,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+                    val metaPillText = listOfNotNull(
+                        activeAudioLabel.takeIf { it.isNotBlank() },
+                        activeQualityLabel.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
+                    if (metaPillText.isNotBlank()) {
+                        Surface(
+                            onClick = onOpenAudioQuality,
+                            shape = CircleShape,
+                            color = LumGold.copy(alpha = 0.20f),
+                            border = BorderStroke(0.8.dp, LumGold.copy(alpha = 0.55f)),
+                            modifier = Modifier.testTag("player_live_audio_quality_pill")
+                        ) {
+                            Text(
+                                text = metaPillText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = LumYellow,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -4074,23 +4429,6 @@ private fun PlayerSettingsSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    onClick = onOpenAudio,
-                    shape = RoundedCornerShape(12.dp),
-                    color = CardSurface,
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Rounded.Audiotrack, contentDescription = null, tint = LumGold, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Audio Track", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                    }
-                }
-                Surface(
                     onClick = onOpenServers,
                     shape = RoundedCornerShape(12.dp),
                     color = CardSurface,
@@ -4135,11 +4473,13 @@ private fun PlayerActionChip(
     icon: ImageVector,
     label: String,
     highlighted: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     testTag: String
 ) {
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = CircleShape,
         color = if (highlighted) LumGold.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.14f),
         border = BorderStroke(
@@ -4253,16 +4593,20 @@ private fun PlayerSelectionSheet(
 @Composable
 private fun PlayerServerPrioritySheet(
     servers: List<PlaybackServer>,
+    unavailableEntries: List<UnavailableSourceEntry> = emptyList(),
     serverProbes: Map<String, ServerProbeResult> = emptyMap(),
     isProbing: Boolean = false,
-    selectedIndex: Int,
+    activeServerId: String? = null,
     activeLangLabel: String,
     activeQualityLabel: String,
     onReprobeAll: () -> Unit = {},
+    onRetryUnavailable: (UnavailableSourceEntry) -> Unit = {},
     onSelectAutoFastest: () -> Unit,
     onDismiss: () -> Unit,
-    onSelectIndex: (Int) -> Unit
+    onSelectServer: (PlaybackServer) -> Unit
 ) {
+    var showUnavailable by remember { mutableStateOf(false) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = DeepSurface,
@@ -4280,16 +4624,22 @@ private fun PlayerServerPrioritySheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Switch Stream",
+                        text = "Change Source",
                         style = MaterialTheme.typography.titleLarge,
                         color = TextPrimary
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "$activeLangLabel · $activeQualityLabel",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LumYellow
-                    )
+                    val activeSummary = listOfNotNull(
+                        activeLangLabel.takeIf { it.isNotBlank() },
+                        activeQualityLabel.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
+                    if (activeSummary.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = activeSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LumYellow
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onReprobeAll,
@@ -4304,7 +4654,7 @@ private fun PlayerServerPrioritySheet(
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh streams",
+                            contentDescription = "Refresh sources",
                             tint = LumGold
                         )
                     }
@@ -4320,7 +4670,7 @@ private fun PlayerServerPrioritySheet(
                     .testTag("server_auto_fastest_button")
             ) {
                 Text(
-                    text = "Auto · Fastest Buffer-Free Stream",
+                    text = "Auto · Best Available Source",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
                 )
             }
@@ -4329,58 +4679,259 @@ private fun PlayerServerPrioritySheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(servers) { index, srv ->
-                    val selected = index == selectedIndex
-                    val probe = serverProbes[srv.id]
-                    val (statusText, statusColor) = when (probe?.status) {
-                        ServerHealthStatus.ONLINE -> "Fast · ${probe.latencyMs}ms" to SuccessGreen
-                        ServerHealthStatus.SLOW -> "Normal · ${probe.latencyMs}ms" to LumAmber
-                        ServerHealthStatus.OFFLINE -> "Busy" to ErrorCrimson
-                        else -> "Ready" to LumYellow
+                if (servers.isEmpty()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardSurface,
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No healthy sources currently available. Check unavailable sources below or retry.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
                     }
-                    Surface(
-                        onClick = { onSelectIndex(index) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) LumGold.copy(alpha = 0.20f) else CardSurface,
-                        border = BorderStroke(1.dp, if (selected) LumGold else SubtleBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                } else {
+                    itemsIndexed(servers, key = { _, srv -> srv.id }) { index, srv ->
+                        val selected = srv.id == activeServerId
+                        val probe = serverProbes[srv.id]
+                        val (statusText, statusColor) = when (probe?.status) {
+                            ServerHealthStatus.ONLINE -> "Fast · ${probe.latencyMs}ms" to SuccessGreen
+                            ServerHealthStatus.SLOW -> "Steady · ${probe.latencyMs}ms" to LumAmber
+                            ServerHealthStatus.OFFLINE -> "Slow" to ErrorCrimson
+                            else -> "Ready" to LumYellow
+                        }
+                        val realAudios = srv.supportedLanguages
+                            .filter { it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true) }
+                            .ifEmpty {
+                                listOfNotNull(
+                                    srv.audioPriorityLabel.takeIf {
+                                        it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true)
+                                    }
+                                )
+                            }
+                            .distinct()
+                        val realQualities = srv.availableQualities
+                            .filter { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+                            .ifEmpty {
+                                listOfNotNull(
+                                    srv.resolutionLabel.takeIf {
+                                        it.isNotBlank() && !it.equals("auto", ignoreCase = true)
+                                    }
+                                )
+                            }
+                            .distinct()
+                        val providerLabel = srv.providerGroup.takeIf {
+                            it.isNotBlank() && !it.equals("Auto", ignoreCase = true) && !srv.name.contains(it, ignoreCase = true)
+                        }
+
+                        Surface(
+                            onClick = { onSelectServer(srv) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) LumGold.copy(alpha = 0.18f) else CardSurface,
+                            border = BorderStroke(1.dp, if (selected) LumGold else SubtleBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("source_picker_item_$index")
                         ) {
                             Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = "Stream ${index + 1}",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = TextPrimary,
-                                    maxLines = 1
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = statusColor.copy(alpha = 0.16f)
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = statusText,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = statusColor,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = srv.name.ifBlank { "Source ${index + 1}" },
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = statusColor.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = statusText,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = statusColor,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (providerLabel != null) {
+                                        Text(
+                                            text = providerLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (realAudios.isNotEmpty() || realQualities.isNotEmpty()) {
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            itemsIndexed(realAudios) { _, audio ->
+                                                val isHindi = audio.contains("hindi", ignoreCase = true)
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = if (isHindi) LumGold.copy(alpha = 0.18f) else ElevatedSurface,
+                                                    border = BorderStroke(
+                                                        0.75.dp,
+                                                        if (isHindi) LumGold.copy(alpha = 0.48f) else SubtleBorder
+                                                    )
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.GraphicEq,
+                                                            contentDescription = null,
+                                                            tint = if (isHindi) LumGold else TextSecondary,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Text(
+                                                            text = audio,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = if (isHindi) LumGold else TextPrimary
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            itemsIndexed(realQualities) { _, quality ->
+                                                val isHdPlus = quality.contains("1080", ignoreCase = true) ||
+                                                    quality.contains("4k", ignoreCase = true) ||
+                                                    quality.contains("2160", ignoreCase = true) ||
+                                                    quality.contains("720", ignoreCase = true)
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = if (isHdPlus) LumYellow.copy(alpha = 0.16f) else ElevatedSurface,
+                                                    border = BorderStroke(
+                                                        0.75.dp,
+                                                        if (isHdPlus) LumYellow.copy(alpha = 0.45f) else SubtleBorder
+                                                    )
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.HighQuality,
+                                                            contentDescription = null,
+                                                            tint = if (isHdPlus) LumYellow else TextSecondary,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Text(
+                                                            text = quality,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = if (isHdPlus) LumYellow else TextPrimary
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (selected) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected",
+                                        tint = SuccessGreen
                                     )
                                 }
                             }
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Selected",
-                                    tint = SuccessGreen
+                        }
+                    }
+                }
+
+                if (unavailableEntries.isNotEmpty()) {
+                    item {
+                        Surface(
+                            onClick = { showUnavailable = !showUnavailable },
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardSurface.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("player_unavailable_sources_toggle")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Unavailable Sources (${unavailableEntries.size})",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextSecondary
                                 )
+                                Icon(
+                                    imageVector = if (showUnavailable) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (showUnavailable) "Collapse" else "Expand",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (showUnavailable) {
+                        itemsIndexed(unavailableEntries, key = { idx, item -> "${item.id}_$idx" }) { _, entry ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = DeepSurface,
+                                border = BorderStroke(1.dp, ErrorCrimson.copy(alpha = 0.28f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.providerName,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = entry.reason,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ErrorCrimson,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onRetryUnavailable(entry) },
+                                        shape = CircleShape
+                                    ) {
+                                        Text("Retry", style = MaterialTheme.typography.labelSmall, color = LumGold)
+                                    }
+                                }
                             }
                         }
                     }
@@ -4401,6 +4952,8 @@ private fun StreamDiagnosticsSheet(
     isStreamMuted: Boolean,
     diagnosedAudioLabel: String,
     diagnosedResolutionLabel: String,
+    showAudioChange: Boolean = true,
+    showQualityChange: Boolean = true,
     onUnmute: () -> Unit,
     onChangeAudio: () -> Unit,
     onChangeQuality: () -> Unit,
@@ -4490,7 +5043,7 @@ private fun StreamDiagnosticsSheet(
                             ) {
                                 Text("Unmute", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                             }
-                        } else {
+                        } else if (showAudioChange) {
                             OutlinedButton(onClick = onChangeAudio, shape = CircleShape) {
                                 Text("Change", style = MaterialTheme.typography.labelSmall, color = LumGold)
                             }
@@ -4511,8 +5064,10 @@ private fun StreamDiagnosticsSheet(
                                 maxLines = 1
                             )
                         }
-                        OutlinedButton(onClick = onChangeQuality, shape = CircleShape) {
-                            Text("Change", style = MaterialTheme.typography.labelSmall, color = LumGold)
+                        if (showQualityChange) {
+                            OutlinedButton(onClick = onChangeQuality, shape = CircleShape) {
+                                Text("Change", style = MaterialTheme.typography.labelSmall, color = LumGold)
+                            }
                         }
                     }
                 }
@@ -4872,8 +5427,11 @@ private fun EmbedStreamWebView(
         onDispose {
             onRegisterCommandHandler(null)
             isDestroyed.set(true)
+            val wv = webViewRef
+            webViewRef = null
             runCatching {
-                webViewRef?.apply {
+                wv?.apply {
+                    (parent as? FrameLayout)?.removeView(this)
                     stopLoading()
                     removeJavascriptInterface("LumTvBridge")
                     loadUrl("about:blank")
@@ -4881,7 +5439,6 @@ private fun EmbedStreamWebView(
                     removeAllViews()
                     destroy()
                 }
-                webViewRef = null
             }
         }
     }
@@ -4907,25 +5464,42 @@ private fun EmbedStreamWebView(
     Box(modifier = modifier.background(Color.Black)) {
         AndroidView(
             factory = { ctx ->
+                val container = FrameLayout(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                }
                 runCatching {
-                    WebView(ctx).apply {
+                    val createdWebView = WebView(ctx).apply {
                         webViewRef = this
-                        layoutParams = ViewGroup.LayoutParams(
+                        layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         setBackgroundColor(android.graphics.Color.BLACK)
                         isLongClickable = false
                         setOnLongClickListener { true }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                        }
+                        runCatching {
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        }
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
+                            databaseEnabled = true
                             mediaPlaybackRequiresUserGesture = false
                             javaScriptCanOpenWindowsAutomatically = false
                             setSupportMultipleWindows(false)
                             loadWithOverviewMode = true
                             useWideViewPort = true
+                            cacheMode = WebSettings.LOAD_DEFAULT
                             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            userAgentString = NxshaNetworkConfig.DEFAULT_USER_AGENT
                         }
                         addJavascriptInterface(
                             object {
@@ -5026,12 +5600,28 @@ private fun EmbedStreamWebView(
                                 val reqUrl = request?.url?.toString().orEmpty()
                                 if (reqUrl.isBlank()) return null
                                 val lowerReq = reqUrl.lowercase()
-                                // Block third-party ad scripts (such as ouijarapper.com on embed pages)
+                                // Block third-party ad/tracker/miner scripts that bloat or crash the Chromium renderer process
                                 if (lowerReq.contains("ouijarapper.com") ||
                                     lowerReq.contains("disable-devtool") ||
                                     lowerReq.contains("histats.com") ||
                                     lowerReq.contains("popads.") ||
-                                    lowerReq.contains("acscdn.com")
+                                    lowerReq.contains("acscdn.com") ||
+                                    lowerReq.contains("doubleclick.net") ||
+                                    lowerReq.contains("googlesyndication.com") ||
+                                    lowerReq.contains("adsco.re") ||
+                                    lowerReq.contains("propellerads") ||
+                                    lowerReq.contains("adsterra") ||
+                                    lowerReq.contains("exoclick") ||
+                                    lowerReq.contains("juicyads") ||
+                                    lowerReq.contains("clickadu") ||
+                                    lowerReq.contains("hilltopads") ||
+                                    lowerReq.contains("trafficjunky") ||
+                                    lowerReq.contains("mc.yandex.ru") ||
+                                    lowerReq.contains("clarity.ms") ||
+                                    lowerReq.contains("scorecardresearch.com") ||
+                                    lowerReq.contains("outbrain.com") ||
+                                    lowerReq.contains("taboola.com") ||
+                                    lowerReq.contains("mgid.com")
                                 ) {
                                     return WebResourceResponse(
                                         "text/javascript",
@@ -5195,7 +5785,7 @@ private fun EmbedStreamWebView(
                                           function matchesLangToken(hay, lang) {
                                             if (!hay || isSubtitleLike(hay)) return false;
                                             if (lang === 'hi') {
-                                              return /\b(hi|hin|hindi)\b/i.test(hay) || hay.indexOf('हिन्दी') !== -1 || hay.indexOf('हिंदी') !== -1;
+                                              return /\b(hi|hin|hnd|hindi)\b/i.test(hay) || hay.indexOf('हिन्दी') !== -1 || hay.indexOf('हिंदी') !== -1;
                                             }
                                             if (lang === 'en') {
                                               return /\b(en|eng|english)\b/i.test(hay);
@@ -5207,10 +5797,14 @@ private fun EmbedStreamWebView(
 
                                           function pickAudioFromList(tracks, pref) {
                                             if (!tracks || tracks.length === 0 || !pref || pref === 'default') return -1;
-                                            for (var t = 0; t < tracks.length; t++) {
-                                              var tr = tracks[t];
-                                              var hay = ((tr.language || tr.lang || '') + ' ' + (tr.label || tr.name || '')).toLowerCase();
-                                              if (matchesLangToken(hay, pref)) return t;
+                                            var cascade = (pref === 'hi') ? ['hi', 'en'] : ((pref === 'en') ? ['en', 'hi'] : [pref, 'hi', 'en']);
+                                            for (var c = 0; c < cascade.length; c++) {
+                                              var targetLang = cascade[c];
+                                              for (var t = 0; t < tracks.length; t++) {
+                                                var tr = tracks[t];
+                                                var hay = ((tr.language || tr.lang || '') + ' ' + (tr.label || tr.name || '')).toLowerCase();
+                                                if (matchesLangToken(hay, targetLang)) return t;
+                                              }
                                             }
                                             return -1;
                                           }
@@ -5319,6 +5913,14 @@ private fun EmbedStreamWebView(
                                                 for (var vj = 0; vj < vjsList.length; vj++) {
                                                   var vpA = vjsList[vj].audioTracks && vjsList[vj].audioTracks();
                                                   if (vpA && vpA.length > 0) {
+                                                    if (autoSelectAudio && !window.__lumManualAudio) {
+                                                      var bestVjsA = pickAudioFromList(vpA, preferredLang);
+                                                      if (bestVjsA >= 0) {
+                                                        for (var vaSet = 0; vaSet < vpA.length; vaSet++) {
+                                                          vpA[vaSet].enabled = (vaSet === bestVjsA);
+                                                        }
+                                                      }
+                                                    }
                                                     var vAct = 0;
                                                     for (var va = 0; va < vpA.length; va++) { if (vpA[va].enabled) { vAct = va; break; } }
                                                     emitAudioTrackPayload(vpA, vAct);
@@ -5523,39 +6125,61 @@ private fun EmbedStreamWebView(
                                 detail: RenderProcessGoneDetail?
                             ): Boolean {
                                 isDestroyed.set(true)
+                                webViewRef = null
                                 runCatching {
-                                    (view?.parent as? ViewGroup)?.removeView(view)
+                                    // Detach only from our owned FrameLayout container, never from Compose's AndroidViewHolder
+                                    container.removeView(view)
                                     view?.destroy()
                                 }
-                                webViewRef = null
-                                latestOnRenderProcessCrash("Player engine recovered · Switching server...")
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    latestOnRenderProcessCrash("Player engine recovered · Switching server...")
+                                }
                                 return true
                             }
                         }
                         tag = "$embedUrl#$reloadNonce"
-                        loadUrl(embedUrl)
+                        val initialHeaders = if (NxshaNetworkConfig.isNxshaHost(embedUrl)) {
+                            NxshaNetworkConfig.defaultNxshaHeaders()
+                        } else {
+                            emptyMap()
+                        }
+                        if (initialHeaders.isNotEmpty()) {
+                            loadUrl(embedUrl, initialHeaders)
+                        } else {
+                            loadUrl(embedUrl)
+                        }
                     }
-                }.getOrElse { err ->
+                    container.addView(createdWebView)
+                }.onFailure { err ->
                     latestOnError("WebView unavailable (${err.localizedMessage ?: "system update"})")
-                    FrameLayout(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        addView(
-                            TextView(ctx).apply {
-                                text = "Initializing fallback stream..."
-                                setTextColor(android.graphics.Color.WHITE)
-                            }
-                        )
-                    }
+                    container.addView(
+                        TextView(ctx).apply {
+                            text = "Initializing fallback stream..."
+                            setTextColor(android.graphics.Color.WHITE)
+                        }
+                    )
                 }
+                container
             },
             update = { view ->
-                val webView = view as? WebView ?: return@AndroidView
+                val webView = webViewRef ?: (view as? ViewGroup)?.getChildAt(0) as? WebView ?: return@AndroidView
                 if (!isDestroyed.get()) {
                     val expectedTag = "$embedUrl#$reloadNonce"
                     if (webView.tag != expectedTag) {
                         webView.tag = expectedTag
                         latestOnLoadingChanged(true)
-                        runCatching { webView.loadUrl(embedUrl) }
+                        val reloadHeaders = if (NxshaNetworkConfig.isNxshaHost(embedUrl)) {
+                            NxshaNetworkConfig.defaultNxshaHeaders()
+                        } else {
+                            emptyMap()
+                        }
+                        runCatching {
+                            if (reloadHeaders.isNotEmpty()) {
+                                webView.loadUrl(embedUrl, reloadHeaders)
+                            } else {
+                                webView.loadUrl(embedUrl)
+                            }
+                        }
                     }
                 }
             },

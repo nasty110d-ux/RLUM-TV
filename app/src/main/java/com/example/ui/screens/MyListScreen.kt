@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.download.DownloadRepository
 import com.example.model.DownloadRecord
 import com.example.model.DownloadState
 import com.example.model.MediaItem
@@ -287,29 +288,32 @@ fun MyListScreen(
             }
 
             LibraryTab.DOWNLOADS -> {
-                if (downloads.isEmpty()) {
+                val groupedDownloads = remember(downloads) {
+                    DownloadRepository.groupDuplicateFailedRecords(downloads)
+                }
+                if (groupedDownloads.isEmpty()) {
                     EmptyLibraryState(
                         icon = Icons.Rounded.DownloadDone,
                         title = "No Downloads Yet",
                         subtitle = if (availableStorageBytes > 0L) {
-                            "Offline downloads appear here · Free space: ${DownloadRecord.formatBytes(availableStorageBytes)}"
+                            "Offline Vega downloads appear here · Free space: ${DownloadRecord.formatBytes(availableStorageBytes)}"
                         } else {
-                            "Offline and Nxsha downloads appear here."
+                            "Offline Vega downloads appear here."
                         },
                         actionLabel = "Explore Content",
                         onActionClick = onExploreContent
                     )
                 } else {
-                    val filteredDownloads = remember(downloads, selectedDownloadFilter) {
+                    val filteredDownloads = remember(groupedDownloads, selectedDownloadFilter) {
                         when (selectedDownloadFilter) {
-                            DownloadStatusFilter.ALL -> downloads
-                            DownloadStatusFilter.DOWNLOADING -> downloads.filter {
+                            DownloadStatusFilter.ALL -> groupedDownloads
+                            DownloadStatusFilter.DOWNLOADING -> groupedDownloads.filter {
                                 it.state == DownloadState.DOWNLOADING ||
                                     it.state == DownloadState.QUEUED ||
                                     it.state == DownloadState.PAUSED
                             }
-                            DownloadStatusFilter.COMPLETED -> downloads.filter { it.state == DownloadState.COMPLETED }
-                            DownloadStatusFilter.FAILED -> downloads.filter {
+                            DownloadStatusFilter.COMPLETED -> groupedDownloads.filter { it.state == DownloadState.COMPLETED }
+                            DownloadStatusFilter.FAILED -> groupedDownloads.filter {
                                 it.state == DownloadState.FAILED || it.state == DownloadState.EXTERNAL_LINK
                             }
                         }
@@ -445,14 +449,14 @@ fun MyListScreen(
                             items(DownloadStatusFilter.entries) { filter ->
                                 val active = filter == selectedDownloadFilter
                                 val filterCount = when (filter) {
-                                    DownloadStatusFilter.ALL -> downloads.size
-                                    DownloadStatusFilter.DOWNLOADING -> downloads.count {
+                                    DownloadStatusFilter.ALL -> groupedDownloads.size
+                                    DownloadStatusFilter.DOWNLOADING -> groupedDownloads.count {
                                         it.state == DownloadState.DOWNLOADING ||
                                             it.state == DownloadState.QUEUED ||
                                             it.state == DownloadState.PAUSED
                                     }
-                                    DownloadStatusFilter.COMPLETED -> downloads.count { it.state == DownloadState.COMPLETED }
-                                    DownloadStatusFilter.FAILED -> downloads.count {
+                                    DownloadStatusFilter.COMPLETED -> groupedDownloads.count { it.state == DownloadState.COMPLETED }
+                                    DownloadStatusFilter.FAILED -> groupedDownloads.count {
                                         it.state == DownloadState.FAILED || it.state == DownloadState.EXTERNAL_LINK
                                     }
                                 }

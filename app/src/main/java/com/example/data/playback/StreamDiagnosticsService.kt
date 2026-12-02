@@ -76,8 +76,9 @@ class StreamDiagnosticsService {
             )
         }
 
-        // Direct verified HTTPS streams from Nxsha are probed lightly to avoid Range bursts
-        if (server.repoId == NxshaProvider.PROVIDER_ID &&
+        // Direct verified HTTPS streams from Nxsha or Zenda-Cross Vega are not Range-probed
+        // simultaneously to avoid triggering HTTP 429 rate-limits on signed streaming CDNs.
+        if ((server.repoId == NxshaProvider.PROVIDER_ID || server.repoId.startsWith("vega_")) &&
             server.providerType != StreamProviderType.WEB_EMBED &&
             url.startsWith("https://", ignoreCase = true)
         ) {
@@ -160,16 +161,53 @@ class StreamDiagnosticsService {
     }
 
     companion object {
+        fun resolveServerAudioRank(
+            server: PlaybackServer,
+            preferredAudioLang: String = NxshaAudioPolicy.CODE_HINDI
+        ): Int {
+            val targetCode = NxshaAudioPolicy.normalizeCode(preferredAudioLang)
+            val combinedAudioText = buildString {
+                append(server.audioPriorityLabel).append(' ')
+                server.supportedLanguages.forEach { append(it).append(' ') }
+                append(server.qualityBadge)
+            }
+            val primaryCode = NxshaAudioPolicy.normalizeCode(server.audioPriorityLabel)
+                .takeIf { it != NxshaAudioPolicy.CODE_DEFAULT }
+                ?: NxshaAudioPolicy.normalizeCode(combinedAudioText)
+
+            val hasHindi = primaryCode == NxshaAudioPolicy.CODE_HINDI ||
+                NxshaAudioPolicy.normalizeCode(combinedAudioText) == NxshaAudioPolicy.CODE_HINDI
+            val hasEnglish = primaryCode == NxshaAudioPolicy.CODE_ENG ||
+                server.supportedLanguages.any { NxshaAudioPolicy.normalizeCode(it) == NxshaAudioPolicy.CODE_ENG } ||
+                NxshaAudioPolicy.normalizeCode(combinedAudioText) == NxshaAudioPolicy.CODE_ENG
+
+            return when (targetCode) {
+                NxshaAudioPolicy.CODE_ENG -> when {
+                    hasEnglish -> 0
+                    hasHindi -> 1
+                    else -> 2
+                }
+                NxshaAudioPolicy.CODE_DEFAULT -> 0
+                else -> when {
+                    // Default cascade: Hindi (0) -> English (1) -> Original Audio (2)
+                    hasHindi -> 0
+                    hasEnglish -> 1
+                    else -> 2
+                }
+            }
+        }
+
         /**
          * Ranks servers using real simultaneous probe results while strictly keeping direct
-         * MP4/HLS streams ahead of any web embeds and respecting user priority.
+         * MP4/HLS streams ahead of any web embeds and preserving the Hindi -> English -> Original Audio priority cascade.
          */
         fun rankServersByHealth(
             servers: List<PlaybackServer>,
             probesById: Map<String, ServerProbeResult>,
-            preferredPriority: String
+            preferredPriority: String,
+            preferredAudioLang: String = NxshaAudioPolicy.CODE_HINDI
         ): List<PlaybackServer> {
-            if (servers.isEmpty() || probesById.isEmpty()) return servers
+            if (servers.isEmpty()) return servers
             val cleanPriority = preferredPriority.trim().lowercase()
             val hasExplicitRepo = cleanPriority.isNotBlank() &&
                 cleanPriority != PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST
@@ -194,6 +232,8 @@ class StreamDiagnosticsService {
                     }
                 }.thenBy { srv ->
                     if (hasExplicitRepo && srv.repoId.equals(cleanPriority, ignoreCase = true)) 0 else 1
+                }.thenBy { srv ->
+                    resolveServerAudioRank(srv, preferredAudioLang)
                 }.thenBy { srv ->
                     if (srv.isPrimaryMirror) 0 else 1
                 }.thenBy { srv ->

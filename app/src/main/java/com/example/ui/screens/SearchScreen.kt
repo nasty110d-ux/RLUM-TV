@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,6 +86,7 @@ import com.example.ui.theme.LumCopper
 import com.example.ui.theme.LumGold
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.SubtleBorder
+import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
@@ -164,6 +166,10 @@ fun SearchScreen(
     onSelectCategory: (MediaCategory) -> Unit,
     onItemClick: (MediaItem, String) -> Unit,
     onRecentItemClick: (MediaItem, String) -> Unit,
+    @Suppress("UNUSED_PARAMETER")
+    vegaActive: Boolean = false,
+    @Suppress("UNUSED_PARAMETER")
+    activeVegaCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
@@ -190,17 +196,49 @@ fun SearchScreen(
             .background(ObsidianBlack)
             .statusBarsPadding()
     ) {
-        // Minimal Search Header
+        // Sleek Modern Search Header
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            Text(
-                text = "Search",
-                style = MaterialTheme.typography.headlineLarge,
-                color = TextPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.5.dp)
+                            .height(22.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color(0xFFFFD166), LumGold)
+                                )
+                            )
+                    )
+                    Text(
+                        text = "Search",
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = TextPrimary
+                    )
+                }
+                if (activeFilterCount > 0) {
+                    TextButton(
+                        onClick = resetAllFilters,
+                        modifier = Modifier.testTag("search_clear_filters_button")
+                    ) {
+                        Text("Reset ($activeFilterCount)", color = LumGold, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedTextField(
                 value = query,
@@ -210,8 +248,8 @@ fun SearchScreen(
                 },
                 placeholder = {
                     Text(
-                        text = "Movies, series, genres...",
-                        color = TextSecondary
+                        text = "Movies, web series, genres, actors...",
+                        color = TextSecondary.copy(alpha = 0.78f)
                     )
                 },
                 leadingIcon = {
@@ -239,12 +277,12 @@ fun SearchScreen(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = CircleShape,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = CardSurface,
-                    unfocusedContainerColor = CardSurface,
+                    focusedContainerColor = Color(0xFF13151E),
+                    unfocusedContainerColor = Color(0xFF11131B),
                     focusedBorderColor = LumGold,
-                    unfocusedBorderColor = SubtleBorder,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.11f),
                     focusedTextColor = TextPrimary,
                     unfocusedTextColor = TextPrimary,
                     cursorColor = LumGold
@@ -264,68 +302,125 @@ fun SearchScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Primary Type Filters + Expandable Language / Genre / Year Filters
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Unified Segmented Type Bar + Filters Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                items(SearchFilterOptions.types) { option ->
-                    val active = typeFilter == option
-                    Surface(
-                        onClick = { typeFilter = option },
-                        shape = CircleShape,
-                        color = if (active) LumGold else CardSurface,
-                        border = if (active) null else BorderStroke(1.dp, SubtleBorder),
-                        modifier = Modifier.testTag("search_type_${option.lowercase().replace(" ", "_")}")
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF12141C),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(3.5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = option,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            color = if (active) Color.White else TextPrimary,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                        )
-                    }
-                }
-                item {
-                    val moreCount = listOf(languageFilter, genreFilter, yearFilter).count { it != "All" }
-                    Surface(
-                        onClick = { filtersExpanded = !filtersExpanded },
-                        shape = CircleShape,
-                        color = if (filtersExpanded || moreCount > 0) LumGold.copy(alpha = 0.18f) else CardSurface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (filtersExpanded || moreCount > 0) LumGold else SubtleBorder
-                        ),
-                        modifier = Modifier.testTag("search_filters_toggle")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = "Toggle filters",
-                                tint = if (filtersExpanded || moreCount > 0) LumGold else TextSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = if (moreCount > 0) "Filters ($moreCount)" else "Filters",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (filtersExpanded || moreCount > 0) LumGold else TextPrimary
-                            )
+                        SearchFilterOptions.types.forEach { option ->
+                            val active = typeFilter == option
+                            Surface(
+                                onClick = { typeFilter = option },
+                                shape = CircleShape,
+                                color = if (active) LumGold else Color.Transparent,
+                                modifier = Modifier.testTag("search_type_${option.lowercase().replace(" ", "_")}")
+                            ) {
+                                Text(
+                                    text = option,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                                    ),
+                                    color = if (active) Color.White else TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                 }
-                if (activeFilterCount > 0) {
-                    item {
-                        TextButton(
-                            onClick = resetAllFilters,
-                            modifier = Modifier.testTag("search_clear_filters_button")
+
+                val moreCount = listOf(languageFilter, genreFilter, yearFilter).count { it != "All" }
+                Surface(
+                    onClick = { filtersExpanded = !filtersExpanded },
+                    shape = CircleShape,
+                    color = if (filtersExpanded || moreCount > 0) LumGold.copy(alpha = 0.18f) else Color(0xFF12141C),
+                    border = BorderStroke(
+                        1.dp,
+                        if (filtersExpanded || moreCount > 0) LumGold else Color.White.copy(alpha = 0.10f)
+                    ),
+                    modifier = Modifier.testTag("search_filters_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Toggle filters",
+                            tint = if (filtersExpanded || moreCount > 0) LumGold else TextSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (moreCount > 0) "Filters ($moreCount)" else "Filters",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = if (filtersExpanded || moreCount > 0) LumGold else TextPrimary
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Sleek Search-Bar Quick Genre Strip (no duplicate "All" chip clutter when All is already default)
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.testTag("search_quick_genre_strip")
+            ) {
+                items(SearchFilterOptions.genres) { genre ->
+                    val active = genreFilter == genre
+                    val gAccent = when (genre.lowercase()) {
+                        "action" -> Color(0xFFFF8C24)
+                        "horror" -> Color(0xFFE53955)
+                        "thriller" -> LumGold
+                        "sci-fi" -> Color(0xFF2CC5A8)
+                        "comedy" -> Color(0xFFF5B841)
+                        "drama" -> LumCopper
+                        "mystery" -> Color(0xFF7FD16C)
+                        "anime" -> Color(0xFFA77BFF)
+                        else -> LumGold
+                    }
+                    Surface(
+                        onClick = { genreFilter = if (active && genre != "All") "All" else genre },
+                        shape = CircleShape,
+                        color = if (active) gAccent.copy(alpha = 0.22f) else Color(0xFF11131A),
+                        border = BorderStroke(
+                            1.dp,
+                            if (active) gAccent else Color.White.copy(alpha = 0.08f)
+                        ),
+                        modifier = Modifier.testTag("search_bar_genre_${genre.lowercase().replace(" ", "_")}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Text("Reset", color = LumGold, style = MaterialTheme.typography.labelMedium)
+                            if (genre != "All") {
+                                Icon(
+                                    imageVector = categoryIconFor(genre.lowercase()),
+                                    contentDescription = null,
+                                    tint = if (active) gAccent else gAccent.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Text(
+                                text = genre,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
+                                ),
+                                color = if (active) Color.White else TextSecondary
+                            )
                         }
                     }
                 }
@@ -446,10 +541,10 @@ fun SearchScreen(
             val hasRecentHistory = recentSearchedItems.isNotEmpty() || recentSearches.isNotEmpty()
 
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 154.dp),
+                columns = GridCells.Adaptive(minSize = 152.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 // Minimal, clean Recent Search History (only rendered when history exists)
@@ -468,7 +563,7 @@ fun SearchScreen(
                             ) {
                                 Text(
                                     text = "Recent",
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = TextPrimary
                                 )
                                 Text(
@@ -540,12 +635,14 @@ fun SearchScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 6.dp)
+                            .padding(bottom = 4.dp)
                     ) {
                         Text(
-                            text = "Trending",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary
+                            text = "Trending Searches",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = TextSecondary
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -556,14 +653,14 @@ fun SearchScreen(
                                         onSubmitQuery(hint)
                                     },
                                     shape = CircleShape,
-                                    color = CardSurface,
-                                    border = BorderStroke(1.dp, SubtleBorder)
+                                    color = Color(0xFF131620),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
                                 ) {
                                     Text(
                                         text = hint,
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = TextPrimary,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                                     )
                                 }
                             }
@@ -572,63 +669,118 @@ fun SearchScreen(
                 }
 
                 item(span = { GridItemSpan(maxLineSpan) }, key = "genres_header") {
-                    Text(
-                        text = "Browse Genres",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(16.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color(0xFFFFD166), LumGold)
+                                    )
+                                )
+                        )
+                        Text(
+                            text = "Browse Genres",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = TextPrimary
+                        )
+                    }
                 }
 
                 items(categories, key = { it.id }) { cat ->
-                    val gradientColors = when (cat.id) {
-                        "action" -> listOf(Color(0xFF4A2506), Color(0xFF8C4A0A))
-                        "horror" -> listOf(Color(0xFF450A14), Color(0xFF1C0A0E))
-                        "thriller" -> listOf(Color(0xFF332606), Color(0xFF6B4C06))
-                        "scifi" -> listOf(Color(0xFF0A332B), Color(0xFF1A5C48))
-                        "comedy" -> listOf(Color(0xFF4D3405), Color(0xFF9C6908))
-                        "drama" -> listOf(Color(0xFF3D1710), Color(0xFF7A3219))
-                        "mystery" -> listOf(Color(0xFF212B16), Color(0xFF4A5C1F))
-                        else -> listOf(LumGold.copy(alpha = 0.45f), LumCopper.copy(alpha = 0.45f))
+                    val accentColor = when (cat.id) {
+                        "hindi" -> Color(0xFFF59E0B)
+                        "anime" -> Color(0xFFA77BFF)
+                        "classics" -> Color(0xFFF5B841)
+                        "action" -> Color(0xFFFF8C24)
+                        "horror" -> Color(0xFFE53955)
+                        "thriller" -> LumGold
+                        "scifi" -> Color(0xFF2CC5A8)
+                        "comedy" -> Color(0xFFFFC145)
+                        "drama" -> LumCopper
+                        "mystery" -> Color(0xFF7FD16C)
+                        else -> Color(0xFFA77BFF)
                     }
                     Surface(
                         onClick = {
                             showHints = false
                             onSelectCategory(cat)
                         },
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF11131B),
+                        border = BorderStroke(
+                            1.dp,
+                            Brush.horizontalGradient(
+                                listOf(
+                                    accentColor.copy(alpha = 0.42f),
+                                    Color.White.copy(alpha = 0.06f)
+                                )
+                            )
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(82.dp)
+                            .defaultMinSize(minHeight = 64.dp)
                             .testTag("search_category_${cat.id}")
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Brush.linearGradient(gradientColors))
-                                .padding(14.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            accentColor.copy(alpha = 0.20f),
+                                            Color(0xFF12151E).copy(alpha = 0.96f)
+                                        )
+                                    )
+                                )
+                                .padding(horizontal = 13.dp, vertical = 11.dp)
                         ) {
-                            Icon(
-                                imageVector = categoryIconFor(cat.id),
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.24f),
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(26.dp)
-                            )
-                            Column(modifier = Modifier.align(Alignment.BottomStart)) {
-                                Text(
-                                    text = cat.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextPrimary
-                                )
-                                Text(
-                                    text = cat.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextPrimary.copy(alpha = 0.72f),
-                                    maxLines = 1
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(11.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(accentColor.copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = categoryIconFor(cat.id),
+                                        contentDescription = null,
+                                        tint = accentColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = cat.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.ExtraBold
+                                        ),
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = cat.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary.copy(alpha = 0.82f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }

@@ -14,10 +14,18 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.example.data.download.DownloadRepository
 import com.example.data.local.AppDatabase
 import com.example.data.local.OfflineDownloadDao
 import com.example.data.local.OfflineDownloadEntity
+import com.example.data.playback.HlsManifestParser
 import com.example.data.playback.NxshaNetworkConfig
+import com.example.di.AppContainer
+import com.example.model.DownloadOption
+import com.example.model.MediaItem
+import com.example.model.MediaType
+import com.example.vega.VegaProviderHealthTracker
+import com.example.vega.VegaProviderIds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,6 +33,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -34,12 +43,32 @@ import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+data class DownloadFallbackCandidate(
+    val providerRepoId: String,
+    val providerRepoName: String,
+    val downloadUrl: String,
+    val mimeType: String = "video/mp4",
+    val headers: Map<String, String> = emptyMap(),
+    val resolutionCode: String = "",
+    val audioLabel: String = ""
+)
+
+class DownloadHttpException(
+    val httpCode: Int,
+    val retryAfterSeconds: Long? = null,
+    message: String
+) : IOException(message)
+
+class DownloadInsufficientStorageException(message: String) : IOException(message)
+
 /**
- * WorkManager background downloader for LUMTV.
+ * WorkManager background downloader for LUMTV (strictly Zenda-Cross Vega / direct authorized files).
  * Supports:
- * - Direct MP4/MKV HTTP Range (206 Partial Content) Pause/Resume via `.part` temp file + atomic rename
- * - HLS (.m3u8) Master -> Media -> AES-128 Key + Segments Offline Download + local `index.m3u8` rewrite
- * - Custom Referer/Cookie/Origin header propagation and HTTP 426 header profile recovery
+ * - Pre-download & HTML/anti-bot validation
+ * - HTTP 403 / 429 intelligent recovery with Retry-After respect & bounded exponential backoff
+ * - Expired URL refresh via originating Vega provider & automatic failover to healthy Vega providers
+ * - Direct MP4/MKV HTTP Range (206 Partial Content) Pause/Resume & 416 safe recovery
+ * - HLS (.m3u8) Master -> Media -> AES-128 Key + segment-level resume + local `index.m3u8` rewrite
  */
 class DownloadWorker(
     private val appContext: Context,
@@ -56,10 +85,70 @@ class DownloadWorker(
             setForeground(buildForegroundInfo(initialEntity))
         }
 
+        val vegaRepo = runCatching { AppContainer.getInstance(appContext).vegaProviderRepository }.getOrNull()
         val result = executeDownloadTransfer(
             context = appContext,
             dao = dao,
             downloadKey = downloadKey,
+            healthTracker = vegaRepo?.healthTracker ?: VegaProviderHealthTracker.shared,
+            refreshSourceCallback = { failedEntity ->
+                if (vegaRepo == null) return@executeDownloadTransfer null
+                val rawProvider = VegaProviderIds.extractVegaValue(failedEntity.providerId)
+                if (rawProvider.isBlank() || rawProvider.equals("nxsha", ignoreCase = true)) {
+                    return@executeDownloadTransfer null
+                }
+                val syntheticMedia = MediaItem(
+                    id = failedEntity.mediaId,
+                    mediaType = if (failedEntity.mediaType.equals("series", ignoreCase = true)) MediaType.SERIES else MediaType.MOVIE,
+                    title = failedEntity.title,
+                    overview = "",
+                    posterUrl = failedEntity.posterUrl,
+                    backdropUrl = failedEntity.backdropUrl,
+                    rating = 0.0,
+                    releaseYear = ""
+                )
+                vegaRepo.refreshDownloadForProvider(
+                    providerId = rawProvider,
+                    media = syntheticMedia,
+                    seasonNumber = failedEntity.seasonNumber ?: 0,
+                    episodeNumber = failedEntity.episodeNumber ?: 0,
+                    preferredAudioLang = failedEntity.audioLabel.ifBlank { "hi" },
+                    preferredQuality = failedEntity.qualityLabel.lowercase(Locale.US)
+                ).firstOrNull { opt ->
+                    opt.isAuthorizedDirect &&
+                        opt.isDirectFile &&
+                        !opt.providerRepoId.equals("nxsha", ignoreCase = true) &&
+                        opt.downloadUrl.isNotBlank() &&
+                        opt.downloadUrl != failedEntity.sourceUrl
+                }
+            },
+            discoverBackupVegaCallback = { failedEntity, excludedUrls ->
+                if (vegaRepo == null) return@executeDownloadTransfer emptyList()
+                val syntheticMedia = MediaItem(
+                    id = failedEntity.mediaId,
+                    mediaType = if (failedEntity.mediaType.equals("series", ignoreCase = true)) MediaType.SERIES else MediaType.MOVIE,
+                    title = failedEntity.title,
+                    overview = "",
+                    posterUrl = failedEntity.posterUrl,
+                    backdropUrl = failedEntity.backdropUrl,
+                    rating = 0.0,
+                    releaseYear = ""
+                )
+                vegaRepo.resolveDownloadsForMedia(
+                    media = syntheticMedia,
+                    seasonNumber = failedEntity.seasonNumber ?: 0,
+                    episodeNumber = failedEntity.episodeNumber ?: 0,
+                    preferredAudioLang = failedEntity.audioLabel.ifBlank { "hi" },
+                    preferredQuality = failedEntity.qualityLabel.lowercase(Locale.US)
+                ).filter { opt ->
+                    opt.isAuthorizedDirect &&
+                        opt.isDirectFile &&
+                        !opt.isNxshaInPlayerDownload &&
+                        !opt.providerRepoId.equals("nxsha", ignoreCase = true) &&
+                        opt.downloadUrl.isNotBlank() &&
+                        opt.downloadUrl !in excludedUrls
+                }
+            },
             onProgressReport = { bytesDownloaded, totalBytes, pct, speed ->
                 setProgress(
                     workDataOf(
@@ -92,6 +181,9 @@ class DownloadWorker(
         const val KEY_PROGRESS_PERCENT = "progressPercent"
         const val KEY_SPEED_BPS = "speedBytesPerSec"
         private const val TAG_LUMTV_DOWNLOAD = "lumtv_download"
+        private const val MIN_TRANSFER_HEADROOM_BYTES = 25L * 1024L * 1024L
+        private const val MAX_429_INLINE_WAIT_SECONDS = 12L
+        private const val MAX_CANDIDATE_ATTEMPTS = 5
 
         private val defaultHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
@@ -110,7 +202,7 @@ class DownloadWorker(
         fun encodeHeaders(headers: Map<String, String>): String {
             val obj = JSONObject()
             headers.forEach { (k, v) ->
-                if (k.isNotBlank() && v.isNotBlank()) {
+                if (k.isNotBlank()) {
                     obj.put(k, v)
                 }
             }
@@ -126,7 +218,7 @@ class DownloadWorker(
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val v = obj.optString(k, "")
-                    if (k.isNotBlank() && v.isNotBlank()) {
+                    if (k.isNotBlank()) {
                         out[k] = v
                     }
                 }
@@ -134,7 +226,58 @@ class DownloadWorker(
             }.getOrDefault(emptyMap())
         }
 
-        fun enqueueOrQueue(context: Context, downloadKey: String) {
+        fun encodeFallbackCandidates(candidates: List<DownloadFallbackCandidate>): String {
+            val arr = JSONArray()
+            candidates.forEach { cand ->
+                if (cand.downloadUrl.isNotBlank() && !cand.providerRepoId.equals("nxsha", ignoreCase = true)) {
+                    val obj = JSONObject().apply {
+                        put("providerRepoId", cand.providerRepoId)
+                        put("providerRepoName", cand.providerRepoName)
+                        put("downloadUrl", cand.downloadUrl)
+                        put("mimeType", cand.mimeType)
+                        put("headers", JSONObject(encodeHeaders(cand.headers)))
+                        put("resolutionCode", cand.resolutionCode)
+                        put("audioLabel", cand.audioLabel)
+                    }
+                    arr.put(obj)
+                }
+            }
+            return arr.toString()
+        }
+
+        fun decodeFallbackCandidates(rawJson: String?): List<DownloadFallbackCandidate> {
+            if (rawJson.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(rawJson)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val url = obj.optString("downloadUrl", "").trim()
+                        val repoId = obj.optString("providerRepoId", "vega").trim()
+                        if (url.isBlank() || repoId.equals("nxsha", ignoreCase = true)) continue
+                        val headersObj = obj.optJSONObject("headers")
+                        val hdrs = if (headersObj != null) decodeHeaders(headersObj.toString()) else emptyMap()
+                        add(
+                            DownloadFallbackCandidate(
+                                providerRepoId = repoId,
+                                providerRepoName = obj.optString("providerRepoName", "Vega"),
+                                downloadUrl = url,
+                                mimeType = obj.optString("mimeType", "video/mp4"),
+                                headers = hdrs,
+                                resolutionCode = obj.optString("resolutionCode", ""),
+                                audioLabel = obj.optString("audioLabel", "")
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        fun enqueueOrQueue(
+            context: Context,
+            downloadKey: String,
+            existingWorkPolicy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE
+        ) {
             val appCtx = context.applicationContext
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -151,7 +294,7 @@ class DownloadWorker(
                 .build()
             WorkManager.getInstance(appCtx).enqueueUniqueWork(
                 uniqueWorkName(downloadKey),
-                ExistingWorkPolicy.REPLACE,
+                existingWorkPolicy,
                 req
             )
         }
@@ -164,7 +307,7 @@ class DownloadWorker(
             val slots = (2 - activeCount).coerceAtLeast(1)
             val nextQueued = dao.getOldestQueued(slots)
             nextQueued.forEach { item ->
-                enqueueOrQueue(appCtx, item.downloadKey)
+                enqueueOrQueue(appCtx, item.downloadKey, ExistingWorkPolicy.KEEP)
             }
         }
 
@@ -173,6 +316,9 @@ class DownloadWorker(
             dao: OfflineDownloadDao,
             downloadKey: String,
             httpClient: OkHttpClient? = null,
+            healthTracker: VegaProviderHealthTracker = VegaProviderHealthTracker.shared,
+            refreshSourceCallback: (suspend (OfflineDownloadEntity) -> DownloadOption?)? = null,
+            discoverBackupVegaCallback: (suspend (OfflineDownloadEntity, Set<String>) -> List<DownloadOption>)? = null,
             onProgressReport: (suspend (
                 bytesDownloaded: Long,
                 totalBytes: Long,
@@ -181,11 +327,26 @@ class DownloadWorker(
             ) -> Unit)? = null
         ): Result = withContext(Dispatchers.IO) {
             val client = httpClient ?: defaultHttpClient
-            val entity = dao.getByKey(downloadKey) ?: return@withContext Result.failure()
-            val customHeaders = decodeHeaders(entity.headersJson)
-            val isHls = entity.sourceUrl.contains(".m3u8", ignoreCase = true) ||
-                entity.mimeType.contains("mpegurl", ignoreCase = true) ||
-                entity.localFilePath.endsWith(".m3u8", ignoreCase = true)
+            var entity = dao.getByKey(downloadKey) ?: return@withContext Result.failure()
+
+            val initialCandidate = DownloadFallbackCandidate(
+                providerRepoId = entity.providerId,
+                providerRepoName = entity.providerName,
+                downloadUrl = entity.sourceUrl,
+                mimeType = entity.mimeType,
+                headers = decodeHeaders(entity.headersJson),
+                resolutionCode = entity.qualityLabel,
+                audioLabel = entity.audioLabel
+            )
+
+            val queuedFallbacks = decodeFallbackCandidates(entity.fallbackCandidatesJson).toMutableList()
+            val triedUrls = linkedSetOf<String>()
+            var currentCandidate: DownloadFallbackCandidate? = initialCandidate
+            var didTryRefreshForCurrent = false
+            var didQueryBackupVega = false
+            var attempts = 0
+            var lastFailure: Exception? = null
+            var lastRetryAfterMs = 0L
 
             try {
                 dao.updateStatus(
@@ -193,38 +354,216 @@ class DownloadWorker(
                     status = OfflineDownloadEntity.STATUS_DOWNLOADING,
                     errorMessage = null
                 )
-                onProgressReport?.invoke(entity.bytesDownloaded, entity.totalBytes, 0, 0L)
+                onProgressReport?.invoke(entity.bytesDownloaded, entity.totalBytes, entity.progressPercent, 0L)
 
-                if (isHls) {
-                    transferHlsPlaylist(
-                        context = context,
-                        dao = dao,
-                        entity = entity,
-                        client = client,
-                        customHeaders = customHeaders,
-                        onProgressReport = onProgressReport
-                    )
-                } else {
-                    transferDirectBinary(
-                        context = context,
-                        dao = dao,
-                        entity = entity,
-                        client = client,
-                        customHeaders = customHeaders,
-                        onProgressReport = onProgressReport
-                    )
+                while (currentCandidate != null && attempts < MAX_CANDIDATE_ATTEMPTS) {
+                    val cand = currentCandidate
+                    // Strict Vega-Only Enforcement: NEVER execute downloads through Nxsha
+                    if (cand.providerRepoId.equals("nxsha", ignoreCase = true) ||
+                        cand.downloadUrl.contains("nxsha.space/embed/", ignoreCase = true)
+                    ) {
+                        lastFailure = IOException("Nxsha cannot be used for offline downloads. Enable a Vega provider.")
+                        currentCandidate = dequeueNextHealthyCandidate(queuedFallbacks, triedUrls)
+                        didTryRefreshForCurrent = false
+                        continue
+                    }
+
+                    triedUrls.add(cand.downloadUrl)
+                    attempts++
+
+                    // Update active source in Room when failing over to a new candidate
+                    if (cand.downloadUrl != entity.sourceUrl || cand.providerRepoId != entity.providerId) {
+                        val remainingJson = encodeFallbackCandidates(queuedFallbacks)
+                        dao.updateActiveSource(
+                            downloadKey = downloadKey,
+                            providerId = cand.providerRepoId,
+                            providerName = cand.providerRepoName,
+                            sourceUrl = cand.downloadUrl,
+                            headersJson = encodeHeaders(cand.headers),
+                            mimeType = cand.mimeType,
+                            fallbackCandidatesJson = remainingJson
+                        )
+                        // Reset any mismatched .part file from an earlier different provider URL
+                        val targetFile = File(entity.localFilePath)
+                        val oldPart = File("${targetFile.absolutePath}.part")
+                        if (oldPart.exists() && attempts > 1) {
+                            oldPart.delete()
+                        }
+                        entity = dao.getByKey(downloadKey) ?: entity
+                    }
+
+                    val isHls = cand.downloadUrl.contains(".m3u8", ignoreCase = true) ||
+                        cand.mimeType.contains("mpegurl", ignoreCase = true) ||
+                        entity.localFilePath.endsWith(".m3u8", ignoreCase = true)
+
+                    try {
+                        if (isHls) {
+                            transferHlsPlaylist(
+                                context = context,
+                                dao = dao,
+                                entity = entity,
+                                candidate = cand,
+                                client = client,
+                                onProgressReport = onProgressReport
+                            )
+                        } else {
+                            transferDirectBinary(
+                                context = context,
+                                dao = dao,
+                                entity = entity,
+                                candidate = cand,
+                                client = client,
+                                onProgressReport = onProgressReport
+                            )
+                        }
+                        healthTracker.recordUrlSuccess(cand.downloadUrl, cand.providerRepoId)
+                        return@withContext Result.success()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (storageErr: DownloadInsufficientStorageException) {
+                        lastFailure = storageErr
+                        break
+                    } catch (e: Exception) {
+                        lastFailure = e
+                        val httpErr = e as? DownloadHttpException
+                        val httpCode = httpErr?.httpCode
+                        val retrySec = httpErr?.retryAfterSeconds
+                        if (retrySec != null && retrySec > 0L) {
+                            lastRetryAfterMs = System.currentTimeMillis() + (retrySec * 1000L)
+                        }
+                        healthTracker.recordUrlFailure(
+                            url = cand.downloadUrl,
+                            providerId = cand.providerRepoId,
+                            httpStatusCode = httpCode,
+                            reason = e.localizedMessage.orEmpty(),
+                            retryAfterSeconds = retrySec
+                        )
+
+                        // 1. Try refreshing expired URL on the originating Vega provider once
+                        if (!didTryRefreshForCurrent && (httpCode in setOf(401, 403, 404, 410, 429) ||
+                                e.localizedMessage?.contains("HTML", ignoreCase = true) == true)
+                        ) {
+                            didTryRefreshForCurrent = true
+                            val refreshed = runCatching { refreshSourceCallback?.invoke(entity) }.getOrNull()
+                            if (refreshed != null &&
+                                refreshed.isAuthorizedDirect &&
+                                refreshed.isDirectFile &&
+                                !refreshed.providerRepoId.equals("nxsha", ignoreCase = true) &&
+                                refreshed.downloadUrl !in triedUrls
+                            ) {
+                                currentCandidate = DownloadFallbackCandidate(
+                                    providerRepoId = refreshed.providerRepoId,
+                                    providerRepoName = refreshed.providerRepoName,
+                                    downloadUrl = refreshed.downloadUrl,
+                                    mimeType = refreshed.mimeType,
+                                    headers = refreshed.headers,
+                                    resolutionCode = refreshed.resolutionCode,
+                                    audioLabel = refreshed.audioLabel
+                                )
+                                continue
+                            }
+                        }
+
+                        // 2. Try next serialized Vega fallback candidate
+                        var nextCand = dequeueNextHealthyCandidate(queuedFallbacks, triedUrls)
+
+                        // 3. Dynamically query other enabled healthy Vega providers if serialized fallbacks exhausted
+                        if (nextCand == null && !didQueryBackupVega && discoverBackupVegaCallback != null) {
+                            didQueryBackupVega = true
+                            val discovered = runCatching {
+                                discoverBackupVegaCallback.invoke(entity, triedUrls)
+                            }.getOrDefault(emptyList())
+                            discovered.forEach { opt ->
+                                if (opt.downloadUrl !in triedUrls &&
+                                    !opt.providerRepoId.equals("nxsha", ignoreCase = true) &&
+                                    !healthTracker.isUrlOrProviderUnavailable(opt.downloadUrl, opt.providerRepoId)
+                                ) {
+                                    queuedFallbacks.add(
+                                        DownloadFallbackCandidate(
+                                            providerRepoId = opt.providerRepoId,
+                                            providerRepoName = opt.providerRepoName,
+                                            downloadUrl = opt.downloadUrl,
+                                            mimeType = opt.mimeType,
+                                            headers = opt.headers,
+                                            resolutionCode = opt.resolutionCode,
+                                            audioLabel = opt.audioLabel
+                                        )
+                                    )
+                                }
+                            }
+                            nextCand = dequeueNextHealthyCandidate(queuedFallbacks, triedUrls)
+                        }
+
+                        currentCandidate = nextCand
+                        didTryRefreshForCurrent = false
+                    }
                 }
-                Result.success()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                dao.updateStatus(
+
+                val friendlyMsg = formatFriendlyDownloadFailure(lastFailure)
+                val nextFailCount = entity.failureCount + 1
+                dao.updateFailureState(
                     downloadKey = downloadKey,
                     status = OfflineDownloadEntity.STATUS_FAILED,
-                    errorMessage = e.localizedMessage?.take(120) ?: "Download failed"
+                    errorMessage = friendlyMsg,
+                    retryAfterEpochMs = lastRetryAfterMs,
+                    failureCount = nextFailCount
                 )
                 dao.getByKey(downloadKey)?.let { DownloadNotificationHelper.notifyStatus(context, it) }
                 Result.failure()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val friendlyMsg = formatFriendlyDownloadFailure(e)
+                dao.updateFailureState(
+                    downloadKey = downloadKey,
+                    status = OfflineDownloadEntity.STATUS_FAILED,
+                    errorMessage = friendlyMsg,
+                    retryAfterEpochMs = lastRetryAfterMs,
+                    failureCount = entity.failureCount + 1
+                )
+                dao.getByKey(downloadKey)?.let { DownloadNotificationHelper.notifyStatus(context, it) }
+                Result.failure()
+            }
+        }
+
+        private fun dequeueNextHealthyCandidate(
+            queue: MutableList<DownloadFallbackCandidate>,
+            triedUrls: Set<String>
+        ): DownloadFallbackCandidate? {
+            while (queue.isNotEmpty()) {
+                val next = queue.removeAt(0)
+                if (next.downloadUrl.isNotBlank() &&
+                    next.downloadUrl !in triedUrls &&
+                    !next.providerRepoId.equals("nxsha", ignoreCase = true)
+                ) {
+                    return next
+                }
+            }
+            return null
+        }
+
+        private fun formatFriendlyDownloadFailure(error: Exception?): String {
+            val raw = error?.localizedMessage.orEmpty()
+            return when {
+                error is DownloadInsufficientStorageException || raw.contains("ENOSPC", ignoreCase = true) ||
+                    raw.contains("No space left", ignoreCase = true) ->
+                    "Insufficient storage space on device."
+                error is DownloadHttpException && error.httpCode == 429 -> {
+                    val wait = error.retryAfterSeconds
+                    if (wait != null && wait > 0L) {
+                        "Rate limited (HTTP 429). Retry available in ${wait}s."
+                    } else {
+                        "Source rate-limited (HTTP 429). Try another Vega provider."
+                    }
+                }
+                error is DownloadHttpException && error.httpCode == 403 ->
+                    "Source denied access (HTTP 403) across available Vega providers."
+                error is DownloadHttpException && error.httpCode in setOf(404, 410) ->
+                    "Download link expired or missing (HTTP ${error.httpCode})."
+                raw.contains("HTML", ignoreCase = true) ->
+                    "Source returned a web page instead of video."
+                raw.isNotBlank() -> raw.take(120)
+                else -> "Download failed across available Vega providers."
             }
         }
 
@@ -232,26 +571,59 @@ class DownloadWorker(
             context: Context,
             dao: OfflineDownloadDao,
             entity: OfflineDownloadEntity,
+            candidate: DownloadFallbackCandidate,
             client: OkHttpClient,
-            customHeaders: Map<String, String>,
             onProgressReport: (suspend (Long, Long, Int, Long) -> Unit)?
         ) {
             val finalFile = File(entity.localFilePath)
-            finalFile.parentFile?.mkdirs()
+            val parentDir = finalFile.parentFile
+            parentDir?.mkdirs()
             val partFile = File("${finalFile.absolutePath}.part")
-            val existingOffset = if (partFile.exists()) partFile.length() else 0L
+            var existingOffset = if (partFile.exists()) partFile.length() else 0L
 
-            executeRequestWith426Recovery(
+            var resp = executeRequestWithRecovery(
                 client = client,
-                url = entity.sourceUrl,
-                customHeaders = customHeaders,
+                url = candidate.downloadUrl,
+                customHeaders = candidate.headers,
                 rangeStart = existingOffset
-            ).use { resp ->
-                if (!resp.isSuccessful && resp.code != 206) {
-                    throw IOException("HTTP ${resp.code} while downloading video")
+            )
+
+            // Handle 416 Range Not Satisfiable cleanly by resetting partial file once
+            if (resp.code == 416 && existingOffset > 0L) {
+                resp.close()
+                partFile.delete()
+                existingOffset = 0L
+                resp = executeRequestWithRecovery(
+                    client = client,
+                    url = candidate.downloadUrl,
+                    customHeaders = candidate.headers,
+                    rangeStart = 0L
+                )
+            }
+
+            resp.use { r ->
+                if (!r.isSuccessful && r.code != 206) {
+                    val retrySec = VegaProviderHealthTracker.parseRetryAfterSeconds(r.header("Retry-After"))
+                    throw DownloadHttpException(
+                        httpCode = r.code,
+                        retryAfterSeconds = retrySec,
+                        message = "HTTP ${r.code} while downloading video"
+                    )
                 }
-                val body = resp.body ?: throw IOException("Empty download response body")
-                val isPartial = resp.code == 206 && existingOffset > 0L
+
+                val contentType = r.header("Content-Type").orEmpty().lowercase(Locale.US)
+                if (contentType.contains("text/html") ||
+                    contentType.contains("application/xhtml") ||
+                    contentType.contains("application/json")
+                ) {
+                    throw DownloadHttpException(
+                        httpCode = r.code,
+                        message = "Server returned HTML/JSON ($contentType) instead of downloadable media"
+                    )
+                }
+
+                val body = r.body ?: throw IOException("Empty download response body")
+                val isPartial = r.code == 206 && existingOffset > 0L
                 val bodyLen = body.contentLength()
                 val totalBytes = when {
                     isPartial && bodyLen > 0L -> existingOffset + bodyLen
@@ -260,47 +632,85 @@ class DownloadWorker(
                     else -> maxOf(existingOffset + 64L * 1024L, 1024L)
                 }
 
+                // Check usable storage space before allocating or writing large file
+                val remainingNeeded = if (bodyLen > 0L) bodyLen else (totalBytes - existingOffset).coerceAtLeast(0L)
+                val usableBytes = parentDir?.usableSpace ?: Long.MAX_VALUE
+                if (remainingNeeded > 0L && usableBytes in 1L until (remainingNeeded + MIN_TRANSFER_HEADROOM_BYTES)) {
+                    throw DownloadInsufficientStorageException(
+                        "Insufficient storage space (${usableBytes / (1024 * 1024)} MB free)"
+                    )
+                }
+
                 var downloaded = if (isPartial) existingOffset else 0L
                 var lastReportMs = System.currentTimeMillis()
                 var bytesSinceReport = 0L
                 val buffer = ByteArray(32 * 1024)
+                var checkedMagicBytes = isPartial && existingOffset > 0L
 
-                RandomAccessFile(partFile, "rw").use { raf ->
-                    if (isPartial) {
-                        raf.seek(existingOffset)
-                    } else {
-                        raf.setLength(0L)
-                    }
-                    body.byteStream().use { input ->
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            raf.write(buffer, 0, read)
-                            downloaded += read
-                            bytesSinceReport += read
+                try {
+                    RandomAccessFile(partFile, "rw").use { raf ->
+                        if (isPartial) {
+                            raf.seek(existingOffset)
+                        } else {
+                            raf.setLength(0L)
+                        }
+                        body.byteStream().use { input ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                if (!checkedMagicBytes) {
+                                    checkedMagicBytes = true
+                                    if (looksLikeHtmlOrErrorPayload(buffer, read)) {
+                                        throw DownloadHttpException(
+                                            httpCode = r.code,
+                                            message = "Server returned HTML error page instead of media"
+                                        )
+                                    }
+                                }
+                                raf.write(buffer, 0, read)
+                                downloaded += read
+                                bytesSinceReport += read
 
-                            val now = System.currentTimeMillis()
-                            val elapsed = now - lastReportMs
-                            if (elapsed >= 350L) {
-                                val speed = if (elapsed > 0L) (bytesSinceReport * 1000L) / elapsed else 0L
-                                val remaining = (totalBytes - downloaded).coerceAtLeast(0L)
-                                val eta = if (speed > 0L) remaining / speed else 0L
-                                val pct = ((downloaded * 100L) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
-                                dao.updateProgress(
-                                    downloadKey = entity.downloadKey,
-                                    status = OfflineDownloadEntity.STATUS_DOWNLOADING,
-                                    bytesDownloaded = downloaded,
-                                    totalBytes = totalBytes,
-                                    speedBytesPerSec = speed,
-                                    etaSeconds = eta,
-                                    errorMessage = null
-                                )
-                                onProgressReport?.invoke(downloaded, totalBytes, pct, speed)
-                                lastReportMs = now
-                                bytesSinceReport = 0L
+                                val now = System.currentTimeMillis()
+                                val elapsed = now - lastReportMs
+                                if (elapsed >= 350L) {
+                                    val speed = if (elapsed > 0L) (bytesSinceReport * 1000L) / elapsed else 0L
+                                    val remaining = (totalBytes - downloaded).coerceAtLeast(0L)
+                                    val eta = if (speed > 0L) remaining / speed else 0L
+                                    val pct = ((downloaded * 100L) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
+                                    dao.updateProgress(
+                                        downloadKey = entity.downloadKey,
+                                        status = OfflineDownloadEntity.STATUS_DOWNLOADING,
+                                        bytesDownloaded = downloaded,
+                                        totalBytes = totalBytes,
+                                        speedBytesPerSec = speed,
+                                        etaSeconds = eta,
+                                        errorMessage = null
+                                    )
+                                    onProgressReport?.invoke(downloaded, totalBytes, pct, speed)
+                                    lastReportMs = now
+                                    bytesSinceReport = 0L
+                                }
                             }
                         }
                     }
+                } catch (ioe: IOException) {
+                    if (ioe.message?.contains("ENOSPC", ignoreCase = true) == true ||
+                        ioe.message?.contains("No space left", ignoreCase = true) == true
+                    ) {
+                        throw DownloadInsufficientStorageException("Insufficient storage space on device")
+                    }
+                    throw ioe
+                }
+
+                // Final integrity verification before renaming & marking COMPLETED
+                val expectedTotalForCheck = when {
+                    bodyLen > 0L && isPartial -> existingOffset + bodyLen
+                    bodyLen > 0L -> bodyLen
+                    else -> -1L
+                }
+                if (!DownloadRepository.validateCompletedFileSize(partFile.length(), expectedTotalForCheck)) {
+                    throw IOException("Downloaded file is incomplete (${partFile.length()} / $expectedTotalForCheck bytes)")
                 }
 
                 if (finalFile.exists()) finalFile.delete()
@@ -310,6 +720,10 @@ class DownloadWorker(
                 }
 
                 val finalLength = finalFile.length()
+                if (finalLength <= 0L) {
+                    throw IOException("Final downloaded media file is empty")
+                }
+
                 dao.updateProgress(
                     downloadKey = entity.downloadKey,
                     status = OfflineDownloadEntity.STATUS_COMPLETED,
@@ -328,29 +742,35 @@ class DownloadWorker(
             context: Context,
             dao: OfflineDownloadDao,
             entity: OfflineDownloadEntity,
+            candidate: DownloadFallbackCandidate,
             client: OkHttpClient,
-            customHeaders: Map<String, String>,
             onProgressReport: (suspend (Long, Long, Int, Long) -> Unit)?
         ) {
             val localPlaylistFile = File(entity.localFilePath)
             val hlsDir = localPlaylistFile.parentFile ?: File(context.cacheDir, "hls_${entity.downloadKey}")
             hlsDir.mkdirs()
 
-            val masterBody = fetchText(client, entity.sourceUrl, customHeaders)
-                ?: throw IOException("Unable to fetch HLS master playlist")
+            val masterBody = fetchValidatedPlaylistText(client, candidate.downloadUrl, candidate.headers)
+            if (!masterBody.contains("#EXTM3U", ignoreCase = true)) {
+                throw DownloadHttpException(200, message = "Source returned invalid HLS playlist (HTML wall)")
+            }
 
             val targetHeight = Regex("(\\d{3,4})").find(entity.qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 720
             val mediaPlaylistUrl = if (masterBody.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                selectVariantUrl(entity.sourceUrl, masterBody, targetHeight)
+                val parsed = HlsManifestParser.parseMasterPlaylist(candidate.downloadUrl, masterBody)
+                val matched = HlsManifestParser.selectBestVideoVariant(parsed.variants, "${targetHeight}p")
+                matched?.uri ?: selectVariantUrl(candidate.downloadUrl, masterBody, targetHeight)
             } else {
-                entity.sourceUrl
+                candidate.downloadUrl
             }
 
-            val mediaBody = if (mediaPlaylistUrl == entity.sourceUrl) {
+            val mediaBody = if (mediaPlaylistUrl == candidate.downloadUrl) {
                 masterBody
             } else {
-                fetchText(client, mediaPlaylistUrl, customHeaders)
-                    ?: throw IOException("Unable to fetch HLS media variant playlist")
+                fetchValidatedPlaylistText(client, mediaPlaylistUrl, candidate.headers)
+            }
+            if (!mediaBody.contains("#EXTM3U", ignoreCase = true)) {
+                throw DownloadHttpException(200, message = "HLS variant returned invalid playlist (HTML wall)")
             }
 
             val rewrittenLines = mutableListOf<String>()
@@ -369,10 +789,15 @@ class DownloadWorker(
                             val keyAbsUrl = resolveRelativeUrl(mediaPlaylistUrl, keyRelUrl)
                             val localKeyName = String.format(Locale.US, "enc_%03d.key", keyIndex++)
                             val localKeyFile = File(hlsDir, localKeyName)
-                            executeRequestWith426Recovery(client, keyAbsUrl, customHeaders).use { resp ->
-                                if (!resp.isSuccessful) throw IOException("Failed to fetch HLS key HTTP ${resp.code}")
-                                val keyBytes = resp.body?.bytes() ?: throw IOException("Empty HLS key")
-                                localKeyFile.writeBytes(keyBytes)
+                            if (!localKeyFile.exists() || localKeyFile.length() == 0L) {
+                                executeRequestWithRecovery(client, keyAbsUrl, candidate.headers).use { resp ->
+                                    if (!resp.isSuccessful) {
+                                        val retrySec = VegaProviderHealthTracker.parseRetryAfterSeconds(resp.header("Retry-After"))
+                                        throw DownloadHttpException(resp.code, retrySec, "Failed to fetch HLS key HTTP ${resp.code}")
+                                    }
+                                    val keyBytes = resp.body?.bytes() ?: throw IOException("Empty HLS key")
+                                    localKeyFile.writeBytes(keyBytes)
+                                }
                             }
                             rewrittenLines.add(line.replace("URI=\"$keyRelUrl\"", "URI=\"$localKeyName\""))
                         } else {
@@ -401,20 +826,48 @@ class DownloadWorker(
             val totalSegs = segmentTasks.size
 
             segmentTasks.forEachIndexed { idx, (segUrl, segFile) ->
-                executeRequestWith426Recovery(client, segUrl, customHeaders).use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IOException("HLS segment $idx failed with HTTP ${resp.code}")
-                    }
-                    val body = resp.body ?: throw IOException("Empty HLS segment $idx")
-                    FileOutputStream(segFile, false).use { out ->
-                        body.byteStream().use { input ->
-                            while (true) {
-                                val r = input.read(buffer)
-                                if (r == -1) break
-                                out.write(buffer, 0, r)
-                                totalBytesDownloaded += r
+                // Segment-level resume: skip existing valid non-HTML segment files
+                val existingValidSegment = segFile.exists() && segFile.length() > 0L && !fileStartsWithHtml(segFile)
+                if (existingValidSegment) {
+                    totalBytesDownloaded += segFile.length()
+                } else {
+                    val tempSeg = File("${segFile.absolutePath}.tmp")
+                    executeRequestWithRecovery(client, segUrl, candidate.headers).use { resp ->
+                        if (!resp.isSuccessful) {
+                            val retrySec = VegaProviderHealthTracker.parseRetryAfterSeconds(resp.header("Retry-After"))
+                            throw DownloadHttpException(
+                                httpCode = resp.code,
+                                retryAfterSeconds = retrySec,
+                                message = "HLS segment $idx failed with HTTP ${resp.code}"
+                            )
+                        }
+                        val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                        if (ct.contains("text/html") || ct.contains("application/json")) {
+                            throw DownloadHttpException(resp.code, message = "HLS segment returned HTML/JSON ($ct)")
+                        }
+                        val body = resp.body ?: throw IOException("Empty HLS segment $idx")
+                        var checkedMagic = false
+                        FileOutputStream(tempSeg, false).use { out ->
+                            body.byteStream().use { input ->
+                                while (true) {
+                                    val r = input.read(buffer)
+                                    if (r == -1) break
+                                    if (!checkedMagic) {
+                                        checkedMagic = true
+                                        if (looksLikeHtmlOrErrorPayload(buffer, r)) {
+                                            throw DownloadHttpException(resp.code, message = "HLS segment returned HTML wall")
+                                        }
+                                    }
+                                    out.write(buffer, 0, r)
+                                    totalBytesDownloaded += r
+                                }
                             }
                         }
+                    }
+                    if (segFile.exists()) segFile.delete()
+                    if (!tempSeg.renameTo(segFile)) {
+                        tempSeg.copyTo(segFile, overwrite = true)
+                        tempSeg.delete()
                     }
                 }
                 val pct = (((idx + 1) * 100) / totalSegs).coerceIn(1, 99)
@@ -435,6 +888,10 @@ class DownloadWorker(
                 onProgressReport?.invoke(totalBytesDownloaded, estTotal, pct, 0L)
             }
 
+            if (totalBytesDownloaded <= 0L) {
+                throw IOException("HLS download produced empty media segments")
+            }
+
             localPlaylistFile.writeText(rewrittenLines.joinToString("\n") + "\n")
 
             dao.updateProgress(
@@ -450,39 +907,138 @@ class DownloadWorker(
             dao.getByKey(entity.downloadKey)?.let { DownloadNotificationHelper.notifyStatus(context, it) }
         }
 
-        private fun fetchText(
+        private fun fetchValidatedPlaylistText(
             client: OkHttpClient,
             url: String,
             customHeaders: Map<String, String>
-        ): String? = runCatching {
-            executeRequestWith426Recovery(client, url, customHeaders).use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
+        ): String {
+            executeRequestWithRecovery(client, url, customHeaders).use { resp ->
+                if (!resp.isSuccessful) {
+                    val retrySec = VegaProviderHealthTracker.parseRetryAfterSeconds(resp.header("Retry-After"))
+                    throw DownloadHttpException(
+                        httpCode = resp.code,
+                        retryAfterSeconds = retrySec,
+                        message = "HTTP ${resp.code} fetching HLS playlist"
+                    )
+                }
+                val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                if (ct.contains("text/html")) {
+                    throw DownloadHttpException(resp.code, message = "HLS playlist returned HTML page")
+                }
+                return resp.body?.string().orEmpty()
             }
-        }.getOrNull()
+        }
 
-        private fun executeRequestWith426Recovery(
+        private fun executeRequestWithRecovery(
             client: OkHttpClient,
             url: String,
             customHeaders: Map<String, String>,
             rangeStart: Long = 0L
         ): Response {
-            val profiles = NxshaNetworkConfig.fallbackPlaybackHeaderProfiles(customHeaders)
-            var lastResp: Response? = null
-            for (profile in profiles) {
+            val cleanDirectHeaders = linkedMapOf<String, String>()
+            if (customHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                cleanDirectHeaders["User-Agent"] =
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            }
+            customHeaders.forEach { (k, v) ->
+                if (k.isNotBlank()) cleanDirectHeaders[k] = v
+            }
+
+            // 1. Try exact provider headers first
+            val directReq = Request.Builder().url(url).apply {
+                cleanDirectHeaders.forEach { (k, v) -> header(k, v) }
+                if (rangeStart > 0L) header("Range", "bytes=$rangeStart-")
+            }.build()
+            var lastResp = client.newCall(directReq).execute()
+            if (lastResp.isSuccessful || lastResp.code == 206) {
+                return lastResp
+            }
+
+            // 2. Intelligent HTTP 429 Retry-After respect + bounded backoff
+            if (lastResp.code == 429) {
+                val retryAfterSec = VegaProviderHealthTracker.parseRetryAfterSeconds(lastResp.header("Retry-After"))
+                if (retryAfterSec != null && retryAfterSec > MAX_429_INLINE_WAIT_SECONDS) {
+                    // Long rate limit: return immediately so worker records Retry-After and switches to backup Vega provider
+                    return lastResp
+                }
+                val delayMs = ((retryAfterSec ?: 1L) * 1000L).coerceIn(250L, 4_000L)
+                runCatching { Thread.sleep(delayMs) }
+                val retryReq = Request.Builder().url(url).apply {
+                    cleanDirectHeaders.forEach { (k, v) -> header(k, v) }
+                    if (rangeStart > 0L) header("Range", "bytes=$rangeStart-")
+                }.build()
+                val retryResp = client.newCall(retryReq).execute()
+                if (retryResp.isSuccessful || retryResp.code == 206) {
+                    lastResp.close()
+                    return retryResp
+                }
+                lastResp.close()
+                return retryResp
+            }
+
+            if (lastResp.code !in setOf(403, 426)) {
+                return lastResp
+            }
+
+            // 3. Clean header recovery for 403 / 426 without polling endless retries
+            val fallbackProfiles = buildList<Map<String, String>> {
+                if (NxshaNetworkConfig.isNxshaHost(url)) {
+                    addAll(NxshaNetworkConfig.fallbackPlaybackHeaderProfiles(customHeaders))
+                } else {
+                    val strippedOrigin = cleanDirectHeaders.filterKeys { !it.equals("Origin", ignoreCase = true) }
+                    if (strippedOrigin != cleanDirectHeaders) add(strippedOrigin)
+                    // Also try adding Referer derived from URL origin if absent
+                    if (cleanDirectHeaders.keys.none { it.equals("Referer", ignoreCase = true) }) {
+                        val origin = runCatching {
+                            val u = URI(url)
+                            "${u.scheme}://${u.host}/"
+                        }.getOrNull()
+                        if (!origin.isNullOrBlank()) {
+                            add(cleanDirectHeaders + ("Referer" to origin))
+                        }
+                    }
+                }
+            }.distinct()
+
+            for (profile in fallbackProfiles) {
                 val reqBuilder = Request.Builder().url(url)
                 profile.forEach { (k, v) -> reqBuilder.header(k, v) }
-                customHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
                 if (rangeStart > 0L) {
                     reqBuilder.header("Range", "bytes=$rangeStart-")
                 }
                 val resp = client.newCall(reqBuilder.build()).execute()
-                if (resp.code != 426) {
+                if (resp.isSuccessful || resp.code == 206) {
+                    lastResp.close()
                     return resp
                 }
-                lastResp?.close()
+                lastResp.close()
                 lastResp = resp
+                if (resp.code == 429) break
             }
-            return lastResp ?: throw IOException("HTTP 426 Upgrade Required")
+            return lastResp
+        }
+
+        internal fun looksLikeHtmlOrErrorPayload(buffer: ByteArray, length: Int): Boolean {
+            if (length <= 0) return false
+            val sampleLen = length.coerceAtMost(512)
+            val prefix = String(buffer, 0, sampleLen, Charsets.UTF_8)
+                .trimStart()
+                .lowercase(Locale.US)
+            return prefix.startsWith("<!doctype html") ||
+                prefix.startsWith("<html") ||
+                prefix.startsWith("<head") ||
+                prefix.startsWith("{\"error\"") ||
+                prefix.startsWith("{\"message\"")
+        }
+
+        private fun fileStartsWithHtml(file: File): Boolean {
+            return runCatching {
+                file.inputStream().use { ins ->
+                    val buf = ByteArray(256)
+                    val read = ins.read(buf)
+                    looksLikeHtmlOrErrorPayload(buf, read)
+                }
+            }.getOrDefault(false)
         }
 
         private fun selectVariantUrl(baseUrl: String, masterPlaylist: String, targetHeight: Int): String {

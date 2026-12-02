@@ -138,17 +138,17 @@ object AudioLanguageResolver {
             isItalianCountry -> "Italian"
             isPortugueseCountry -> "Portuguese"
             isChineseCountry -> "Chinese"
-            else -> "English"
+            else -> ""
         }
 
-        // Strict truthfulness rule: Hindi is ONLY confirmed when verified spoken/original
-        // language metadata explicitly includes Hindi. Never guess from title, country, or subtitles.
+        // Strict truthfulness rule: Hindi/English are ONLY confirmed when verified spoken/original
+        // language metadata explicitly includes them. Never guess from title, country, or subtitles.
         val hasVerifiedHindi = "Hindi" in allVerifiedLangs
         val hasVerifiedEnglish = "English" in allVerifiedLangs || detectedOrigin == "English"
 
         val finalSpoken = buildList {
             allVerifiedLangs.forEach { add(it) }
-            if (detectedOrigin !in allVerifiedLangs) add(detectedOrigin)
+            if (detectedOrigin.isNotBlank() && detectedOrigin !in allVerifiedLangs) add(detectedOrigin)
         }.distinct()
 
         val badge = resolveStrictAudioBadge(
@@ -284,7 +284,7 @@ data class MediaItem(
     val animeMetadata: AnimeExtendedMetadata? = null,
     val isHindiDubbed: Boolean = false,
     val audioBadge: String = "Original Audio",
-    val originalLanguage: String = "English",
+    val originalLanguage: String = "",
     val spokenLanguages: List<String> = emptyList()
 ) {
     /**
@@ -516,7 +516,8 @@ data class DownloadOption(
     val fallbackUrl: String = "",
     val mimeType: String = "video/mp4",
     val isAuthorizedDirect: Boolean = isDirectFile,
-    val isNxshaInPlayerDownload: Boolean = false
+    val isNxshaInPlayerDownload: Boolean = false,
+    val headers: Map<String, String> = emptyMap()
 )
 
 enum class DownloadState {

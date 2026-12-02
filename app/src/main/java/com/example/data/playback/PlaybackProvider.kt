@@ -276,13 +276,9 @@ class PlaybackProvider {
             .distinct()
 
         val pinnedServer = preferredNxshaServer.trim()
-        val effectivePrimaryServer = when {
-            pinnedServer.isNotBlank() -> pinnedServer
-            requestedAudioCode == NxshaAudioPolicy.CODE_HINDI -> NxshaProvider.DEFAULT_MULTI_LANG_SERVER
-            else -> null
-        }
+        val effectivePrimaryServer = pinnedServer.ifBlank { NxshaProvider.DEFAULT_MULTI_LANG_SERVER }
         val primaryOneServer = nxshaOneServerOnly && pinnedServer.isNotBlank()
-        val autoUrl = if (isSeries) {
+        val primaryUrl = if (isSeries) {
             buildNxshaTvEmbedUrl(
                 id = externalId,
                 season = safeSeason,
@@ -308,30 +304,76 @@ class PlaybackProvider {
 
         servers.add(
             PlaybackServer(
-                id = if (pinnedServer.isNotBlank()) "nxsha_pinned_${sanitizeId(pinnedServer)}" else "nxsha_0_auto",
-                name = effectivePrimaryServer?.let { "Nxsha · $it" } ?: "Nxsha Auto",
+                id = "nxsha_0_${sanitizeId(effectivePrimaryServer)}",
+                name = "Nxsha · $effectivePrimaryServer",
                 qualityBadge = "$qualityShort · $audioLabel",
                 providerType = StreamProviderType.WEB_EMBED,
                 providerGroup = "Nxsha",
-                upstreamGroup = "nxsha_auto",
+                upstreamGroup = "nxsha_${sanitizeId(effectivePrimaryServer)}",
                 repoId = NxshaProvider.PROVIDER_ID,
                 audioPriorityLabel = audioLabel,
                 resolutionLabel = qualityShort,
                 supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
                 supportedSubtitles = listOf("en", "hi"),
-                streamUrl = autoUrl,
+                availableQualities = listOf("480p", "720p", "1080p"),
+                streamUrl = primaryUrl,
                 headers = NxshaNetworkConfig.defaultNxshaHeaders(),
-                statusNote = "Nxsha Primary Embed",
+                statusNote = "Nxsha Server · $effectivePrimaryServer",
                 isPrimaryMirror = true,
                 supportsDownload = !nxshaDisableDownloadButton
             )
         )
 
         if (!primaryOneServer) {
+            val autoRouterUrl = if (isSeries) {
+                buildNxshaTvEmbedUrl(
+                    id = externalId,
+                    season = safeSeason,
+                    episode = safeEpisode,
+                    lang = langParam,
+                    sub = subParam,
+                    server = null,
+                    oneServer = false,
+                    disableDlButton = nxshaDisableDownloadButton,
+                    disableAppAd = nxshaDisableAppAd
+                )
+            } else {
+                buildNxshaMovieEmbedUrl(
+                    id = externalId,
+                    lang = langParam,
+                    sub = subParam,
+                    server = null,
+                    oneServer = false,
+                    disableDlButton = nxshaDisableDownloadButton,
+                    disableAppAd = nxshaDisableAppAd
+                )
+            }
+            servers.add(
+                PlaybackServer(
+                    id = "nxsha_0_router_hi",
+                    name = "Nxsha Auto ($audioLabel Priority)",
+                    qualityBadge = "$qualityShort · $audioLabel",
+                    providerType = StreamProviderType.WEB_EMBED,
+                    providerGroup = "Nxsha",
+                    upstreamGroup = "nxsha_router_hi",
+                    repoId = NxshaProvider.PROVIDER_ID,
+                    audioPriorityLabel = audioLabel,
+                    resolutionLabel = qualityShort,
+                    supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
+                    supportedSubtitles = listOf("en", "hi"),
+                    availableQualities = listOf("480p", "720p", "1080p"),
+                    streamUrl = autoRouterUrl,
+                    headers = NxshaNetworkConfig.defaultNxshaHeaders(),
+                    statusNote = "Nxsha Multi-Scraper Router",
+                    isPrimaryMirror = true,
+                    supportsDownload = !nxshaDisableDownloadButton
+                )
+            )
+
             val serverCandidates = (syncedServerNames + DEFAULT_NXSHA_SERVERS)
                 .distinct()
                 .filterNot { srv ->
-                    effectivePrimaryServer != null && srv.equals(effectivePrimaryServer, ignoreCase = true)
+                    srv.equals(effectivePrimaryServer, ignoreCase = true)
                 }
                 .take(7)
 
@@ -362,7 +404,7 @@ class PlaybackProvider {
                 servers.add(
                     PlaybackServer(
                         id = "nxsha_${idx + 1}_${sanitizeId(srvName)}",
-                        name = "Nxsha $srvName",
+                        name = "Nxsha · $srvName",
                         qualityBadge = "$qualityShort · $audioLabel",
                         providerType = StreamProviderType.WEB_EMBED,
                         providerGroup = "Nxsha",
@@ -372,10 +414,105 @@ class PlaybackProvider {
                         resolutionLabel = qualityShort,
                         supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
                         supportedSubtitles = listOf("en", "hi"),
+                        availableQualities = listOf("480p", "720p", "1080p"),
                         streamUrl = url,
                         headers = NxshaNetworkConfig.defaultNxshaHeaders(),
                         statusNote = "Nxsha Server · $srvName",
                         isPrimaryMirror = idx < 2,
+                        supportsDownload = !nxshaDisableDownloadButton
+                    )
+                )
+            }
+
+            if (requestedAudioCode == NxshaAudioPolicy.CODE_HINDI) {
+                val engFallbackUrl = if (isSeries) {
+                    buildNxshaTvEmbedUrl(
+                        id = externalId,
+                        season = safeSeason,
+                        episode = safeEpisode,
+                        lang = "en",
+                        sub = subParam ?: "en",
+                        server = null,
+                        oneServer = false,
+                        disableDlButton = nxshaDisableDownloadButton,
+                        disableAppAd = nxshaDisableAppAd
+                    )
+                } else {
+                    buildNxshaMovieEmbedUrl(
+                        id = externalId,
+                        lang = "en",
+                        sub = subParam ?: "en",
+                        server = null,
+                        oneServer = false,
+                        disableDlButton = nxshaDisableDownloadButton,
+                        disableAppAd = nxshaDisableAppAd
+                    )
+                }
+                servers.add(
+                    PlaybackServer(
+                        id = "nxsha_en_fallback",
+                        name = "Nxsha Auto (English Fallback)",
+                        qualityBadge = "$qualityShort · ${NxshaAudioPolicy.LABEL_ENG}",
+                        providerType = StreamProviderType.WEB_EMBED,
+                        providerGroup = "Nxsha",
+                        upstreamGroup = "nxsha_en_fallback",
+                        repoId = NxshaProvider.PROVIDER_ID,
+                        audioPriorityLabel = NxshaAudioPolicy.LABEL_ENG,
+                        resolutionLabel = qualityShort,
+                        supportedLanguages = listOf(NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
+                        supportedSubtitles = listOf("en", "hi"),
+                        availableQualities = listOf("480p", "720p", "1080p"),
+                        streamUrl = engFallbackUrl,
+                        headers = NxshaNetworkConfig.defaultNxshaHeaders(),
+                        statusNote = "Nxsha English Fallback",
+                        isPrimaryMirror = false,
+                        supportsDownload = !nxshaDisableDownloadButton
+                    )
+                )
+            }
+
+            if (langParam != null) {
+                val universalOrigUrl = if (isSeries) {
+                    buildNxshaTvEmbedUrl(
+                        id = externalId,
+                        season = safeSeason,
+                        episode = safeEpisode,
+                        lang = null,
+                        sub = subParam ?: "en",
+                        server = null,
+                        oneServer = false,
+                        disableDlButton = nxshaDisableDownloadButton,
+                        disableAppAd = nxshaDisableAppAd
+                    )
+                } else {
+                    buildNxshaMovieEmbedUrl(
+                        id = externalId,
+                        lang = null,
+                        sub = subParam ?: "en",
+                        server = null,
+                        oneServer = false,
+                        disableDlButton = nxshaDisableDownloadButton,
+                        disableAppAd = nxshaDisableAppAd
+                    )
+                }
+                servers.add(
+                    PlaybackServer(
+                        id = "nxsha_universal_orig",
+                        name = "Nxsha Auto (Original Audio)",
+                        qualityBadge = "$qualityShort · ${NxshaAudioPolicy.LABEL_DEFAULT}",
+                        providerType = StreamProviderType.WEB_EMBED,
+                        providerGroup = "Nxsha",
+                        upstreamGroup = "nxsha_universal_orig",
+                        repoId = NxshaProvider.PROVIDER_ID,
+                        audioPriorityLabel = NxshaAudioPolicy.LABEL_DEFAULT,
+                        resolutionLabel = qualityShort,
+                        supportedLanguages = listOf(NxshaAudioPolicy.LABEL_DEFAULT, NxshaAudioPolicy.LABEL_ENG),
+                        supportedSubtitles = listOf("en", "hi"),
+                        availableQualities = listOf("480p", "720p", "1080p"),
+                        streamUrl = universalOrigUrl,
+                        headers = NxshaNetworkConfig.defaultNxshaHeaders(),
+                        statusNote = "Nxsha Universal Audio",
+                        isPrimaryMirror = false,
                         supportsDownload = !nxshaDisableDownloadButton
                     )
                 )

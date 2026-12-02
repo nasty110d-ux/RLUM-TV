@@ -12,11 +12,14 @@ import com.example.data.playback.PlaybackProvider
 import com.example.data.playback.StreamDiagnosticsService
 import com.example.data.prefs.UserPreferencesRepository
 import com.example.domain.provider.ProviderOrchestrator
+import com.example.vega.VegaProviderPreferences
+import com.example.vega.VegaProviderRepository
 
 /**
  * Application-scoped dependency container for LUMTV.
- * Exclusively integrates Nxsha (`https://nxsha.space`) for streaming, live server discovery,
- * pre-play resolution/audio synchronization, and downloading.
+ * Integrates:
+ * 1. Nxsha (`https://nxsha.space`) as the primary built-in streaming engine.
+ * 2. Zenda-Cross Vega (`vega-providers`) as an isolated dual-switch streaming and downloading engine.
  */
 class AppContainer private constructor(context: Context) {
 
@@ -28,6 +31,17 @@ class AppContainer private constructor(context: Context) {
 
     val userPreferencesRepository: UserPreferencesRepository by lazy {
         UserPreferencesRepository(appContext)
+    }
+
+    val vegaProviderPreferences: VegaProviderPreferences by lazy {
+        VegaProviderPreferences(appContext)
+    }
+
+    val vegaProviderRepository: VegaProviderRepository by lazy {
+        VegaProviderRepository(
+            context = appContext,
+            preferences = vegaProviderPreferences
+        )
     }
 
     val continueWatchingRepository: ContinueWatchingRepository by lazy {
@@ -69,7 +83,8 @@ class AppContainer private constructor(context: Context) {
             playbackProvider = playbackProvider,
             diagnosticsService = streamDiagnosticsService,
             providerOrchestrator = providerOrchestrator,
-            nxshaLiveTrackStore = nxshaLiveTrackStore
+            nxshaLiveTrackStore = nxshaLiveTrackStore,
+            vegaProviderRepository = vegaProviderRepository
         )
     }
 

@@ -1,0 +1,1781 @@
+package com.example.vega
+
+import android.content.Context
+import com.example.model.DownloadOption
+import com.example.model.MediaItem
+import com.example.model.MediaType
+import com.example.model.PlaybackServer
+import com.example.model.SubtitleCandidate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * High-level repository managing the Zenda-Cross Vega provider ecosystem inside LUMTV.
+ *
+ * Guarantees:
+ * - Complete isolation from Nxsha (`nxsha.space`): Vega failures or timeouts never affect Nxsha.
+ * - Global Vega Master Switch (`vegaMasterEnabled`) defaults to OFF (`false`).
+ * - Per-provider dual switches (`streamingEnabled` and `downloadingEnabled`) both default to OFF (`false`).
+ * - Strict dual-switch isolation:
+ *   - Streaming resolution ONLY queries providers where `streamingEnabled == true`.
+ *   - Downloading resolution ONLY queries providers where `downloadingEnabled == true`.
+ *   - Zero cross-fallback between streaming and downloading switches.
+ */
+class VegaProviderRepository(
+    context: Context,
+    val preferences: VegaProviderPreferences = VegaProviderPreferences(context.applicationContext),
+    private val httpClient: OkHttpClient = VegaJsRuntime.defaultVegaOkHttpClient(),
+    val jsRuntime: VegaJsRuntime = VegaJsRuntime(
+        httpClient = httpClient,
+        kvStorage = preferences,
+        baseUrlResolver = { providerValue ->
+            val clean = VegaProviderIds.extractVegaValue(providerValue)
+            preferences.getBaseUrl(clean).ifBlank {
+                DEFAULT_PROVIDER_BASE_URLS[clean].orEmpty()
+            }
+        }
+    ),
+    val engineService: VegaEngineService = VegaEngineService(
+        jsRuntime = jsRuntime,
+        httpClient = httpClient
+    ),
+    private val rawDistBaseUrl: String = DEFAULT_RAW_REPO_BASE_URL,
+    val healthTracker: VegaProviderHealthTracker = VegaProviderHealthTracker.shared
+) {
+    private val appContext: Context = context.applicationContext
+    private val scriptCacheDir: File by lazy {
+        File(appContext.cacheDir, "vega_scripts").apply { if (!exists()) mkdirs() }
+    }
+    private val memoryScriptCache = ConcurrentHashMap<String, String>()
+    private val resolvedBundleCache = ConcurrentHashMap<String, Pair<Long, VegaResolvedBundle>>()
+    private val inFlightStreamingScans = ConcurrentHashMap<String, kotlinx.coroutines.Deferred<List<VegaResolvedBundle>>>()
+    private val inFlightDownloadScans = ConcurrentHashMap<String, kotlinx.coroutines.Deferred<List<DownloadOption>>>()
+    private val providerSemaphore = Semaphore(6)
+    private val vegaActiveAtomic = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    val vegaMasterEnabled: Flow<Boolean> = preferences.vegaMasterEnabled
+    val runtimeHealth: kotlinx.coroutines.flow.StateFlow<Map<String, VegaProviderRuntimeStatus>> =
+        healthTracker.runtimeHealthFlow
+
+    /**
+     * Reactive list of all Vega providers combining manifest entries, per-provider
+     * Streaming/Downloading dual switches, compatibility badges, and custom base URLs.
+     */
+    val providerUiStates: Flow<List<VegaProviderUiState>> = combine(
+        preferences.cachedManifest,
+        preferences.providerSwitches,
+        preferences.compatibilityMap,
+        preferences.baseUrls
+    ) { cachedEntries, switches, compMap, urls ->
+        val effectiveEntries = cachedEntries.ifEmpty { DEFAULT_SEED_MANIFEST }
+        effectiveEntries.map { entry ->
+            val sw = switches[entry.value] ?: VegaProviderSwitchState(providerId = entry.value)
+            val comp = when {
+                entry.disabled -> VegaProviderCompatibility(
+                    level = VegaCompatibilityLevel.DISABLED_UPSTREAM,
+                    note = "Disabled upstream in official Zenda-Cross manifest"
+                )
+                compMap.containsKey(entry.value) -> compMap.getValue(entry.value)
+                else -> defaultCompatibilityFor(entry)
+            }
+            VegaProviderUiState(
+                manifest = entry,
+                switchState = sw,
+                compatibility = comp,
+                customBaseUrl = urls[entry.value].orEmpty()
+            )
+        }
+    }
+
+    /**
+     * Strict engine-active signal:
+     * TRUE when Vega Master is ON and at least one compatible Vega provider is enabled.
+     * Whenever TRUE, Nxsha MUST stay disabled until Vega is turned OFF.
+     */
+    val vegaEffectiveActive: Flow<Boolean> = combine(
+        vegaMasterEnabled,
+        providerUiStates
+    ) { master, states ->
+        val active = master && states.any { it.isCompatibleForSelection && it.switchState.isEnabled }
+        vegaActiveAtomic.set(active)
+        active
+    }
+
+    /** Non-blocking snapshot for synchronous candidate routing. */
+    fun isVegaActiveSnapshot(): Boolean = vegaActiveAtomic.get()
+
+    /** Authoritative suspend check for whether Vega is active (meaning Nxsha must be disabled). */
+    suspend fun isVegaEffectivelyActiveOnce(): Boolean {
+        val master = preferences.isVegaMasterEnabledOnce()
+        if (!master) {
+            vegaActiveAtomic.set(false)
+            return false
+        }
+        val manifest = getEffectiveManifestOnce()
+        val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        val active = manifest.any { entry ->
+            !entry.disabled && (switches[entry.value]?.isEnabled == true)
+        }
+        vegaActiveAtomic.set(active)
+        return active
+    }
+
+    suspend fun setVegaMasterEnabled(enabled: Boolean) {
+        if (enabled) {
+            preferences.setVegaMasterEnabled(true)
+            val manifest = getEffectiveManifestOnce().filter { !it.disabled }
+            val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+            val anyEnabled = manifest.any { switches[it.value]?.isEnabled == true }
+            if (!anyEnabled) {
+                // Auto-enable recommended compatible providers so turning Vega ON works immediately
+                val targets = RECOMMENDED_ACTIVE_PROVIDERS.filter { id -> manifest.any { it.value == id } }
+                    .ifEmpty { manifest.take(5).map { it.value } }
+                targets.forEach { id ->
+                    val dlOn = id !in STREAM_ONLY_PROVIDERS
+                    preferences.setProviderSwitches(
+                        providerId = id,
+                        streamingEnabled = true,
+                        downloadingEnabled = dlOn
+                    )
+                }
+            }
+            vegaActiveAtomic.set(true)
+        } else {
+            preferences.setVegaMasterEnabled(false)
+            resolvedBundleCache.clear()
+            vegaActiveAtomic.set(false)
+        }
+    }
+
+    suspend fun setProviderStreamingEnabled(providerId: String, enabled: Boolean) {
+        if (enabled) {
+            preferences.setVegaMasterEnabled(true)
+        }
+        preferences.setStreamingEnabled(providerId, enabled)
+        if (!enabled) {
+            syncMasterWithRemainingEnabledProviders()
+        } else {
+            vegaActiveAtomic.set(true)
+        }
+        resolvedBundleCache.clear()
+    }
+
+    suspend fun setProviderDownloadingEnabled(providerId: String, enabled: Boolean) {
+        if (enabled) {
+            preferences.setVegaMasterEnabled(true)
+        }
+        preferences.setDownloadingEnabled(providerId, enabled)
+        if (!enabled) {
+            syncMasterWithRemainingEnabledProviders()
+        } else {
+            vegaActiveAtomic.set(true)
+        }
+        resolvedBundleCache.clear()
+    }
+
+    suspend fun setProviderBothSwitches(
+        providerId: String,
+        streamingEnabled: Boolean,
+        downloadingEnabled: Boolean
+    ) {
+        if (streamingEnabled || downloadingEnabled) {
+            preferences.setVegaMasterEnabled(true)
+        }
+        preferences.setProviderSwitches(providerId, streamingEnabled, downloadingEnabled)
+        if (!streamingEnabled && !downloadingEnabled) {
+            syncMasterWithRemainingEnabledProviders()
+        } else {
+            vegaActiveAtomic.set(true)
+        }
+        resolvedBundleCache.clear()
+    }
+
+    /**
+     * Unified ON/OFF control per provider:
+     * - When turned ON: enables the Vega engine master switch (disabling Nxsha), turns ON streaming,
+     *   and turns ON downloading for all download-capable providers.
+     * - When turned OFF: turns OFF both streaming and downloading for that provider. If no compatible
+     *   Vega providers remain active, automatically disables Vega Master so Nxsha re-enables cleanly.
+     */
+    suspend fun setProviderEnabled(providerId: String, enabled: Boolean) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        if (enabled) {
+            preferences.setVegaMasterEnabled(true)
+        }
+        val dlOn = enabled && (cleanId !in STREAM_ONLY_PROVIDERS)
+        preferences.setProviderSwitches(
+            providerId = cleanId,
+            streamingEnabled = enabled,
+            downloadingEnabled = dlOn
+        )
+        if (!enabled) {
+            syncMasterWithRemainingEnabledProviders()
+        } else {
+            vegaActiveAtomic.set(true)
+        }
+        resolvedBundleCache.clear()
+    }
+
+    /**
+     * One-click Enable All for all compatible (non-disabled) Vega providers (automatically disables Nxsha).
+     */
+    suspend fun enableAllCompatibleProviders() {
+        preferences.setVegaMasterEnabled(true)
+        val manifest = getEffectiveManifestOnce().filter { !it.disabled }
+        manifest.forEach { entry ->
+            val dlOn = entry.value !in STREAM_ONLY_PROVIDERS
+            preferences.setProviderSwitches(
+                providerId = entry.value,
+                streamingEnabled = true,
+                downloadingEnabled = dlOn
+            )
+        }
+        vegaActiveAtomic.set(manifest.isNotEmpty())
+        resolvedBundleCache.clear()
+        runCatching { syncBaseUrlsRegistry() }
+    }
+
+    /**
+     * One-click Disable All for all Vega providers (automatically re-enables Nxsha).
+     */
+    suspend fun disableAllProviders() {
+        val manifest = getEffectiveManifestOnce()
+        val existingKeys = runCatching { preferences.providerSwitches.first().keys }.getOrDefault(emptySet())
+        val allIds = (manifest.map { it.value } + existingKeys).distinct()
+        allIds.forEach { providerId ->
+            preferences.setProviderSwitches(
+                providerId = providerId,
+                streamingEnabled = false,
+                downloadingEnabled = false
+            )
+        }
+        preferences.setVegaMasterEnabled(false)
+        vegaActiveAtomic.set(false)
+        resolvedBundleCache.clear()
+    }
+
+    /**
+     * One-tap helper for users to enable the Vega Master Switch and activate
+     * top Zenda-Cross providers for both Streaming and Downloading (disabling Nxsha).
+     */
+    suspend fun enableRecommendedProviders() {
+        preferences.setVegaMasterEnabled(true)
+        RECOMMENDED_ACTIVE_PROVIDERS.forEach { id ->
+            val dlOn = id !in STREAM_ONLY_PROVIDERS
+            preferences.setProviderSwitches(
+                providerId = id,
+                streamingEnabled = true,
+                downloadingEnabled = dlOn
+            )
+        }
+        vegaActiveAtomic.set(true)
+        resolvedBundleCache.clear()
+        runCatching { syncBaseUrlsRegistry() }
+    }
+
+    private suspend fun syncMasterWithRemainingEnabledProviders() {
+        val manifest = getEffectiveManifestOnce()
+        val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        val anyRemaining = manifest.any { entry ->
+            !entry.disabled && (switches[entry.value]?.isEnabled == true)
+        }
+        if (!anyRemaining) {
+            preferences.setVegaMasterEnabled(false)
+            vegaActiveAtomic.set(false)
+        } else {
+            vegaActiveAtomic.set(preferences.isVegaMasterEnabledOnce())
+        }
+    }
+
+    /**
+     * Simultaneously searches all enabled Vega providers and returns deduplicated [MediaItem] entries.
+     * Failures or timeouts in individual providers are isolated so fast providers return immediately.
+     */
+    suspend fun searchAcrossEnabledProviders(query: String): List<MediaItem> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) return@withContext emptyList()
+        if (!preferences.isVegaMasterEnabledOnce()) return@withContext emptyList()
+        val manifest = getEffectiveManifestOnce()
+        val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        val enabledProviders = manifest.filter { entry ->
+            !entry.disabled &&
+                (switches[entry.value]?.isEnabled == true) &&
+                !healthTracker.isProviderUnavailable(entry.value)
+        }
+        if (enabledProviders.isEmpty()) return@withContext emptyList()
+
+        val searchSemaphore = Semaphore(3)
+        val rawItems = coroutineScope {
+            enabledProviders.map { entry ->
+                async(Dispatchers.IO) {
+                    searchSemaphore.withPermit {
+                        withTimeoutOrNull(8_500L) {
+                            val script = loadProviderScriptBundle(entry).getOrNull() ?: return@withTimeoutOrNull emptyList()
+                            val posts = jsRuntime.executeGetSearchPosts(
+                                providerId = entry.value,
+                                scriptSource = script,
+                                searchQuery = cleanQuery,
+                                page = 1
+                            ).getOrNull().orEmpty()
+                            val matchingPosts = rankMatchingPosts(
+                                posts = posts,
+                                targetTitle = cleanQuery,
+                                releaseYear = "",
+                                preferredAudioLang = "hi"
+                            )
+                            matchingPosts.take(8).mapNotNull { post ->
+                                val cleanTitle = post.title.trim()
+                                if (cleanTitle.isBlank() || post.link.isBlank()) return@mapNotNull null
+                                val isSeries = Regex("""\b(season|s\d+|episodes?|series|complete)\b""", RegexOption.IGNORE_CASE)
+                                    .containsMatchIn(cleanTitle)
+                                val hasHindi = Regex("""\b(hindi|hin|dual[\s\-_]*audio|multi[\s\-_]*audio)\b""", RegexOption.IGNORE_CASE)
+                                    .containsMatchIn(cleanTitle)
+                                val detectedLang = detectExplicitLanguageFromTitle(cleanTitle)
+                                val yearMatch = Regex("""\b(19\d{2}|20\d{2})\b""").find(cleanTitle)?.value.orEmpty()
+                                val itemId = VegaProviderIds.stablePostItemId(entry.value, post.link)
+                                MediaItem(
+                                    id = itemId,
+                                    mediaType = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
+                                    title = cleanTitle,
+                                    overview = "Available on ${entry.displayName} (Zenda-Cross Vega)",
+                                    posterUrl = post.image,
+                                    backdropUrl = post.image,
+                                    rating = 8.0,
+                                    releaseYear = yearMatch,
+                                    genres = listOf(entry.displayName),
+                                    isHindiDubbed = hasHindi,
+                                    audioBadge = com.example.model.AudioLanguageResolver.resolveStrictAudioBadge(hasHindi = hasHindi),
+                                    originalLanguage = detectedLang
+                                )
+                            }
+                        }.orEmpty()
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+        rawItems.distinctBy { normalizeBaseTitle(it.title).ifBlank { it.title.lowercase(Locale.US) } }
+    }
+
+    fun getCachedStreamingBundlesForMedia(
+        media: MediaItem,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0
+    ): List<VegaResolvedBundle> {
+        val now = System.currentTimeMillis()
+        val prefix = "STREAMING|${media.mediaKey}|s${seasonNumber}e${episodeNumber}|"
+        return resolvedBundleCache.entries
+            .filter { (k, v) -> k.startsWith(prefix) && (now - v.first) <= RESOLVED_CACHE_TTL_MS }
+            .map { it.value.second }
+    }
+
+    fun getCachedDownloadsForMedia(
+        media: MediaItem,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0
+    ): List<DownloadOption> {
+        val now = System.currentTimeMillis()
+        val dlPrefix = "DOWNLOADING|${media.mediaKey}|s${seasonNumber}e${episodeNumber}|"
+        val streamPrefix = "STREAMING|${media.mediaKey}|s${seasonNumber}e${episodeNumber}|"
+        val fromDl = resolvedBundleCache.entries
+            .filter { (k, v) -> k.startsWith(dlPrefix) && (now - v.first) <= RESOLVED_CACHE_TTL_MS }
+            .flatMap { it.value.second.downloadOptions }
+        if (fromDl.isNotEmpty()) return fromDl
+        return resolvedBundleCache.entries
+            .filter { (k, v) -> k.startsWith(streamPrefix) && (now - v.first) <= RESOLVED_CACHE_TTL_MS }
+            .flatMap { it.value.second.downloadOptions }
+    }
+
+    /**
+     * Fetches the live Zenda-Cross `manifest.json` and updates the local DataStore cache.
+     */
+    suspend fun syncManifest(): Result<List<VegaProviderManifestEntry>> = withContext(Dispatchers.IO) {
+        runCatching { syncBaseUrlsRegistry() }
+        val fetched = engineService.fetchLiveManifest("$rawDistBaseUrl/manifest.json")
+        fetched.onSuccess { entries ->
+            if (entries.isNotEmpty()) {
+                preferences.saveCachedManifest(entries)
+            }
+        }
+        fetched
+    }
+
+    /**
+     * Syncs the official Zenda-Cross base URL registries (`urls.json` and `modflix.json`) into DataStore
+     * so `getBaseUrl(providerValue)` inside QuickJS resolves the latest domains.
+     */
+    suspend fun syncBaseUrlsRegistry(): Map<String, String> = withContext(Dispatchers.IO) {
+        val resolved = mutableMapOf<String, String>()
+        val registryUrls = listOf(
+            "$rawDistBaseUrl/urls.json",
+            DEFAULT_BASE_URL_REGISTRY_URL
+        )
+        for (regUrl in registryUrls) {
+            runCatching {
+                val jsonText = fetchModuleText(regUrl, required = false)
+                if (jsonText.isBlank()) return@runCatching
+                val root = org.json.JSONObject(jsonText)
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val entryObj = root.optJSONObject(key)
+                    val url = (entryObj?.optString("url", "") ?: root.optString(key, ""))
+                        .trim()
+                        .trimEnd('/')
+                    if (key.isNotBlank() && url.startsWith("http") && !resolved.containsKey(key)) {
+                        resolved[key] = url
+                    }
+                }
+            }
+        }
+        if (resolved.isNotEmpty()) {
+            runCatching { preferences.saveBaseUrls(resolved) }
+        }
+        resolved.toMap()
+    }
+
+    suspend fun getEffectiveManifestOnce(): List<VegaProviderManifestEntry> {
+        val cached = runCatching { preferences.cachedManifest.first() }.getOrDefault(emptyList())
+        if (cached.isNotEmpty()) return cached
+        val live = syncManifest().getOrNull()
+        return if (!live.isNullOrEmpty()) live else DEFAULT_SEED_MANIFEST
+    }
+
+    /**
+     * Downloads and caches the compiled CommonJS provider bundle (`posts.js`, `meta.js`, `episodes.js`, `stream.js`)
+     * from `Zenda-Cross/vega-providers/dist/<providerValue>/`.
+     */
+    suspend fun loadProviderScriptBundle(
+        entry: VegaProviderManifestEntry,
+        forceRefresh: Boolean = false
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cacheKey = "${entry.value}_${entry.version}_v2"
+            if (!forceRefresh) {
+                memoryScriptCache[cacheKey]?.takeIf { it.isNotBlank() }?.let { return@runCatching it }
+                val diskFile = File(scriptCacheDir, "$cacheKey.bundle.js")
+                if (diskFile.exists() && diskFile.length() > 64L) {
+                    val text = diskFile.readText(Charsets.UTF_8)
+                    if (text.isNotBlank()) {
+                        memoryScriptCache[cacheKey] = text
+                        return@runCatching text
+                    }
+                }
+            }
+
+            val provDir = "$rawDistBaseUrl/dist/${entry.value}"
+            val postsJs = fetchModuleText("$provDir/posts.js", required = true)
+            val metaJs = fetchModuleText("$provDir/meta.js", required = true)
+            val streamJs = fetchModuleText("$provDir/stream.js", required = true)
+            val episodesJs = fetchModuleText("$provDir/episodes.js", required = false)
+            val catalogJs = fetchModuleText("$provDir/catalog.js", required = false)
+
+            fun wrapModule(code: String): String {
+                if (code.isBlank()) return ""
+                return """
+                    ;(function() {
+                      const __modExports = {};
+                      const __mod = { exports: __modExports };
+                      (function(exports, module, require) {
+                    $code
+                      })(__modExports, __mod, require);
+                      if (__mod.exports && typeof __mod.exports === "object") {
+                        Object.assign(exports, __mod.exports);
+                      }
+                      Object.assign(exports, __modExports);
+                      module.exports = exports;
+                    })();
+                """.trimIndent() + "\n"
+            }
+
+            val combined = buildString {
+                append(wrapModule(catalogJs))
+                append(wrapModule(postsJs))
+                append(wrapModule(metaJs))
+                append(wrapModule(episodesJs))
+                append(wrapModule(streamJs))
+            }
+            check(combined.length > 100) { "Empty provider script bundle for ${entry.displayName}" }
+
+            memoryScriptCache[cacheKey] = combined
+            runCatching {
+                File(scriptCacheDir, "$cacheKey.bundle.js").writeText(combined, Charsets.UTF_8)
+            }
+            combined
+        }
+    }
+
+    /**
+     * Verifies a specific Vega provider's script bundle and QuickJS compatibility,
+     * saving the resulting [VegaProviderCompatibility] badge in DataStore.
+     */
+    suspend fun testProviderCompatibility(
+        providerId: String
+    ): Result<VegaProviderCompatibility> = withContext(Dispatchers.IO) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        val manifest = getEffectiveManifestOnce()
+        val entry = manifest.firstOrNull { it.value == cleanId }
+            ?: return@withContext Result.failure(IllegalArgumentException("Unknown Vega provider: $cleanId"))
+
+        if (entry.disabled) {
+            val disabledComp = VegaProviderCompatibility(
+                level = VegaCompatibilityLevel.DISABLED_UPSTREAM,
+                note = "Disabled upstream in official repository",
+                lastCheckedAtMs = System.currentTimeMillis()
+            )
+            preferences.saveCompatibility(cleanId, disabledComp)
+            return@withContext Result.success(disabledComp)
+        }
+
+        val bundleRes = loadProviderScriptBundle(entry, forceRefresh = true)
+        val script = bundleRes.getOrElse { err ->
+            val unavailable = VegaProviderCompatibility(
+                level = VegaCompatibilityLevel.UNAVAILABLE,
+                note = "Script fetch failed: ${err.message?.take(60) ?: "network error"}",
+                lastCheckedAtMs = System.currentTimeMillis()
+            )
+            preferences.saveCompatibility(cleanId, unavailable)
+            return@withContext Result.success(unavailable)
+        }
+
+        val probeResult = runCatching {
+            withTimeoutOrNull(14_000L) {
+                jsRuntime.executeGetSearchPosts(
+                    providerId = entry.value,
+                    scriptSource = script,
+                    searchQuery = "Stranger Things",
+                    page = 1
+                )
+            }
+        }.getOrNull()
+
+        val compatibility = when {
+            probeResult != null && probeResult.isSuccess -> {
+                val count = probeResult.getOrNull()?.size ?: 0
+                val isStreamOnly = entry.value in STREAM_ONLY_PROVIDERS
+                VegaProviderCompatibility(
+                    level = if (isStreamOnly) VegaCompatibilityLevel.STREAMING_ONLY else VegaCompatibilityLevel.WORKING,
+                    note = if (count > 0) {
+                        "Verified in QuickJS ($count search results)"
+                    } else {
+                        "QuickJS module verified (0 results for probe)"
+                    },
+                    lastCheckedAtMs = System.currentTimeMillis()
+                )
+            }
+            probeResult != null && probeResult.isFailure -> {
+                val msg = probeResult.exceptionOrNull()?.message.orEmpty()
+                val note = when {
+                    msg.contains("403") || msg.contains("503") || msg.contains("Cloudflare", ignoreCase = true) ->
+                        "Cloudflare / upstream anti-bot challenge detected"
+                    else -> "Loaded JS; upstream returned: ${msg.take(55)}"
+                }
+                VegaProviderCompatibility(
+                    level = VegaCompatibilityLevel.LIMITED,
+                    note = note,
+                    lastCheckedAtMs = System.currentTimeMillis()
+                )
+            }
+            else -> {
+                VegaProviderCompatibility(
+                    level = VegaCompatibilityLevel.LIMITED,
+                    note = "QuickJS bundle loaded (upstream probe timed out)",
+                    lastCheckedAtMs = System.currentTimeMillis()
+                )
+            }
+        }
+        preferences.saveCompatibility(cleanId, compatibility)
+        if (compatibility.level == VegaCompatibilityLevel.WORKING || compatibility.level == VegaCompatibilityLevel.STREAMING_ONLY) {
+            healthTracker.recordProviderSuccess(cleanId)
+        } else if (compatibility.level == VegaCompatibilityLevel.UNAVAILABLE || compatibility.level == VegaCompatibilityLevel.LIMITED) {
+            val httpCode = when {
+                compatibility.note.contains("403") -> 403
+                compatibility.note.contains("429") -> 429
+                compatibility.note.contains("503") -> 503
+                else -> null
+            }
+            healthTracker.recordProviderFailure(cleanId, httpStatusCode = httpCode, reason = compatibility.note)
+        }
+        Result.success(compatibility)
+    }
+
+    /**
+     * Checks active (or all non-disabled) Vega providers with controlled concurrency (`Semaphore(3)`).
+     */
+    suspend fun testAllProviders(onlyEnabled: Boolean = false): Map<String, VegaProviderCompatibility> =
+        withContext(Dispatchers.IO) {
+            runCatching { syncBaseUrlsRegistry() }
+            val manifest = getEffectiveManifestOnce().filter { !it.disabled }
+            val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+            val targets = if (onlyEnabled) {
+                manifest.filter { entry ->
+                    val sw = switches[entry.value]
+                    sw?.streamingEnabled == true || sw?.downloadingEnabled == true
+                }.ifEmpty { manifest }
+            } else {
+                manifest
+            }
+            val checkSemaphore = Semaphore(3)
+            val pairs = coroutineScope {
+                targets.map { entry ->
+                    async(Dispatchers.IO) {
+                        checkSemaphore.withPermit {
+                            val comp = testProviderCompatibility(entry.value).getOrNull()
+                            if (comp != null) entry.value to comp else null
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            pairs.toMap()
+        }
+
+    suspend fun retryUnavailableProvider(providerId: String) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        healthTracker.clearProviderCooldown(cleanId)
+        resolvedBundleCache.keys.filter { it.contains("|$cleanId|") }.forEach {
+            resolvedBundleCache.remove(it)
+        }
+    }
+
+    /**
+     * Forces a fresh link lookup on a specific Vega provider (used to refresh expired download/stream URLs
+     * without mutating user switches or querying disabled/failed providers).
+     */
+    suspend fun refreshDownloadForProvider(
+        providerId: String,
+        media: MediaItem,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0,
+        preferredAudioLang: String = "hi",
+        preferredQuality: String = "480p"
+    ): List<DownloadOption> = withContext(Dispatchers.IO) {
+        if (!preferences.isVegaMasterEnabledOnce()) return@withContext emptyList()
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        val manifest = getEffectiveManifestOnce()
+        val entry = manifest.firstOrNull { !it.disabled && it.value.equals(cleanId, ignoreCase = true) }
+            ?: return@withContext emptyList()
+        val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        val sw = switches[entry.value] ?: VegaProviderSwitchState(entry.value)
+        if (!sw.downloadingEnabled) return@withContext emptyList()
+
+        // Evict stale cache for this provider/title
+        resolvedBundleCache.keys
+            .filter { it.startsWith("DOWNLOADING|${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${entry.value}|") }
+            .forEach { resolvedBundleCache.remove(it) }
+
+        val res = withTimeoutOrNull(20_000L) {
+            resolveSingleProviderForMedia(
+                entry = entry,
+                switchState = sw,
+                mode = VegaUsageMode.DOWNLOADING,
+                media = media,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                preferredAudioLang = preferredAudioLang,
+                preferredQuality = preferredQuality
+            )
+        }
+        res?.getOrNull()?.downloadOptions.orEmpty()
+    }
+
+    /**
+     * Resolves playable Media3 [PlaybackServer] and [SubtitleCandidate] entries across all healthy
+     * Vega providers that currently have their **Streaming** switch turned ON.
+     * Excludes temporarily failing/rate-limited providers without altering user preferences and
+     * coalesces identical concurrent scans.
+     */
+    suspend fun resolveStreamingForMedia(
+        media: MediaItem,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0,
+        preferredAudioLang: String = "hi",
+        preferredQuality: String = "480p",
+        manualPreferredProviderId: String? = null
+    ): List<VegaResolvedBundle> = withContext(Dispatchers.IO) {
+        if (!preferences.isVegaMasterEnabledOnce()) return@withContext emptyList()
+        val manualClean = manualPreferredProviderId?.trim()?.removePrefix("vega_").orEmpty()
+        val scanKey = "${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${preferredAudioLang.lowercase(Locale.US)}|$manualClean"
+        inFlightStreamingScans[scanKey]?.let { existing ->
+            if (existing.isActive) {
+                return@withContext runCatching { existing.await() }.getOrDefault(emptyList())
+            }
+        }
+        val manifest = getEffectiveManifestOnce()
+        val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        val enabledForStreaming = engineService.filterEnabledProviders(
+            providers = manifest,
+            switches = switches,
+            mode = VegaUsageMode.STREAMING
+        ).filter { entry ->
+            !healthTracker.isProviderUnavailable(entry.value) &&
+                isProviderRelevantForMedia(entry, media)
+        }.sortedWith(
+            compareBy<VegaProviderManifestEntry> { entry ->
+                if (manualClean.isNotBlank() && entry.value.equals(manualClean, ignoreCase = true)) 0 else 1
+            }.thenBy { providerExecutionPriority(it.value) }
+        )
+        if (enabledForStreaming.isEmpty()) return@withContext emptyList()
+
+        coroutineScope {
+            val job = async {
+                enabledForStreaming.map { entry ->
+                    async(Dispatchers.IO) {
+                        providerSemaphore.withPermit {
+                            withTimeoutOrNull(22_000L) {
+                                val sw = switches[entry.value] ?: VegaProviderSwitchState(entry.value)
+                                val res = resolveSingleProviderForMedia(
+                                    entry = entry,
+                                    switchState = sw,
+                                    mode = VegaUsageMode.STREAMING,
+                                    media = media,
+                                    seasonNumber = seasonNumber,
+                                    episodeNumber = episodeNumber,
+                                    preferredAudioLang = preferredAudioLang,
+                                    preferredQuality = preferredQuality
+                                )
+                                res.onFailure { err ->
+                                    recordProviderException(entry.value, err)
+                                }.onSuccess { bundle ->
+                                    if (bundle.playbackServers.isNotEmpty()) {
+                                        healthTracker.recordProviderSuccess(entry.value)
+                                    }
+                                }.getOrNull()
+                            }
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+                    .let { bundles ->
+                        rankResolvedBundlesForHindiAndMultiRes(
+                            bundles = bundles,
+                            preferredAudioLang = preferredAudioLang,
+                            manualPreferredProviderId = manualClean
+                        )
+                    }
+            }
+            inFlightStreamingScans[scanKey] = job
+            try {
+                job.await()
+            } finally {
+                inFlightStreamingScans.remove(scanKey, job)
+            }
+        }
+    }
+
+    /**
+     * Resolves direct downloadable [DownloadOption] entries across all healthy Vega providers
+     * that currently have their **Downloading** switch turned ON.
+     * Excludes temporarily failing/rate-limited providers without altering user preferences and
+     * coalesces identical concurrent scans.
+     */
+    suspend fun resolveDownloadsForMedia(
+        media: MediaItem,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0,
+        preferredAudioLang: String = "hi",
+        preferredQuality: String = "480p"
+    ): List<DownloadOption> = withContext(Dispatchers.IO) {
+        if (!preferences.isVegaMasterEnabledOnce()) return@withContext emptyList()
+        val scanKey = "${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${preferredAudioLang.lowercase(Locale.US)}"
+        inFlightDownloadScans[scanKey]?.let { existing ->
+            if (existing.isActive) {
+                return@withContext runCatching { existing.await() }.getOrDefault(emptyList())
+            }
+        }
+        val manifest = getEffectiveManifestOnce()
+        val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        val enabledForDownloading = engineService.filterEnabledProviders(
+            providers = manifest,
+            switches = switches,
+            mode = VegaUsageMode.DOWNLOADING
+        ).filter { entry ->
+            !healthTracker.isProviderUnavailable(entry.value) &&
+                isProviderRelevantForMedia(entry, media)
+        }.sortedBy { providerExecutionPriority(it.value) }
+        if (enabledForDownloading.isEmpty()) return@withContext emptyList()
+
+        coroutineScope {
+            val job = async {
+                val bundles = enabledForDownloading.map { entry ->
+                    async(Dispatchers.IO) {
+                        providerSemaphore.withPermit {
+                            withTimeoutOrNull(22_000L) {
+                                val sw = switches[entry.value] ?: VegaProviderSwitchState(entry.value)
+                                val res = resolveSingleProviderForMedia(
+                                    entry = entry,
+                                    switchState = sw,
+                                    mode = VegaUsageMode.DOWNLOADING,
+                                    media = media,
+                                    seasonNumber = seasonNumber,
+                                    episodeNumber = episodeNumber,
+                                    preferredAudioLang = preferredAudioLang,
+                                    preferredQuality = preferredQuality
+                                )
+                                res.onFailure { err ->
+                                    recordProviderException(entry.value, err)
+                                }.onSuccess { bundle ->
+                                    if (bundle.downloadOptions.isNotEmpty()) {
+                                        healthTracker.recordProviderSuccess(entry.value)
+                                    }
+                                }.getOrNull()
+                            }
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+                    .let { rawBundles ->
+                        rankResolvedBundlesForHindiAndMultiRes(
+                            bundles = rawBundles,
+                            preferredAudioLang = preferredAudioLang
+                        )
+                    }
+                bundles.flatMap { it.downloadOptions }
+                    .filterNot { healthTracker.isUrlOrProviderUnavailable(it.downloadUrl, it.providerRepoId) }
+            }
+            inFlightDownloadScans[scanKey] = job
+            try {
+                job.await()
+            } finally {
+                inFlightDownloadScans.remove(scanKey, job)
+            }
+        }
+    }
+
+    private fun recordProviderException(providerId: String, err: Throwable) {
+        val msg = err.localizedMessage.orEmpty()
+        val code = when {
+            msg.contains("403") -> 403
+            msg.contains("429") -> 429
+            msg.contains("503") -> 503
+            msg.contains("502") -> 502
+            msg.contains("500") -> 500
+            else -> null
+        }
+        // Do not blacklist provider globally merely because a single movie title wasn't in its index
+        val isSingleTitleMiss = msg.contains("No search results", ignoreCase = true) ||
+            msg.contains("No matching title", ignoreCase = true) ||
+            msg.contains("Metadata mismatch", ignoreCase = true)
+        if (!isSingleTitleMiss) {
+            healthTracker.recordProviderFailure(
+                providerId = providerId,
+                httpStatusCode = code,
+                reason = msg.take(90)
+            )
+        }
+    }
+
+    internal suspend fun resolveSingleProviderForMedia(
+        entry: VegaProviderManifestEntry,
+        switchState: VegaProviderSwitchState,
+        mode: VegaUsageMode,
+        media: MediaItem,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        preferredAudioLang: String,
+        preferredQuality: String
+    ): Result<VegaResolvedBundle> = withContext(Dispatchers.IO) {
+        runCatching {
+            // Double-check strict dual-switch enforcement before any JS/network execution
+            val modeSwitchOn = when (mode) {
+                VegaUsageMode.STREAMING -> switchState.streamingEnabled
+                VegaUsageMode.DOWNLOADING -> switchState.downloadingEnabled
+            }
+            check(!entry.disabled && modeSwitchOn) {
+                "${entry.displayName} ${mode.name.lowercase(Locale.US)} switch is OFF"
+            }
+
+            val langKey = preferredAudioLang.lowercase(Locale.US)
+            val cacheKey = "${mode.name}|${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${entry.value}|$langKey"
+            val streamCacheKey = "${VegaUsageMode.STREAMING.name}|${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${entry.value}|$langKey"
+            val dlCacheKey = "${VegaUsageMode.DOWNLOADING.name}|${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${entry.value}|$langKey"
+            val now = System.currentTimeMillis()
+            resolvedBundleCache[cacheKey]?.let { (ts, cachedBundle) ->
+                if (now - ts <= RESOLVED_CACHE_TTL_MS &&
+                    (cachedBundle.playbackServers.isNotEmpty() || cachedBundle.downloadOptions.isNotEmpty())
+                ) {
+                    return@runCatching cachedBundle
+                }
+            }
+            if (mode == VegaUsageMode.DOWNLOADING && switchState.downloadingEnabled) {
+                resolvedBundleCache[streamCacheKey]?.let { (ts, streamBundle) ->
+                    if (now - ts <= RESOLVED_CACHE_TTL_MS && streamBundle.downloadOptions.isNotEmpty()) {
+                        val reused = streamBundle.copy(mode = VegaUsageMode.DOWNLOADING)
+                        resolvedBundleCache[dlCacheKey] = ts to reused
+                        return@runCatching reused
+                    }
+                }
+            }
+
+            val script = loadProviderScriptBundle(entry).getOrThrow()
+            val query = media.title.trim()
+            check(query.isNotBlank()) { "Media title is blank" }
+
+            val initialPosts = withTimeoutOrNull(14_000L) {
+                jsRuntime.executeGetSearchPosts(
+                    providerId = entry.value,
+                    scriptSource = script,
+                    searchQuery = query,
+                    page = 1
+                ).getOrNull()
+            }.orEmpty()
+
+            var rankedPosts = rankMatchingPosts(
+                posts = initialPosts,
+                targetTitle = media.title,
+                releaseYear = media.releaseYear,
+                preferredAudioLang = preferredAudioLang,
+                mediaType = media.mediaType,
+                targetImdb = media.imdbId
+            )
+
+            // WordPress scrapers often fail when query starts with "The " (matching every post containing "The")
+            val strippedArticleQuery = query.replace(Regex("^(?i)(the|a|an)\\s+"), "").trim()
+            if (rankedPosts.isEmpty() && strippedArticleQuery != query && strippedArticleQuery.length >= 2) {
+                val retryPosts = withTimeoutOrNull(12_000L) {
+                    jsRuntime.executeGetSearchPosts(
+                        providerId = entry.value,
+                        scriptSource = script,
+                        searchQuery = strippedArticleQuery,
+                        page = 1
+                    ).getOrNull()
+                }.orEmpty()
+                val combinedPosts = (retryPosts + initialPosts).distinctBy { it.link.trim() }
+                rankedPosts = rankMatchingPosts(
+                    posts = combinedPosts,
+                    targetTitle = media.title,
+                    releaseYear = media.releaseYear,
+                    preferredAudioLang = preferredAudioLang,
+                    mediaType = media.mediaType,
+                    targetImdb = media.imdbId
+                )
+            }
+
+            check(initialPosts.isNotEmpty() || rankedPosts.isNotEmpty()) {
+                "No search results on ${entry.displayName} for $query"
+            }
+            val candidatePosts = rankedPosts.take(3)
+            check(candidatePosts.isNotEmpty()) {
+                "No matching title found on ${entry.displayName} for ${media.title}"
+            }
+
+            var lastError: Throwable? = null
+            for (matchedPost in candidatePosts) {
+                val meta = withTimeoutOrNull(14_000L) {
+                    jsRuntime.executeGetMeta(
+                        providerId = entry.value,
+                        scriptSource = script,
+                        link = matchedPost.link
+                    ).getOrNull()
+                }
+                if (meta == null) {
+                    lastError = IllegalStateException("Failed to load metadata on ${entry.displayName}")
+                    continue
+                }
+
+                // Strict IMDb ID & Meta Title guard: reject if provider redirected to a different movie/show
+                val targetImdb = media.imdbId?.trim()?.lowercase(Locale.US)?.takeIf { it.startsWith("tt") }
+                val metaImdb = meta.imdbId.trim().lowercase(Locale.US).takeIf { it.startsWith("tt") }
+                val linkContainsMetaImdb = metaImdb != null && matchedPost.link.lowercase(Locale.US).contains(metaImdb)
+                val metaTitleMatches = meta.title.isNotBlank() && isAcceptableTitleMatch(
+                    candidateTitle = meta.title,
+                    targetTitle = media.title,
+                    releaseYear = media.releaseYear,
+                    mediaType = media.mediaType
+                )
+                if (targetImdb != null && metaImdb != null && targetImdb != metaImdb && (linkContainsMetaImdb || !metaTitleMatches)) {
+                    lastError = IllegalStateException("Metadata mismatch (IMDb $metaImdb != $targetImdb) on ${entry.displayName}")
+                    continue
+                }
+                if (meta.title.isNotBlank() && !metaTitleMatches) {
+                    lastError = IllegalStateException("Metadata mismatch ('${meta.title}' != '${media.title}') on ${entry.displayName}")
+                    continue
+                }
+
+                // Series episode routing when season & episode numbers are specified
+                if (media.mediaType == MediaType.SERIES && (seasonNumber > 0 || episodeNumber > 0)) {
+                    val orderedGroups = orderGroupsForSeriesAndAudio(
+                        groups = meta.linkList,
+                        seasonNumber = seasonNumber,
+                        preferredAudioLang = preferredAudioLang
+                    )
+                    val targetSeasonNum = seasonNumber.coerceAtLeast(1)
+                    val targetEpNum = episodeNumber.coerceAtLeast(1)
+                    val aggregatedStreams = mutableListOf<VegaStream>()
+                    val aggregatedServers = mutableListOf<PlaybackServer>()
+                    val aggregatedDownloads = mutableListOf<DownloadOption>()
+                    val aggregatedSubtitles = mutableListOf<SubtitleCandidate>()
+                    val aggregatedRejected = mutableListOf<String>()
+
+                    for (selectedGroup in orderedGroups.take(4)) {
+                        val matchingDirectLinks = findAllEpisodeLinksInDirectLinks(
+                            items = selectedGroup.directLinks,
+                            seasonNumber = targetSeasonNum,
+                            episodeNumber = targetEpNum
+                        ).ifEmpty {
+                            if (selectedGroup.episodesLink.isNotBlank()) {
+                                val episodes = withTimeoutOrNull(14_000L) {
+                                    jsRuntime.executeGetEpisodes(
+                                        providerId = entry.value,
+                                        scriptSource = script,
+                                        url = selectedGroup.episodesLink
+                                    ).getOrNull()
+                                }.orEmpty()
+                                listOfNotNull(
+                                    findEpisodeLink(
+                                        episodes = episodes,
+                                        seasonNumber = targetSeasonNum,
+                                        episodeNumber = targetEpNum
+                                    )?.let { it to "" }
+                                )
+                            } else {
+                                emptyList()
+                            }
+                        }
+
+                        for ((directEpisodeLink, itemHint) in matchingDirectLinks.take(3)) {
+                            val combinedAudioLabel = "${matchedPost.title} ${selectedGroup.title} $itemHint".trim()
+                            val combinedQualityHint = listOf(selectedGroup.quality, selectedGroup.title, itemHint)
+                                .firstOrNull { VegaEngineService.detectResolutionToken(it) != null }
+                                ?: preferredQuality
+                            val bundle = engineService.resolveLinkForMode(
+                                providerEntry = entry,
+                                switchState = switchState,
+                                mode = mode,
+                                scriptSource = script,
+                                targetLink = directEpisodeLink,
+                                mediaType = "series",
+                                releaseTitle = listOf(selectedGroup.title, itemHint, matchedPost.title)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" "),
+                                preferredQuality = combinedQualityHint,
+                                preferredAudioLabelOverride = combinedAudioLabel
+                            ).getOrNull()
+
+                            if (bundle != null) {
+                                aggregatedStreams.addAll(bundle.streams)
+                                aggregatedServers.addAll(bundle.playbackServers)
+                                aggregatedDownloads.addAll(bundle.downloadOptions)
+                                aggregatedSubtitles.addAll(bundle.subtitles)
+                                aggregatedRejected.addAll(bundle.rejectedNotes)
+                            }
+                        }
+                    }
+
+                    if (aggregatedServers.isNotEmpty() || aggregatedDownloads.isNotEmpty()) {
+                        val combinedBundle = VegaResolvedBundle(
+                            providerId = entry.value,
+                            providerName = entry.displayName,
+                            mode = mode,
+                            streams = aggregatedStreams.distinctBy { it.link.trim() },
+                            playbackServers = aggregatedServers.distinctBy { "${it.streamUrl.trim()}|${it.resolutionLabel}|${it.audioPriorityLabel}" },
+                            downloadOptions = aggregatedDownloads.distinctBy { "${it.downloadUrl.trim()}|${it.resolutionCode}|${it.audioLabel}" },
+                            subtitles = aggregatedSubtitles.distinctBy { it.remoteUrl },
+                            rejectedNotes = aggregatedRejected.distinct()
+                        )
+                        val savedTs = System.currentTimeMillis()
+                        resolvedBundleCache[cacheKey] = savedTs to combinedBundle
+                        if (mode == VegaUsageMode.STREAMING && switchState.downloadingEnabled && combinedBundle.downloadOptions.isNotEmpty()) {
+                            resolvedBundleCache[dlCacheKey] = savedTs to combinedBundle.copy(mode = VegaUsageMode.DOWNLOADING)
+                        }
+                        return@runCatching combinedBundle
+                    }
+                }
+
+                // Movie resolution (or series fallback when episodes are embedded directly in meta.linkList)
+                val resolvedBundle = when (mode) {
+                    VegaUsageMode.STREAMING -> engineService.resolveForStreaming(
+                        providerEntry = entry,
+                        switchState = switchState,
+                        scriptSource = script,
+                        meta = meta,
+                        preferredAudioLang = preferredAudioLang,
+                        preferredQuality = preferredQuality,
+                        targetYear = media.releaseYear
+                    )
+                    VegaUsageMode.DOWNLOADING -> engineService.resolveForDownloading(
+                        providerEntry = entry,
+                        switchState = switchState,
+                        scriptSource = script,
+                        meta = meta,
+                        preferredAudioLang = preferredAudioLang,
+                        preferredQuality = preferredQuality,
+                        targetYear = media.releaseYear
+                    )
+                }.getOrElse { err ->
+                    lastError = err
+                    null
+                }
+
+                if (resolvedBundle != null &&
+                    (resolvedBundle.playbackServers.isNotEmpty() || resolvedBundle.downloadOptions.isNotEmpty())
+                ) {
+                    val savedTs = System.currentTimeMillis()
+                    resolvedBundleCache[cacheKey] = savedTs to resolvedBundle
+                    if (mode == VegaUsageMode.STREAMING && switchState.downloadingEnabled && resolvedBundle.downloadOptions.isNotEmpty()) {
+                        resolvedBundleCache[dlCacheKey] = savedTs to resolvedBundle.copy(mode = VegaUsageMode.DOWNLOADING)
+                    }
+                    return@runCatching resolvedBundle
+                }
+            }
+
+            throw (lastError ?: IllegalStateException("No playable streams resolved from ${entry.displayName}"))
+        }
+    }
+
+    private fun fetchModuleText(url: String, required: Boolean): String {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "LUMTV-VegaEngine/1.0")
+            .build()
+        return try {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    if (required) error("HTTP ${resp.code} fetching $url")
+                    return ""
+                }
+                VegaJsRuntime.readBoundedResponseText(resp.body, VegaJsRuntime.DEFAULT_MAX_RESPONSE_BYTES)
+            }
+        } catch (t: Throwable) {
+            if (required) throw t else ""
+        }
+    }
+
+    companion object {
+        private const val RESOLVED_CACHE_TTL_MS = 10L * 60L * 1000L
+
+        const val DEFAULT_RAW_REPO_BASE_URL =
+            "https://raw.githubusercontent.com/Zenda-Cross/vega-providers/main"
+
+        const val DEFAULT_BASE_URL_REGISTRY_URL =
+            "https://himanshu8443.github.io/providers/modflix.json"
+
+        /**
+         * Curated minimal selective list of top Vega providers covering every content category
+         * (Bollywood, Hollywood Hindi Dubbed, South Hindi Dubbed, Web Series, K-Drama, Global & Anime)
+         * with multi-resolution (480p / 720p / 1080p / 4K) and Hindi Dual-Audio support for both
+         * streaming and downloading.
+         */
+        val RECOMMENDED_ACTIVE_PROVIDERS = listOf(
+            "vega",
+            "hdhub4u",
+            "4khdhub",
+            "mod",
+            "drive",
+            "castle",
+            "movieBoxWeb",
+            "hianime"
+        )
+
+        private val FAST_PROVIDER_PRIORITY_ORDER = listOf(
+            "vega",
+            "hdhub4u",
+            "4khdhub",
+            "mod",
+            "drive",
+            "castle",
+            "movieBoxWeb",
+            "hianime",
+            "multi",
+            "uhd",
+            "autoEmbed",
+            "internetArchive"
+        )
+
+        internal fun providerExecutionPriority(providerValue: String): Int {
+            val idx = FAST_PROVIDER_PRIORITY_ORDER.indexOf(providerValue)
+            return if (idx >= 0) idx else FAST_PROVIDER_PRIORITY_ORDER.size + 10
+        }
+
+        /**
+         * Prioritizes resolved Vega bundles that deliver verified Hindi/Dual-Audio tracks
+         * AND multi-resolution quality tiers (480p / 720p / 1080p / 4K), while preserving any
+         * manual user-selected provider at rank #1.
+         */
+        internal fun rankResolvedBundlesForHindiAndMultiRes(
+            bundles: List<VegaResolvedBundle>,
+            preferredAudioLang: String = "hi",
+            manualPreferredProviderId: String = ""
+        ): List<VegaResolvedBundle> {
+            if (bundles.size <= 1) return bundles
+            val prefersHindi = preferredAudioLang.trim().lowercase(Locale.US) !in setOf("en", "eng", "english", "orig", "original")
+            val manualClean = manualPreferredProviderId.trim().removePrefix("vega_")
+            return bundles.sortedWith(
+                compareBy<VegaResolvedBundle> { bundle ->
+                    if (manualClean.isNotBlank() && bundle.providerId.equals(manualClean, ignoreCase = true)) 0 else 1
+                }.thenByDescending { bundle ->
+                    scoreBundleForHindiAndMultiRes(bundle, prefersHindi)
+                }.thenBy { bundle ->
+                    providerExecutionPriority(bundle.providerId)
+                }
+            )
+        }
+
+        private fun scoreBundleForHindiAndMultiRes(
+            bundle: VegaResolvedBundle,
+            prefersHindi: Boolean
+        ): Int {
+            var score = 0
+            val serverAudios = bundle.playbackServers.flatMap { srv ->
+                listOf(srv.audioPriorityLabel) + srv.supportedLanguages + listOf(srv.name, srv.qualityBadge)
+            }
+            val downloadAudios = bundle.downloadOptions.flatMap { opt ->
+                listOf(opt.audioLabel, opt.resolutionLabel, opt.providerServerName)
+            }
+            val allAudioText = (serverAudios + downloadAudios).joinToString(" ").lowercase(Locale.US)
+            val hasHindi = Regex("""\b(hindi|hin|dual[\s\-_]*audio|multi[\s\-_]*audio)\b""").containsMatchIn(allAudioText)
+            if (hasHindi) {
+                score += if (prefersHindi) 520 else 80
+            }
+
+            val resolutionSet = mutableSetOf<String>()
+            bundle.playbackServers.forEach { srv ->
+                val candidates = srv.availableQualities + listOf(srv.resolutionLabel, srv.qualityBadge)
+                candidates.forEach { raw ->
+                    extractCanonicalResolutionTier(raw)?.let { resolutionSet.add(it) }
+                }
+            }
+            bundle.downloadOptions.forEach { opt ->
+                extractCanonicalResolutionTier(opt.resolutionCode)?.let { resolutionSet.add(it) }
+                extractCanonicalResolutionTier(opt.resolutionLabel)?.let { resolutionSet.add(it) }
+            }
+            val hdOrBetterCount = resolutionSet.count { it != "360p" }
+            // Strongly reward providers offering multiple verified resolutions (480p / 720p / 1080p / 4K)
+            score += hdOrBetterCount * 150
+            if (resolutionSet.size >= 2) score += 160
+            if ("1080p" in resolutionSet || "2160p" in resolutionSet) score += 75
+            if ("720p" in resolutionSet) score += 45
+            if ("480p" in resolutionSet) score += 30
+
+            // Reward verified playable / downloadable volume without letting quantity beat Hindi + Multi-Res
+            score += (bundle.playbackServers.size + bundle.downloadOptions.size).coerceAtMost(8) * 18
+            return score
+        }
+
+        private fun extractCanonicalResolutionTier(raw: String): String? {
+            val lower = raw.trim().lowercase(Locale.US)
+            return when {
+                lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> "2160p"
+                lower.contains("1080") || lower.contains("fhd") -> "1080p"
+                lower.contains("720") -> "720p"
+                lower.contains("480") -> "480p"
+                lower.contains("360") -> "360p"
+                else -> null
+            }
+        }
+
+        internal val STREAM_ONLY_PROVIDERS = setOf(
+            "autoEmbed",
+            "kisskh",
+            "hianime"
+        )
+
+        internal val DEFAULT_PROVIDER_BASE_URLS = mapOf(
+            "movieBoxWeb" to "https://officialmoviebox.com",
+            "castle" to "https://api.hlowb.com",
+            "4khdhub" to "https://4khdhub.dad",
+            "eonMovies" to "https://eonmovies.com",
+            "moviezwap" to "https://www.moviezwap.pink",
+            "internetArchive" to "https://archive.org",
+            "vega" to "https://vegamovies.rs",
+            "multi" to "https://multimovies.lat",
+            "drive" to "https://moviesdrive.design",
+            "hdhub4u" to "https://hdhub4u.tv",
+            "mod" to "https://moviesmod.plus",
+            "uhd" to "https://uhdmovies.bet",
+            "autoEmbed" to "https://autoembed.cc",
+            "lux" to "https://cinemaluxe.store",
+            "luxMovies" to "https://cinemaluxe.store",
+            "cinemaLuxe" to "https://cinemaluxe.store",
+            "kat" to "https://katmoviehd.rodeo",
+            "katmovies" to "https://katmoviehd.rodeo",
+            "Topmovies" to "https://topmovies.bet",
+            "Joya9tv" to "https://joya9tv.com",
+            "filmyfly" to "https://filmyfly.deals",
+            "movies4u" to "https://movies4u.vip",
+            "zeefliz" to "https://zeefliz.store",
+            "protonMovies" to "https://protonmovies.top",
+            "guardahd" to "https://guardahd.stream",
+            "showbox" to "https://www.showbox.media",
+            "hianime" to "https://hianime.to",
+            "animeetsu" to "https://animetsu.cc",
+            "ridomovies" to "https://ridomovies.tv",
+            "ringz" to "https://ringz.tv",
+            "world4u" to "https://world4ufree.ist",
+            "123Movies" to "https://123moviesfree.net",
+            "primewire" to "https://www.primewire.tf",
+            "kmMovies" to "https://kmmovies.store",
+            "ogomovies" to "https://ogomovies.dad",
+            "tokyoInsider" to "https://www.tokyoinsider.com",
+            "kisskh" to "https://kisskh.co",
+            "flixhq" to "https://flixhq.to"
+        )
+
+        /**
+         * Curated Zenda-Cross `vega-providers` manifest snapshot ordered with top selective
+         * Hindi Dual-Audio & Multi-Resolution (480p/720p/1080p/4K) providers first so users get
+         * complete category coverage (Bollywood, Hollywood Hindi, South Hindi, Web Series & Anime)
+         * immediately even before the first live GitHub manifest sync completes.
+         */
+        val DEFAULT_SEED_MANIFEST: List<VegaProviderManifestEntry> = listOf(
+            VegaProviderManifestEntry(
+                displayName = "VegaMovies",
+                value = "vega",
+                version = "2.52",
+                type = "global",
+                disabled = false,
+                hasSettings = true
+            ),
+            VegaProviderManifestEntry(
+                displayName = "HDHub4u",
+                value = "hdhub4u",
+                version = "1.9",
+                type = "india",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "4KHDHub",
+                value = "4khdhub",
+                version = "1.5",
+                type = "india",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "MoviesMod",
+                value = "mod",
+                version = "1.7",
+                type = "global",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "MoviesDrive",
+                value = "drive",
+                version = "1.8",
+                type = "global",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "Castle TV",
+                value = "castle",
+                version = "1.2",
+                type = "global",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "MovieBox Web",
+                value = "movieBoxWeb",
+                version = "2.10",
+                type = "global",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "HiAnime",
+                value = "hianime",
+                version = "1.4",
+                type = "english",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "MultiMovies",
+                value = "multi",
+                version = "2.6",
+                type = "global",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "UHDMovies",
+                value = "uhd",
+                version = "1.6",
+                type = "global",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "AutoEmbed / MultiStream",
+                value = "autoEmbed",
+                version = "3.12",
+                type = "global",
+                disabled = false
+            ),
+            VegaProviderManifestEntry(
+                displayName = "Internet Archive",
+                value = "internetArchive",
+                version = "1.0",
+                type = "global",
+                disabled = false
+            )
+        )
+
+        fun defaultCompatibilityFor(entry: VegaProviderManifestEntry): VegaProviderCompatibility {
+            if (entry.disabled) {
+                return VegaProviderCompatibility(
+                    level = VegaCompatibilityLevel.DISABLED_UPSTREAM,
+                    note = "Disabled upstream in official manifest"
+                )
+            }
+            return when (entry.value) {
+                "movieBoxWeb", "castle", "internetArchive" -> VegaProviderCompatibility(
+                    level = VegaCompatibilityLevel.WORKING,
+                    note = "Direct MP4/HLS Streaming & Downloading verified"
+                )
+                in STREAM_ONLY_PROVIDERS -> VegaProviderCompatibility(
+                    level = VegaCompatibilityLevel.STREAMING_ONLY,
+                    note = "Adaptive HLS/Stream links · Use Streaming switch"
+                )
+                else -> VegaProviderCompatibility(
+                    level = VegaCompatibilityLevel.UNCHECKED,
+                    note = "Supports Streaming & Downloading · Tap Test to verify"
+                )
+            }
+        }
+
+        internal val ANIME_ONLY_PROVIDERS = setOf(
+            "hianime",
+            "tokyoInsider",
+            "animeetsu",
+            "anizone"
+        )
+
+        internal val NON_VOD_OR_EXCLUDED_PROVIDERS = setOf(
+            "youtube",
+            "liveTgTv",
+            "durbinLive",
+            "missav"
+        )
+
+        internal fun isProviderRelevantForMedia(
+            entry: VegaProviderManifestEntry,
+            media: MediaItem
+        ): Boolean {
+            if (entry.value in NON_VOD_OR_EXCLUDED_PROVIDERS) return false
+            if (entry.value !in ANIME_ONLY_PROVIDERS) return true
+            if (!media.aniListId.isNullOrBlank()) return true
+            val isAnimeGenre = media.genres.any {
+                it.equals("Anime", ignoreCase = true) ||
+                    it.equals("Animation", ignoreCase = true)
+            }
+            val origLang = media.originalLanguage.trim().lowercase(Locale.US)
+            return isAnimeGenre && origLang in setOf("ja", "jpn", "japanese", "")
+        }
+
+        internal fun selectBestMatchingPost(
+            posts: List<VegaPost>,
+            targetTitle: String,
+            releaseYear: String,
+            preferredAudioLang: String = "hi"
+        ): VegaPost? {
+            return rankMatchingPosts(posts, targetTitle, releaseYear, preferredAudioLang).firstOrNull()
+        }
+
+        internal fun rankMatchingPosts(
+            posts: List<VegaPost>,
+            targetTitle: String,
+            releaseYear: String,
+            preferredAudioLang: String = "hi",
+            mediaType: MediaType = MediaType.MOVIE,
+            targetImdb: String? = null
+        ): List<VegaPost> {
+            if (posts.isEmpty()) return emptyList()
+            val normTarget = stripNoiseForTitleMatch(targetTitle)
+            if (normTarget.isBlank()) return emptyList()
+            val prefersHindi = preferredAudioLang.trim().lowercase(Locale.US) !in setOf("en", "eng", "english", "orig", "original")
+
+            return posts.mapNotNull { post ->
+                val score = scoreTitleMatch(
+                    candidateTitle = post.title,
+                    targetTitle = targetTitle,
+                    releaseYear = releaseYear,
+                    mediaType = mediaType,
+                    prefersHindi = prefersHindi,
+                    candidateLink = post.link,
+                    targetImdb = targetImdb
+                )
+                if (score != null) post to score else null
+            }
+                .sortedByDescending { it.second }
+                .map { it.first }
+        }
+
+        internal fun isAcceptableTitleMatch(
+            candidateTitle: String,
+            targetTitle: String,
+            releaseYear: String = "",
+            mediaType: MediaType = MediaType.MOVIE
+        ): Boolean {
+            return scoreTitleMatch(
+                candidateTitle = candidateTitle,
+                targetTitle = targetTitle,
+                releaseYear = releaseYear,
+                mediaType = mediaType,
+                prefersHindi = true
+            ) != null
+        }
+
+        private fun scoreTitleMatch(
+            candidateTitle: String,
+            targetTitle: String,
+            releaseYear: String,
+            mediaType: MediaType,
+            prefersHindi: Boolean,
+            candidateLink: String = "",
+            targetImdb: String? = null
+        ): Int? {
+            val cleanTargetImdb = targetImdb?.trim()?.lowercase(Locale.US)?.takeIf { it.startsWith("tt") }
+            val lowerLink = candidateLink.trim().lowercase(Locale.US)
+            val linkImdb = Regex("""\b(tt\d{5,10})\b""").find(lowerLink)?.value
+            if (cleanTargetImdb != null && linkImdb != null && linkImdb != cleanTargetImdb) {
+                return null
+            }
+
+            val cleanCand = stripNoiseForTitleMatch(candidateTitle)
+            val cleanTarget = stripNoiseForTitleMatch(targetTitle)
+            if (cleanCand.isBlank() || cleanTarget.isBlank()) return null
+
+            // 1. Sequel / installment number consistency (so "Jailer" NEVER matches "Jailer 2" and vice versa)
+            val targetSequels = extractSequelNumbers(cleanTarget)
+            val candSequels = extractSequelNumbers(cleanCand)
+            if (targetSequels.isNotEmpty()) {
+                if (!targetSequels.all { it in candSequels }) return null
+            } else if (candSequels.any { it >= 2 }) {
+                return null
+            }
+
+            // 2. Release year consistency for movies (prevent 2010 vs 2024 remakes or random year mismatch)
+            val targetYear = Regex("""\b(19\d{2}|20\d{2})\b""").find(releaseYear)?.value?.toIntOrNull()
+            val candYears = Regex("""\b(19\d{2}|20\d{2})\b""").findAll(candidateTitle)
+                .mapNotNull { it.value.toIntOrNull() }
+                .toList()
+            if (targetYear != null && candYears.isNotEmpty() && mediaType == MediaType.MOVIE) {
+                val withinRange = if (candYears.size >= 2 && candYears.first() <= candYears.last()) {
+                    targetYear in (candYears.first() - 1)..(candYears.last() + 1)
+                } else {
+                    false
+                }
+                val closestYearMatch = withinRange || candYears.any { kotlin.math.abs(it - targetYear) <= 2 }
+                if (!closestYearMatch) return null
+            }
+
+            // 3. Whole-word / meaningful token verification
+            val targetTokens = meaningfulTitleTokens(cleanTarget)
+            val candTokens = meaningfulTitleTokens(cleanCand)
+            if (targetTokens.isEmpty() || candTokens.isEmpty()) return null
+
+            val candTokenSet = candTokens.toSet()
+            val exactMatch = cleanCand == cleanTarget
+            val startsWithPhrase = Regex("""\b${Regex.escape(cleanTarget)}\b""").containsMatchIn(cleanCand)
+
+            val matchedCount = targetTokens.count { t ->
+                t in candTokenSet || (t.length >= 5 && candTokens.any { c -> c.startsWith(t) || t.startsWith(c) })
+            }
+
+            val acceptableTokens = when {
+                exactMatch -> true
+                targetTokens.size == 1 -> {
+                    val only = targetTokens.first()
+                    val hasWord = only in candTokenSet
+                    if (!hasWord) false
+                    else if (only.length <= 3) candTokens.size <= 2
+                    else candTokens.size <= 4 || startsWithPhrase
+                }
+                targetTokens.size == 2 -> matchedCount == 2
+                else -> {
+                    val required = kotlin.math.ceil(targetTokens.size * 0.75).toInt().coerceAtLeast(2)
+                    val firstCoreMatches = targetTokens.first() in candTokenSet
+                    matchedCount >= required && (firstCoreMatches || matchedCount == targetTokens.size)
+                }
+            }
+            if (!acceptableTokens) return null
+
+            var score = when {
+                exactMatch -> 140
+                startsWithPhrase -> 110
+                else -> 60 + (matchedCount * 15)
+            }
+            val extraTokenPenalty = (candTokens.size - targetTokens.size).coerceAtLeast(0) * 5
+            score -= extraTokenPenalty
+
+            if (cleanTargetImdb != null && linkImdb == cleanTargetImdb) {
+                score += 500
+            }
+            if (mediaType == MediaType.MOVIE) {
+                if (lowerLink.contains("/movie/") || lowerLink.contains("type=movie")) score += 45
+                if (lowerLink.contains("/series/") || lowerLink.contains("/tv/") || lowerLink.contains("type=series")) score -= 120
+            } else if (mediaType == MediaType.SERIES) {
+                if (lowerLink.contains("/series/") || lowerLink.contains("/tv/") || lowerLink.contains("type=series")) score += 45
+                if (lowerLink.contains("/movie/") || lowerLink.contains("type=movie")) score -= 120
+            }
+
+            if (targetYear != null && candYears.any { kotlin.math.abs(it - targetYear) <= 1 }) {
+                score += 30
+            }
+            val hasHindiTag = Regex("""\b(hindi|hin|dual[\s\-_]*audio|multi[\s\-_]*audio)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(candidateTitle)
+            if (hasHindiTag) {
+                score += if (prefersHindi) 35 else 5
+            }
+            return score.coerceAtLeast(1)
+        }
+
+        private fun stripNoiseForTitleMatch(raw: String): String {
+            var s = raw.lowercase(Locale.US)
+            s = s.replace(Regex("""\[[^\]]*\]"""), " ")
+            s = s.replace(Regex("""\([^\)]*\)"""), " ")
+            s = s.replace(Regex("""\{[^\}]*\}"""), " ")
+            s = s.replace(Regex("""\b(19\d{2}|20\d{2})\b"""), " ")
+            s = s.replace(Regex("""\bs(?:eason)?\s*\d+(?:\s*[-–to]+\s*s?\d+)?\b"""), " ")
+            s = s.replace(Regex("""\b(episode|ep)\s*\d+(?:\s*[-–]+\s*\d+)?\b"""), " ")
+            s = s.replace(
+                Regex("""\b(480p|720p|1080p|2160p|4k|uhd|hdrip|web[\s\-_]*dl|webrip|bluray|brrip|dvdrip|camrip|hdcam|predvd|x264|x265|hevc|10bit|aac|ddp?5\.1|eac3|esub|subtitles?|subs?|dubbed|dual[\s\-_]*audio|multi[\s\-_]*audio|hindi|english|tamil|telugu|malayalam|kannada|punjabi|bengali|marathi|korean|japanese|chinese|download|free|watch|online|full|movie|movies|hd|part|chapter|vol|collection|anthology|trilogy|duology|quadrilogy|saga|pack|complete)\b"""),
+                " "
+            )
+            // Normalize Roman numerals & spelled-out sequel numbers
+            s = s.replace(Regex("""\btwo\b"""), "2")
+                .replace(Regex("""\bthree\b"""), "3")
+                .replace(Regex("""\bfour\b"""), "4")
+                .replace(Regex("""\bii\b"""), "2")
+                .replace(Regex("""\biii\b"""), "3")
+                .replace(Regex("""\biv\b"""), "4")
+                .replace(Regex("""\bvi\b"""), "6")
+                .replace(Regex("""\bvii\b"""), "7")
+                .replace(Regex("""\bviii\b"""), "8")
+                .replace(Regex("""\bix\b"""), "9")
+            return s.replace(Regex("[^a-z0-9]+"), " ").trim()
+        }
+
+        private fun extractSequelNumbers(cleanedTitle: String): Set<Int> {
+            return cleanedTitle.split(" ")
+                .mapNotNull { tok ->
+                    val n = tok.toIntOrNull() ?: return@mapNotNull null
+                    if (n in 2..15) n else null
+                }
+                .toSet()
+        }
+
+        private val TITLE_STOP_WORDS = setOf("the", "a", "an", "of", "and", "in", "on", "at", "to", "for", "by")
+
+        private fun meaningfulTitleTokens(cleanedTitle: String): List<String> {
+            val all = cleanedTitle.split(" ").filter { it.isNotBlank() }
+            val filtered = all.filter { it !in TITLE_STOP_WORDS }
+            return filtered.ifEmpty { all }
+        }
+
+        private fun detectExplicitLanguageFromTitle(title: String): String {
+            val cleaned = title
+                .replace(Regex("""\b(hindi|english|eng|tamil|telugu|japanese|korean)\s*(sub|subs|subtitle|subtitles)\b""", RegexOption.IGNORE_CASE), " ")
+                .lowercase(Locale.US)
+            return when {
+                Regex("""\b(hindi|hin|dual[\s\-_]*audio|multi[\s\-_]*audio)\b""").containsMatchIn(cleaned) -> "Hindi"
+                Regex("""\b(english|eng)\b""").containsMatchIn(cleaned) -> "English"
+                Regex("""\b(tamil|tam)\b""").containsMatchIn(cleaned) -> "Tamil"
+                Regex("""\b(telugu|tel)\b""").containsMatchIn(cleaned) -> "Telugu"
+                Regex("""\b(malayalam|mal)\b""").containsMatchIn(cleaned) -> "Malayalam"
+                Regex("""\b(kannada|kan)\b""").containsMatchIn(cleaned) -> "Kannada"
+                Regex("""\b(korean|kor)\b""").containsMatchIn(cleaned) -> "Korean"
+                Regex("""\b(japanese|jpn)\b""").containsMatchIn(cleaned) -> "Japanese"
+                else -> ""
+            }
+        }
+
+        private fun normalizeBaseTitle(raw: String): String {
+            return raw
+                .replace(Regex("""\[[^\]]*\]"""), " ")
+                .replace(Regex("""\([^\)]*\)"""), " ")
+                .replace(Regex("""\bS\d+(?:\s*-\s*S?\d+)?\b""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""\bSeason\s*\d+(?:\s*-\s*\d+)?\b""", RegexOption.IGNORE_CASE), " ")
+                .let { normalizeTitle(it) }
+        }
+
+        private fun normalizeTitle(raw: String): String {
+            return raw.lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9]+"), " ")
+                .trim()
+        }
+
+        private fun orderGroupsForSeriesAndAudio(
+            groups: List<VegaLinkGroup>,
+            seasonNumber: Int,
+            preferredAudioLang: String
+        ): List<VegaLinkGroup> {
+            val rankedByAudio = VegaEngineService.rankReleaseGroups(groups, preferredAudioLang).map { it.first }
+            if (seasonNumber <= 0) return rankedByAudio
+            val seasonRegex = Regex("""\b(season\s*0?$seasonNumber|s0?$seasonNumber)\b""", RegexOption.IGNORE_CASE)
+            val matchingSeason = rankedByAudio.filter { seasonRegex.containsMatchIn(it.title) }
+            if (matchingSeason.isEmpty()) return rankedByAudio
+            val remaining = rankedByAudio.filterNot { seasonRegex.containsMatchIn(it.title) }
+            return matchingSeason + remaining
+        }
+
+        internal fun findAllEpisodeLinksInDirectLinks(
+            items: List<VegaDirectLinkItem>,
+            seasonNumber: Int,
+            episodeNumber: Int
+        ): List<Pair<String, String>> {
+            if (items.isEmpty()) return emptyList()
+            val matched = mutableListOf<Pair<String, String>>()
+            if (seasonNumber > 0) {
+                val seasonEpRegex = Regex(
+                    """\b(?:s(?:eason)?[\s\-_]*0?$seasonNumber[\s\-_.:]*e(?:p(?:isode)?)?[\s\-_]*0?$episodeNumber)\b""",
+                    RegexOption.IGNORE_CASE
+                )
+                items.filter { seasonEpRegex.containsMatchIn(it.title) }.forEach { item ->
+                    val url = item.link.ifBlank { item.episodesLink }
+                    if (url.isNotBlank()) matched.add(url to "${item.title} ${item.quality}".trim())
+                }
+            }
+            if (matched.isEmpty()) {
+                val epRegex = Regex("""\b(ep(?:isode)?[\s\-_]*0?$episodeNumber|e[\s\-_]*0?$episodeNumber)\b""", RegexOption.IGNORE_CASE)
+                items.filter { epRegex.containsMatchIn(it.title) }.forEach { item ->
+                    val url = item.link.ifBlank { item.episodesLink }
+                    if (url.isNotBlank()) matched.add(url to "${item.title} ${item.quality}".trim())
+                }
+            }
+            if (matched.isEmpty()) {
+                val singleFallback = items.getOrNull(episodeNumber - 1) ?: items.firstOrNull()
+                val url = singleFallback?.let { it.link.ifBlank { it.episodesLink } }.orEmpty()
+                if (url.isNotBlank()) {
+                    matched.add(url to "${singleFallback?.title.orEmpty()} ${singleFallback?.quality.orEmpty()}".trim())
+                }
+            }
+            return matched.distinctBy { it.first }
+        }
+
+        internal fun findEpisodeInDirectLinks(
+            items: List<VegaDirectLinkItem>,
+            seasonNumber: Int,
+            episodeNumber: Int
+        ): String? {
+            return findAllEpisodeLinksInDirectLinks(items, seasonNumber, episodeNumber).firstOrNull()?.first
+        }
+
+        internal fun findEpisodeLink(
+            episodes: List<VegaEpisode>,
+            seasonNumber: Int,
+            episodeNumber: Int
+        ): String? {
+            if (episodes.isEmpty()) return null
+            if (seasonNumber > 0) {
+                val seasonEpRegex = Regex(
+                    """\b(?:s(?:eason)?[\s\-_]*0?$seasonNumber[\s\-_.:]*e(?:p(?:isode)?)?[\s\-_]*0?$episodeNumber)\b""",
+                    RegexOption.IGNORE_CASE
+                )
+                episodes.firstOrNull { seasonEpRegex.containsMatchIn(it.title) }?.let { matched ->
+                    return matched.link
+                }
+            }
+            val epRegex = Regex("""\b(ep(?:isode)?[\s\-_]*0?$episodeNumber|e[\s\-_]*0?$episodeNumber)\b""", RegexOption.IGNORE_CASE)
+            val matched = episodes.firstOrNull { epRegex.containsMatchIn(it.title) }
+                ?: episodes.getOrNull(episodeNumber - 1)
+                ?: episodes.firstOrNull()
+            return matched?.link
+        }
+    }
+}

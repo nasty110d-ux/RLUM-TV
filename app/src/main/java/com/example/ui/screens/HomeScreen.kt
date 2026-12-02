@@ -2,6 +2,12 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,12 +21,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -30,10 +38,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Movie
@@ -59,10 +69,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.catalog.DynamicSuggestionRows
 import com.example.data.catalog.HomeFeedData
 import com.example.model.AuthSession
@@ -81,9 +94,15 @@ import com.example.ui.components.PosterCard
 import com.example.ui.components.ShimmerHomeSkeleton
 import com.example.ui.components.categoryIconFor
 import com.example.ui.theme.CardSurface
+import com.example.ui.theme.DeepBurgundy
+import com.example.ui.theme.DeepSurface
 import com.example.ui.theme.LumGold
 import com.example.ui.theme.LumYellow
 import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.PearlWhite
+import com.example.ui.theme.PearlescentSilver
+import com.example.ui.theme.RichMaroon
+import com.example.ui.theme.RubyCrimson
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -268,20 +287,14 @@ fun HomeScreen(
                         // 1. Dynamic Hero Spotlight with animated genre mood glow & freshness badge
                         item(key = "hero_banner") {
                             Box(modifier = Modifier.fillMaxWidth()) {
-                                AnimatedContent(
-                                    targetState = filteredHeroItems,
-                                    transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(220)) },
-                                    label = "dynamic_hero_filter_transition"
-                                ) { heroList ->
-                                    HeroFeaturedCarousel(
-                                        items = heroList,
-                                        isSaved = isSaved,
-                                        onWatchNow = onWatchNow,
-                                        onMoreDetails = onOpenDetails,
-                                        onToggleWatchlist = onToggleWatchlist,
-                                        heroHeight = adaptiveHeroHeight
-                                    )
-                                }
+                                HeroFeaturedCarousel(
+                                    items = filteredHeroItems,
+                                    isSaved = isSaved,
+                                    onWatchNow = onWatchNow,
+                                    onMoreDetails = onOpenDetails,
+                                    onToggleWatchlist = onToggleWatchlist,
+                                    heroHeight = adaptiveHeroHeight
+                                )
                                 LumTvTopBar(
                                     authSession = authSession,
                                     guestAvatarId = guestAvatarId,
@@ -291,50 +304,93 @@ fun HomeScreen(
                             }
                         }
 
-                        // 2. Dynamic Filter Bar: All | Films | Web Series + Live Freshness Indicator
+                        // 2. Dynamic Filter Bar: All | Films | Web Series + Refresh Action
                         item(key = "dynamic_filter_bar") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    HomeFeedFilter.entries.forEach { filter ->
-                                        val selected = activeFilter == filter
-                                        Surface(
-                                            onClick = { activeFilter = filter },
-                                            shape = CircleShape,
-                                            color = if (selected) LumGold else CardSurface,
-                                            border = if (selected) null else BorderStroke(1.dp, SubtleBorder),
-                                            modifier = Modifier.testTag("home_filter_${filter.name.lowercase()}")
-                                        ) {
-                                            Text(
-                                                text = filter.label,
-                                                style = MaterialTheme.typography.labelLarge.copy(
-                                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
-                                                ),
-                                                color = if (selected) Color.White else TextPrimary,
-                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = CardSurface.copy(alpha = 0.88f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        HomeFeedFilter.entries.forEach { filter ->
+                                            val selected = activeFilter == filter
+                                            val pillBg by animateColorAsState(
+                                                targetValue = if (selected) RubyCrimson else Color.Transparent,
+                                                animationSpec = tween(durationMillis = 220),
+                                                label = "home_filter_pill_bg"
                                             )
+                                            val pillText by animateColorAsState(
+                                                targetValue = if (selected) Color.White else PearlescentSilver,
+                                                animationSpec = tween(durationMillis = 220),
+                                                label = "home_filter_pill_text"
+                                            )
+                                            Surface(
+                                                onClick = { activeFilter = filter },
+                                                shape = CircleShape,
+                                                color = pillBg,
+                                                border = if (selected) BorderStroke(0.75.dp, PearlWhite.copy(alpha = 0.25f)) else null,
+                                                modifier = Modifier.testTag("home_filter_${filter.name.lowercase()}")
+                                            ) {
+                                                Text(
+                                                    text = filter.label,
+                                                    style = MaterialTheme.typography.labelLarge.copy(
+                                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                        fontSize = 13.sp
+                                                    ),
+                                                    color = pillText,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
 
-                                IconButton(
+                                val refreshSpinTransition = rememberInfiniteTransition(label = "home_refresh_spin")
+                                val refreshAngle by refreshSpinTransition.animateFloat(
+                                    initialValue = 0f,
+                                    targetValue = 360f,
+                                    animationSpec = infiniteRepeatable(
+                                        animation = tween(durationMillis = 850, easing = LinearEasing),
+                                        repeatMode = RepeatMode.Restart
+                                    ),
+                                    label = "home_refresh_angle"
+                                )
+                                Surface(
                                     onClick = {
                                         isRefreshing = true
                                         onRetry()
                                     },
-                                    modifier = Modifier.testTag("home_refresh_releases_button")
+                                    shape = CircleShape,
+                                    color = if (isRefreshing) DeepBurgundy else CardSurface.copy(alpha = 0.88f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isRefreshing) RubyCrimson.copy(alpha = 0.7f) else PearlWhite.copy(alpha = 0.12f)
+                                    ),
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("home_refresh_releases_button")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Refresh new releases",
-                                        tint = TextSecondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Refresh new releases",
+                                            tint = if (isRefreshing) PearlWhite else PearlescentSilver,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .rotate(if (isRefreshing) refreshAngle else 0f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -349,17 +405,24 @@ fun HomeScreen(
                                             Row(
                                                 modifier = Modifier.padding(horizontal = 16.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PlayCircle,
-                                                    contentDescription = null,
-                                                    tint = LumGold,
-                                                    modifier = Modifier.size(20.dp)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(3.5.dp)
+                                                        .height(18.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            Brush.verticalGradient(
+                                                                colors = listOf(LumYellow, LumGold)
+                                                            )
+                                                        )
                                                 )
                                                 Text(
                                                     text = "Continue Watching",
-                                                    style = MaterialTheme.typography.headlineMedium,
+                                                    style = MaterialTheme.typography.titleLarge.copy(
+                                                        fontWeight = FontWeight.ExtraBold
+                                                    ),
                                                     color = TextPrimary
                                                 )
                                             }
@@ -381,49 +444,122 @@ fun HomeScreen(
                                     }
                                 }
 
-                                // Quick Genre Discovery Pills
+                                // Sleek Modern Single-Row Browse Genres Carousel
                                 item(key = "category_pills") {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp, bottom = 20.dp)
+                                            .testTag("home_browse_genres_section")
                                     ) {
-                                        items(categories, key = { it.id }) { category ->
-                                            Surface(
-                                                onClick = {
-                                                    if (category.id == "anime") {
-                                                        onSelectSeriesGenre(category.title)
-                                                        activeFilter = HomeFeedFilter.SERIES
-                                                    } else {
-                                                        onSelectFilmsGenre(category.title)
-                                                        activeFilter = HomeFeedFilter.FILMS
-                                                    }
-                                                },
-                                                shape = CircleShape,
-                                                color = CardSurface,
-                                                border = BorderStroke(1.dp, SubtleBorder),
-                                                modifier = Modifier.testTag("category_chip_${category.id}")
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(3.5.dp)
+                                                    .height(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        Brush.verticalGradient(
+                                                            colors = listOf(LumYellow, LumGold)
+                                                        )
+                                                    )
+                                            )
+                                            Text(
+                                                text = "Browse Genres",
+                                                style = MaterialTheme.typography.titleLarge.copy(
+                                                    fontWeight = FontWeight.ExtraBold
+                                                ),
+                                                color = TextPrimary
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(8.dp))
+
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            items(categories, key = { it.id }) { category ->
+                                                val accentColor = remember(category.id) {
+                                                    genreAccentColor(category.id)
+                                                }
+                                                Surface(
+                                                    onClick = {
+                                                        if (category.id == "anime") {
+                                                            onSelectSeriesGenre(category.title)
+                                                            activeFilter = HomeFeedFilter.SERIES
+                                                        } else {
+                                                            onSelectFilmsGenre(category.title)
+                                                            activeFilter = HomeFeedFilter.FILMS
+                                                        }
+                                                    },
+                                                    shape = CircleShape,
+                                                    color = Color(0xFF12141C),
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        Brush.horizontalGradient(
+                                                            listOf(
+                                                                accentColor.copy(alpha = 0.55f),
+                                                                Color.White.copy(alpha = 0.10f)
+                                                            )
+                                                        )
+                                                    ),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 44.dp)
+                                                        .testTag("category_chip_${category.id}")
                                                 ) {
-                                                    Icon(
-                                                        imageVector = categoryIconFor(category.id),
-                                                        contentDescription = null,
-                                                        tint = LumGold,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                    Text(
-                                                        text = category.title,
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        color = TextPrimary
-                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .background(
+                                                                Brush.horizontalGradient(
+                                                                    listOf(
+                                                                        accentColor.copy(alpha = 0.22f),
+                                                                        Color(0xFF141720).copy(alpha = 0.95f)
+                                                                    )
+                                                                )
+                                                            )
+                                                            .padding(start = 10.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(28.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(accentColor.copy(alpha = 0.20f)),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = categoryIconFor(category.id),
+                                                                    contentDescription = null,
+                                                                    tint = accentColor,
+                                                                    modifier = Modifier.size(15.dp)
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = category.title,
+                                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    fontSize = 13.5.sp
+                                                                ),
+                                                                color = TextPrimary,
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(14.dp))
                                 }
 
                                 // 1. New Releases
@@ -736,7 +872,7 @@ private fun InlineGenreFilterRow(
     onSelectGenre: (String) -> Unit
 ) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(genres, key = { it }) { genre ->
@@ -746,19 +882,47 @@ private fun InlineGenreFilterRow(
                 shape = CircleShape,
                 color = if (selected) LumGold else CardSurface,
                 border = if (selected) null else BorderStroke(1.dp, SubtleBorder),
-                modifier = Modifier.testTag("${testTagPrefix}_${genre.lowercase().replace(" ", "_")}")
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 40.dp)
+                    .testTag("${testTagPrefix}_${genre.lowercase().replace(" ", "_")}")
             ) {
-                Text(
-                    text = genre,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
-                    ),
-                    color = if (selected) Color.White else TextPrimary,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!genre.equals("All", ignoreCase = true)) {
+                        Icon(
+                            imageVector = categoryIconFor(genre.lowercase()),
+                            contentDescription = null,
+                            tint = if (selected) Color.White else genreAccentColor(genre.lowercase()),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Text(
+                        text = genre,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                        ),
+                        color = if (selected) Color.White else TextPrimary
+                    )
+                }
             }
         }
     }
+}
+
+private fun genreAccentColor(categoryId: String): Color = when (categoryId.lowercase()) {
+    "action" -> RubyCrimson
+    "horror" -> RichMaroon
+    "thriller" -> RubyCrimson
+    "scifi", "sci-fi" -> PearlescentSilver
+    "comedy" -> PearlWhite
+    "drama" -> RichMaroon
+    "mystery" -> PearlescentSilver
+    "anime" -> PearlWhite
+    "hindi" -> RubyCrimson
+    else -> PearlWhite
 }
 
 @Composable

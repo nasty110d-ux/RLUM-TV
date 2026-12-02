@@ -3,6 +3,50 @@ package com.example.vega
 import com.example.model.DownloadOption
 import com.example.model.PlaybackServer
 import com.example.model.SubtitleCandidate
+import java.security.MessageDigest
+import java.util.Locale
+
+object VegaProviderIds {
+    const val PREFIX = "vega:"
+
+    fun toManagedId(rawVegaValue: String): String {
+        val clean = rawVegaValue.trim()
+        return if (clean.startsWith(PREFIX)) clean else "$PREFIX$clean"
+    }
+
+    fun extractVegaValue(managedOrRawId: String?): String {
+        val clean = managedOrRawId.orEmpty().trim()
+        return if (clean.startsWith(PREFIX)) clean.removePrefix(PREFIX) else clean
+    }
+
+    fun isVegaId(id: String?): Boolean {
+        val clean = id.orEmpty().trim()
+        return clean.startsWith(PREFIX)
+    }
+
+    fun stablePostItemId(providerValue: String, link: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("${providerValue.trim()}|${link.trim()}".toByteArray(Charsets.UTF_8))
+        val hex = digest.take(8).joinToString("") { "%02x".format(it) }
+        val safeProv = providerValue.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        return "vega_${safeProv}_$hex"
+    }
+}
+
+enum class VegaCompatibilityLevel(val label: String) {
+    WORKING("Working"),
+    STREAMING_ONLY("Streaming Only"),
+    LIMITED("Limited"),
+    UNAVAILABLE("Unavailable"),
+    DISABLED_UPSTREAM("Disabled Upstream"),
+    UNCHECKED("Unchecked")
+}
+
+data class VegaProviderCompatibility(
+    val level: VegaCompatibilityLevel = VegaCompatibilityLevel.UNCHECKED,
+    val note: String = "Tap test or enable to check compatibility",
+    val lastCheckedAtMs: Long = 0L
+)
 
 /**
  * Metadata entry parsed from Zenda-Cross `vega-providers/manifest.json`.
@@ -15,18 +59,23 @@ data class VegaProviderManifestEntry(
     val type: String = "global",
     val disabled: Boolean = false,
     val hasSettings: Boolean = false
-)
+) {
+    val managedId: String get() = VegaProviderIds.toManagedId(value)
+}
 
 /**
  * Independent per-provider Streaming and Downloading switches.
+ * Safe default: BOTH start `false` until explicitly enabled by the user.
  * A provider disabled for streaming is never used as a streaming fallback,
  * and a provider disabled for downloading is never used as a download fallback.
  */
 data class VegaProviderSwitchState(
     val providerId: String,
-    val streamingEnabled: Boolean = true,
-    val downloadingEnabled: Boolean = true
-)
+    val streamingEnabled: Boolean = false,
+    val downloadingEnabled: Boolean = false
+) {
+    val isEnabled: Boolean get() = streamingEnabled || downloadingEnabled
+}
 
 enum class VegaUsageMode {
     STREAMING,
@@ -36,6 +85,11 @@ enum class VegaUsageMode {
 data class VegaCatalogCategory(
     val title: String,
     val filter: String
+)
+
+data class VegaCatalogResponse(
+    val catalog: List<VegaCatalogCategory> = emptyList(),
+    val genres: List<VegaCatalogCategory> = emptyList()
 )
 
 data class VegaPost(
@@ -94,15 +148,16 @@ data class VegaStream(
     val headers: Map<String, String> = emptyMap(),
     val subtitles: List<VegaSubtitle> = emptyList(),
     val drm: VegaDrmConfig? = null,
+    val nonDownloadableServer: Boolean = false,
     val providerId: String = "",
     val releaseTitle: String = ""
 ) {
     val normalizedType: String
-        get() = type.trim().lowercase()
+        get() = type.trim().lowercase(Locale.US)
 
     val isDirectPlayableInMedia3: Boolean
         get() {
-            val lowerLink = link.trim().lowercase()
+            val lowerLink = link.trim().lowercase(Locale.US)
             if (!lowerLink.startsWith("http://") && !lowerLink.startsWith("https://")) return false
             if (normalizedType in setOf("embed", "iframe", "html", "webpage")) return false
             if (lowerLink.endsWith(".html") || lowerLink.endsWith(".htm")) return false
@@ -117,9 +172,10 @@ data class VegaStream(
     val isDownloadableByWorkManager: Boolean
         get() {
             if (!isDirectPlayableInMedia3) return false
-            val lowerLink = link.trim().lowercase()
+            if (drm != null || nonDownloadableServer) return false
+            val lowerLink = link.trim().lowercase(Locale.US)
             // DASH (.mpd) streaming works in Media3, but LUMTV's DownloadWorker only supports
-            // direct MP4/MKV/WebM (HTTP Range) and HLS (.m3u8) offline playlists.
+            // non-DRM direct MP4/MKV/WebM (HTTP Range) and HLS (.m3u8) offline playlists.
             if (normalizedType in setOf("dash", "mpd") || lowerLink.contains(".mpd")) return false
             return true
         }
@@ -142,3 +198,13 @@ data class VegaResolvedBundle(
     val subtitles: List<SubtitleCandidate>,
     val rejectedNotes: List<String> = emptyList()
 )
+
+data class VegaProviderUiState(
+    val manifest: VegaProviderManifestEntry,
+    val switchState: VegaProviderSwitchState,
+    val compatibility: VegaProviderCompatibility,
+    val customBaseUrl: String = ""
+) {
+    val isCompatibleForSelection: Boolean
+        get() = !manifest.disabled && compatibility.level != VegaCompatibilityLevel.DISABLED_UPSTREAM
+}

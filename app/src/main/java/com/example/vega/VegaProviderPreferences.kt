@@ -8,6 +8,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -38,8 +39,10 @@ class InMemoryVegaKvStorage : VegaKvStorage {
 }
 
 /**
- * Isolated DataStore for Vega POC master switch, per-provider dual switches
- * (`streamingEnabled` and `downloadingEnabled`), and `kvStore` values.
+ * Isolated DataStore for Vega master switch (defaults OFF), per-provider dual switches
+ * (`streamingEnabled` and `downloadingEnabled`, both defaulting OFF), cached manifest,
+ * base URL overrides, compatibility statuses, and `kvStore` values.
+ *
  * Completely separate from `lumtv_preferences` and Nxsha state.
  */
 class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
@@ -47,29 +50,61 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
     private val masterEnabledKey = booleanPreferencesKey("vega_poc_enabled")
     private val switchesJsonKey = stringPreferencesKey("vega_provider_switches_json")
     private val kvStoreJsonKey = stringPreferencesKey("vega_provider_kv_json")
+    private val manifestCacheJsonKey = stringPreferencesKey("vega_manifest_cache_json")
+    private val baseUrlsJsonKey = stringPreferencesKey("vega_base_urls_json")
+    private val compatibilityJsonKey = stringPreferencesKey("vega_compatibility_json")
 
-    val vegaPocEnabled: Flow<Boolean> = context.vegaPocDataStore.data.map { prefs ->
-        prefs[masterEnabledKey] ?: true
+    /**
+     * Global Vega Master Switch. Safe default: `false` (OFF).
+     */
+    val vegaMasterEnabled: Flow<Boolean> = context.vegaPocDataStore.data.map { prefs ->
+        prefs[masterEnabledKey] ?: false
     }
+
+    /** Backwards-compatible alias used by POC verification tests. */
+    val vegaPocEnabled: Flow<Boolean> get() = vegaMasterEnabled
 
     val providerSwitches: Flow<Map<String, VegaProviderSwitchState>> =
         context.vegaPocDataStore.data.map { prefs ->
             decodeSwitches(prefs[switchesJsonKey].orEmpty())
         }
 
-    suspend fun setVegaPocEnabled(enabled: Boolean) {
+    val cachedManifest: Flow<List<VegaProviderManifestEntry>> =
+        context.vegaPocDataStore.data.map { prefs ->
+            decodeManifestJson(prefs[manifestCacheJsonKey].orEmpty())
+        }
+
+    val baseUrls: Flow<Map<String, String>> =
+        context.vegaPocDataStore.data.map { prefs ->
+            decodeStringMap(prefs[baseUrlsJsonKey].orEmpty())
+        }
+
+    val compatibilityMap: Flow<Map<String, VegaProviderCompatibility>> =
+        context.vegaPocDataStore.data.map { prefs ->
+            decodeCompatibilityMap(prefs[compatibilityJsonKey].orEmpty())
+        }
+
+    suspend fun isVegaMasterEnabledOnce(): Boolean {
+        val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull()
+        return prefs?.get(masterEnabledKey) ?: false
+    }
+
+    suspend fun setVegaMasterEnabled(enabled: Boolean) {
         context.vegaPocDataStore.edit { it[masterEnabledKey] = enabled }
     }
+
+    suspend fun setVegaPocEnabled(enabled: Boolean) = setVegaMasterEnabled(enabled)
 
     suspend fun setProviderSwitches(
         providerId: String,
         streamingEnabled: Boolean,
         downloadingEnabled: Boolean
     ) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
         context.vegaPocDataStore.edit { prefs ->
             val current = decodeSwitches(prefs[switchesJsonKey].orEmpty()).toMutableMap()
-            current[providerId] = VegaProviderSwitchState(
-                providerId = providerId,
+            current[cleanId] = VegaProviderSwitchState(
+                providerId = cleanId,
                 streamingEnabled = streamingEnabled,
                 downloadingEnabled = downloadingEnabled
             )
@@ -77,38 +112,103 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
         }
     }
 
+    suspend fun setStreamingEnabled(providerId: String, enabled: Boolean) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        context.vegaPocDataStore.edit { prefs ->
+            val current = decodeSwitches(prefs[switchesJsonKey].orEmpty()).toMutableMap()
+            val prev = current[cleanId] ?: VegaProviderSwitchState(providerId = cleanId)
+            current[cleanId] = prev.copy(streamingEnabled = enabled)
+            prefs[switchesJsonKey] = encodeSwitches(current)
+        }
+    }
+
+    suspend fun setDownloadingEnabled(providerId: String, enabled: Boolean) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        context.vegaPocDataStore.edit { prefs ->
+            val current = decodeSwitches(prefs[switchesJsonKey].orEmpty()).toMutableMap()
+            val prev = current[cleanId] ?: VegaProviderSwitchState(providerId = cleanId)
+            current[cleanId] = prev.copy(downloadingEnabled = enabled)
+            prefs[switchesJsonKey] = encodeSwitches(current)
+        }
+    }
+
     suspend fun getSwitchState(providerId: String): VegaProviderSwitchState {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
         val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull()
         val map = decodeSwitches(prefs?.get(switchesJsonKey).orEmpty())
-        return map[providerId] ?: VegaProviderSwitchState(providerId = providerId)
+        return map[cleanId] ?: VegaProviderSwitchState(providerId = cleanId)
+    }
+
+    suspend fun saveCachedManifest(entries: List<VegaProviderManifestEntry>) {
+        context.vegaPocDataStore.edit { prefs ->
+            prefs[manifestCacheJsonKey] = encodeManifestJson(entries)
+        }
+    }
+
+    suspend fun saveBaseUrls(urls: Map<String, String>) {
+        if (urls.isEmpty()) return
+        context.vegaPocDataStore.edit { prefs ->
+            val current = decodeStringMap(prefs[baseUrlsJsonKey].orEmpty()).toMutableMap()
+            urls.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) current[k.trim()] = v.trim()
+            }
+            prefs[baseUrlsJsonKey] = encodeStringMap(current)
+        }
+    }
+
+    suspend fun setCustomBaseUrl(providerId: String, baseUrl: String) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        context.vegaPocDataStore.edit { prefs ->
+            val current = decodeStringMap(prefs[baseUrlsJsonKey].orEmpty()).toMutableMap()
+            if (baseUrl.isBlank()) current.remove(cleanId) else current[cleanId] = baseUrl.trim()
+            prefs[baseUrlsJsonKey] = encodeStringMap(current)
+        }
+    }
+
+    suspend fun getBaseUrl(providerId: String): String {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull() ?: return ""
+        return decodeStringMap(prefs[baseUrlsJsonKey].orEmpty())[cleanId].orEmpty()
+    }
+
+    suspend fun saveCompatibility(providerId: String, compatibility: VegaProviderCompatibility) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        context.vegaPocDataStore.edit { prefs ->
+            val current = decodeCompatibilityMap(prefs[compatibilityJsonKey].orEmpty()).toMutableMap()
+            current[cleanId] = compatibility
+            prefs[compatibilityJsonKey] = encodeCompatibilityMap(current)
+        }
     }
 
     override suspend fun getString(providerId: String, key: String): String? {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
         val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull() ?: return null
         val root = runCatching { JSONObject(prefs[kvStoreJsonKey].orEmpty().ifBlank { "{}" }) }
             .getOrNull() ?: return null
-        val providerObj = root.optJSONObject(providerId) ?: return null
+        val providerObj = root.optJSONObject(cleanId) ?: return null
         return if (providerObj.has(key) && !providerObj.isNull(key)) providerObj.optString(key) else null
     }
 
     override suspend fun setString(providerId: String, key: String, value: String) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
         context.vegaPocDataStore.edit { prefs ->
             val root = runCatching { JSONObject(prefs[kvStoreJsonKey].orEmpty().ifBlank { "{}" }) }
                 .getOrElse { JSONObject() }
-            val providerObj = root.optJSONObject(providerId) ?: JSONObject()
+            val providerObj = root.optJSONObject(cleanId) ?: JSONObject()
             providerObj.put(key, value)
-            root.put(providerId, providerObj)
+            root.put(cleanId, providerObj)
             prefs[kvStoreJsonKey] = root.toString()
         }
     }
 
     override suspend fun deleteKey(providerId: String, key: String) {
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
         context.vegaPocDataStore.edit { prefs ->
             val root = runCatching { JSONObject(prefs[kvStoreJsonKey].orEmpty().ifBlank { "{}" }) }
                 .getOrElse { JSONObject() }
-            val providerObj = root.optJSONObject(providerId) ?: return@edit
+            val providerObj = root.optJSONObject(cleanId) ?: return@edit
             providerObj.remove(key)
-            root.put(providerId, providerObj)
+            root.put(cleanId, providerObj)
             prefs[kvStoreJsonKey] = root.toString()
         }
     }
@@ -136,8 +236,87 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
                     val item = obj.optJSONObject(id) ?: continue
                     out[id] = VegaProviderSwitchState(
                         providerId = id,
-                        streamingEnabled = item.optBoolean("streamingEnabled", true),
-                        downloadingEnabled = item.optBoolean("downloadingEnabled", true)
+                        streamingEnabled = item.optBoolean("streamingEnabled", false),
+                        downloadingEnabled = item.optBoolean("downloadingEnabled", false)
+                    )
+                }
+                out
+            }.getOrDefault(emptyMap())
+        }
+
+        private fun encodeManifestJson(entries: List<VegaProviderManifestEntry>): String {
+            val arr = JSONArray()
+            entries.forEach { e ->
+                arr.put(
+                    JSONObject()
+                        .put("display_name", e.displayName)
+                        .put("value", e.value)
+                        .put("version", e.version)
+                        .put("icon", e.icon)
+                        .put("type", e.type)
+                        .put("disabled", e.disabled)
+                        .put("hasSettings", e.hasSettings)
+                )
+            }
+            return arr.toString()
+        }
+
+        private fun decodeManifestJson(raw: String): List<VegaProviderManifestEntry> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching { VegaEngineService.parseManifestJson(raw) }.getOrDefault(emptyList())
+        }
+
+        private fun encodeStringMap(map: Map<String, String>): String {
+            val obj = JSONObject()
+            map.forEach { (k, v) -> obj.put(k, v) }
+            return obj.toString()
+        }
+
+        private fun decodeStringMap(raw: String): Map<String, String> {
+            if (raw.isBlank()) return emptyMap()
+            return runCatching {
+                val obj = JSONObject(raw)
+                val out = linkedMapOf<String, String>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k, "").trim()
+                    if (v.isNotBlank()) out[k] = v
+                }
+                out
+            }.getOrDefault(emptyMap())
+        }
+
+        private fun encodeCompatibilityMap(map: Map<String, VegaProviderCompatibility>): String {
+            val obj = JSONObject()
+            map.forEach { (id, comp) ->
+                obj.put(
+                    id,
+                    JSONObject()
+                        .put("level", comp.level.name)
+                        .put("note", comp.note)
+                        .put("lastCheckedAtMs", comp.lastCheckedAtMs)
+                )
+            }
+            return obj.toString()
+        }
+
+        private fun decodeCompatibilityMap(raw: String): Map<String, VegaProviderCompatibility> {
+            if (raw.isBlank()) return emptyMap()
+            return runCatching {
+                val obj = JSONObject(raw)
+                val out = linkedMapOf<String, VegaProviderCompatibility>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    val item = obj.optJSONObject(id) ?: continue
+                    val level = VegaCompatibilityLevel.entries.firstOrNull {
+                        it.name == item.optString("level")
+                    } ?: VegaCompatibilityLevel.UNCHECKED
+                    out[id] = VegaProviderCompatibility(
+                        level = level,
+                        note = item.optString("note", ""),
+                        lastCheckedAtMs = item.optLong("lastCheckedAtMs", 0L)
                     )
                 }
                 out
