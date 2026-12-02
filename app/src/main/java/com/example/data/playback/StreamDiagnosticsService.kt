@@ -214,15 +214,18 @@ class StreamDiagnosticsService {
 
             return servers.sortedWith(
                 compareBy<PlaybackServer> { srv ->
-                    // Direct non-offline streams always outrank web embeds
-                    val isDirect = srv.providerType != StreamProviderType.WEB_EMBED
-                    val isOffline = probesById[srv.id]?.status == ServerHealthStatus.OFFLINE
-                    when {
-                        isDirect && !isOffline -> 0
-                        !isDirect && !isOffline -> 1
-                        isDirect -> 2
-                        else -> 3
-                    }
+                    if (probesById[srv.id]?.status == ServerHealthStatus.OFFLINE) 1 else 0
+                }.thenBy { srv ->
+                    if (hasExplicitRepo && srv.repoId.equals(cleanPriority, ignoreCase = true)) 0 else 1
+                }.thenBy { srv ->
+                    // Direct Vega/Native streams ALWAYS stay ahead of Nxsha WEB_EMBED fallbacks
+                    if (srv.providerType != StreamProviderType.WEB_EMBED) 0 else 1
+                }.thenBy { srv ->
+                    // #1 Priority: Preferred Audio Track (Hindi -> English -> Original Source Language)
+                    resolveServerAudioRank(srv, preferredAudioLang)
+                }.thenBy { srv ->
+                    // #2 Priority: Preferred Resolution Ladder (480p -> 720p -> 1080p -> higher)
+                    NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                 }.thenBy { srv ->
                     when (probesById[srv.id]?.status) {
                         ServerHealthStatus.ONLINE -> 0
@@ -231,9 +234,8 @@ class StreamDiagnosticsService {
                         ServerHealthStatus.OFFLINE -> 3
                     }
                 }.thenBy { srv ->
-                    if (hasExplicitRepo && srv.repoId.equals(cleanPriority, ignoreCase = true)) 0 else 1
-                }.thenBy { srv ->
-                    resolveServerAudioRank(srv, preferredAudioLang)
+                    // Primary resolution ladder: 480p -> 720p -> 1080p -> higher -> <480p
+                    NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                 }.thenBy { srv ->
                     if (srv.isPrimaryMirror) 0 else 1
                 }.thenBy { srv ->

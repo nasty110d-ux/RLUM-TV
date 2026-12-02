@@ -546,20 +546,22 @@ fun HeroFeaturedCarousel(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Star,
-                            contentDescription = null,
-                            tint = RatingGold,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = media.formattedRating,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = TextPrimary
-                        )
+                        if (media.rating > 0.0) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = RatingGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = media.formattedRating,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                        }
                         if (media.releaseYear.isNotBlank()) {
                             Text(
-                                text = "·  ${media.releaseYear}",
+                                text = if (media.rating > 0.0) "·  ${media.releaseYear}" else media.releaseYear,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = TextPrimary.copy(alpha = 0.88f)
                             )
@@ -848,7 +850,8 @@ fun PosterCard(
     media: MediaItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    transitionKey: String = "poster_${media.mediaKey}"
+    transitionKey: String = "poster_${media.mediaKey}",
+    showProviderBadge: Boolean = true
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -1041,6 +1044,29 @@ fun PosterCard(
                             color = TextPrimary
                         )
                     }
+                }
+            }
+
+            if (showProviderBadge && media.sourceProviderName.isNotBlank()) {
+                Surface(
+                    color = ObsidianBlack.copy(alpha = 0.82f),
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.18f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = media.sourceProviderName,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp
+                        ),
+                        color = LumYellow,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
             }
         }

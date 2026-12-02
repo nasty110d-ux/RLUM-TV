@@ -235,8 +235,8 @@ fun PlayerScreen(
     autoAudioSelectionEnabled: Boolean = true,
     defaultStreamQuality: String = PlaybackProvider.DEFAULT_QUALITY_PREF,
     defaultServerPriority: String = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
-    dataSaverEnabled: Boolean = true,
-    preferredMaxQuality: String = "480p",
+    dataSaverEnabled: Boolean = false,
+    preferredMaxQuality: String = "1080p",
     autoProviderFallback: Boolean = true,
     pipEnabledByDefault: Boolean,
     isInPipMode: Boolean,
@@ -277,6 +277,7 @@ fun PlayerScreen(
     ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     unavailableProviders: List<UnavailableSourceEntry> = emptyList(),
     vegaRuntimeHealth: Map<String, VegaProviderRuntimeStatus> = emptyMap(),
+    vegaActive: Boolean = false,
     onRetryUnavailableProvider: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -304,17 +305,23 @@ fun PlayerScreen(
         mutableStateOf(NxshaAudioPolicy.normalizeCode(rawInitial))
     }
     var selectedQualityCode by remember(request, defaultStreamQuality) {
+        val rawInitial = request.initialResolution?.takeIf { it.isNotBlank() }
+            ?: defaultStreamQuality.ifBlank { PlaybackProvider.DEFAULT_QUALITY_PREF }
         mutableStateOf<String?>(
-            request.initialResolution?.takeIf { it.isNotBlank() }
-                ?: playbackProvider.resolveResolutionCode(defaultStreamQuality)
+            if (playbackProvider.isAutoQuality(rawInitial)) {
+                "auto"
+            } else {
+                playbackProvider.resolveResolutionCode(rawInitial)
+            }
         )
     }
+    val isAutoQualityMode = playbackProvider.isAutoQuality(selectedQualityCode)
     val networkSnapshot = remember(context, selectedQualityCode) {
         NetworkQualityAdvisor.inspectNetwork(context)
     }
     val qualityDecision = remember(selectedQualityCode, dataSaverEnabled, preferredMaxQuality, networkSnapshot) {
         NetworkQualityAdvisor.resolveDecision(
-            requestedQuality = selectedQualityCode ?: PlaybackProvider.DEFAULT_QUALITY_CODE,
+            requestedQuality = selectedQualityCode ?: PlaybackProvider.DEFAULT_QUALITY_PREF,
             dataSaverEnabled = dataSaverEnabled,
             preferredMaxQuality = preferredMaxQuality,
             network = networkSnapshot
@@ -335,8 +342,8 @@ fun PlayerScreen(
     var embedReloadNonce by remember { mutableIntStateOf(0) }
     var webViewRecoveryKey by remember { mutableIntStateOf(0) }
     var manualAudioSelected by remember(request) { mutableStateOf(false) }
-    var qualityPresetMode by remember(request, effectiveResolutionCode, dataSaverEnabled) {
-        mutableStateOf(if (dataSaverEnabled || effectiveResolutionCode == "360p" || effectiveResolutionCode == "480p") "auto_saver" else "exact")
+    var qualityPresetMode by remember(request, isAutoQualityMode, dataSaverEnabled) {
+        mutableStateOf(if (isAutoQualityMode || dataSaverEnabled) "auto_saver" else "manual")
     }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
@@ -454,7 +461,8 @@ fun PlayerScreen(
         selectedQualityCode,
         activeServerPriority,
         asyncResolvedServers,
-        asyncResolutionCompleted
+        asyncResolutionCompleted,
+        vegaActive
     ) {
         val isLocalOffline = request.media.previewStreamUrl?.startsWith("file://") == true
         val baseServers = when {
@@ -474,9 +482,8 @@ fun PlayerScreen(
             val webEmbed = baseServers.filter {
                 it.providerType == StreamProviderType.WEB_EMBED
             }
-            // Keep direct Vega/native streams prioritized first while preserving Nxsha WEB_EMBED
-            // servers in the pool for manual switching and automatic failover.
-            nativeDirect + webEmbed
+            // Strict single-engine rule: when Vega is ON, Nxsha WEB_EMBED stays strictly disabled.
+            if (vegaActive) nativeDirect else (nativeDirect + webEmbed)
         }
     }
 
@@ -536,13 +543,10 @@ fun PlayerScreen(
     var autoAudioAttemptedForServer by remember(request, activeServer?.id) { mutableStateOf(false) }
     LaunchedEffect(servers, asyncResolvedServers, selectedLangCode, selectedQualityCode, linkRefreshNonce) {
         if (!userManuallySelectedServer) {
-            val directCandidates = servers.filter {
-                it.id !in failedServerIds &&
-                    it.providerType != StreamProviderType.WEB_EMBED
-            }
-            val candidatePool = directCandidates.ifEmpty {
-                servers.filter { it.id !in failedServerIds }
-            }
+            val allHealthy = servers.filter { it.id !in failedServerIds }
+            val directHealthy = allHealthy.filter { it.providerType != StreamProviderType.WEB_EMBED }
+            // Keep Direct Vega/Native streams strictly ahead of Nxsha WEB_EMBED when Vega is active
+            val candidatePool = directHealthy.ifEmpty { allHealthy }
             if (candidatePool.isNotEmpty()) {
                 val targetHeight = selectedQualityCode
                     ?.filter { it.isDigit() }
@@ -551,10 +555,16 @@ fun PlayerScreen(
                     ?: 480
                 val bestCandidate = candidatePool.minWithOrNull(
                     compareBy<PlaybackServer> { srv ->
+                        // #1 Priority: Preferred Audio Track (Hindi -> English -> Original)
                         StreamDiagnosticsService.resolveServerAudioRank(srv, selectedLangCode)
                     }.thenBy { srv ->
-                        val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull() ?: 480
-                        kotlin.math.abs(h - targetHeight)
+                        // #2 Priority: Preferred Resolution (480p -> 720p -> 1080p -> higher in Auto)
+                        if (isAutoQualityMode) {
+                            NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
+                        } else {
+                            val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull() ?: 480
+                            kotlin.math.abs(h - targetHeight)
+                        }
                     }
                 )
                 val current = activeServer
@@ -649,11 +659,14 @@ fun PlayerScreen(
         val directServerAudio = activeServer
             ?.takeIf { it.providerType != StreamProviderType.WEB_EMBED }
             ?.let { srv ->
-                srv.audioPriorityLabel.takeIf {
-                    it.isNotBlank() &&
+                srv.supportedLanguages.firstOrNull {
+                    it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true)
+                } ?: srv.audioPriorityLabel.takeIf {
+                    (srv.supportedLanguages.isNotEmpty() || srv.streamUrl.startsWith("file://")) &&
+                        it.isNotBlank() &&
                         !it.equals("Default Audio", ignoreCase = true) &&
                         !it.contains(">")
-                } ?: srv.supportedLanguages.firstOrNull { it.isNotBlank() }
+                }
             }
         activeEmbedAudio?.takeIf { it.isNotBlank() && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) }
             ?: diagnosedAudioTrack.takeIf { it.isNotBlank() && !it.contains(">") && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) }
@@ -766,9 +779,7 @@ fun PlayerScreen(
             ?: 480
 
         val nextCandidate = candidatePool.minWithOrNull(
-            compareBy<PlaybackServer> {
-                if (it.providerType != StreamProviderType.WEB_EMBED) 0 else 1
-            }.thenBy { srv ->
+            compareBy<PlaybackServer> { srv ->
                 when (serverProbes[srv.id]?.status) {
                     ServerHealthStatus.ONLINE -> 0
                     ServerHealthStatus.SLOW -> 1
@@ -776,23 +787,28 @@ fun PlayerScreen(
                     ServerHealthStatus.OFFLINE -> 3
                 }
             }.thenBy { srv ->
+                // #1 Priority: Preferred Audio Track
                 StreamDiagnosticsService.resolveServerAudioRank(srv, selectedLangCode)
             }.thenBy { srv ->
                 if (srv.upstreamGroup !in failedGroups) 0 else 1
             }.thenBy { srv ->
-                val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull()
-                if (h != null && h > 0) kotlin.math.abs(h - targetHeight)
-                else NxshaResolutionPolicy.rankNear480pOrMore(srv.resolutionLabel)
+                // #2 Priority: Preferred Resolution
+                if (isAutoQualityMode) {
+                    NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
+                } else {
+                    val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull()
+                    if (h != null && h > 0) kotlin.math.abs(h - targetHeight)
+                    else NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
+                }
             }
         )
 
-        val maxAttempts = (servers.size.coerceAtLeast(3) + 4)
+        val maxAttempts = (servers.size.coerceAtLeast(4) + 6)
         when {
             autoProviderFallback && nextCandidate != null && autoFailoverAttempts < maxAttempts -> {
                 autoFailoverAttempts++
                 val livePos = (exoPositionProvider.get()?.invoke() ?: currentPositionMs)
                 if (livePos > 1500L) pendingSeekPositionMs = livePos
-                // Adjust quality to Auto if next provider does not support the previous manual resolution
                 val prevQual = selectedQualityCode
                 if (!prevQual.isNullOrBlank() &&
                     !prevQual.equals("auto", ignoreCase = true) &&
@@ -833,13 +849,41 @@ fun PlayerScreen(
                 isBuffering = true
                 capturedNativeStream = null
                 embedVideoDetected = false
-                autoSwitchNotice = "Refreshing stream link..."
+                autoSwitchNotice = "Refreshing stream sources..."
                 linkRefreshNonce++
                 true
             }
             else -> {
-                playbackError = reason
-                false
+                // Inject emergency Nxsha backup ONLY when Vega is OFF (strict single-engine isolation).
+                val hasEmbedInPool = servers.any { it.providerType == StreamProviderType.WEB_EMBED }
+                val emergencyNxsha = if (!vegaActive && !hasEmbedInPool && request.media.hasNxshaPlayableId && request.media.previewStreamUrl?.startsWith("file://") != true) {
+                    val livePos = (exoPositionProvider.get()?.invoke() ?: currentPositionMs)
+                    if (livePos > 1500L) pendingSeekPositionMs = livePos
+                    playbackProvider.resolveServers(
+                        media = request.media,
+                        seasonNumber = request.seasonNumber,
+                        episodeNumber = request.episodeNumber,
+                        preferredLang = selectedLangCode,
+                        preferredSub = selectedSubCode,
+                        preferredQuality = selectedQualityCode ?: "auto",
+                        serverPriority = activeServerPriority,
+                        dataSaverEnabled = dataSaverEnabled,
+                        preferredMaxQuality = preferredMaxQuality
+                    )
+                } else {
+                    emptyList()
+                }
+                if (emergencyNxsha.isNotEmpty()) {
+                    asyncResolvedServers = (asyncResolvedServers.orEmpty() + emergencyNxsha).distinctBy { it.id }
+                    playbackError = null
+                    isBuffering = true
+                    autoSwitchNotice = "Connecting backup stream..."
+                    activeServerId = emergencyNxsha.first().id
+                    true
+                } else {
+                    playbackError = reason
+                    false
+                }
             }
         }
     }
@@ -952,10 +996,16 @@ fun PlayerScreen(
     var nextEpisodeCountdown by remember(request) { mutableIntStateOf(10) }
 
     val trackSelector = remember(context) {
-        DefaultTrackSelector(context)
+        val adaptiveFactory = androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.Factory(
+            /* minDurationForQualityIncreaseMs = */ 6_000,
+            /* maxDurationForQualityDecreaseMs = */ 10_000,
+            /* minDurationToRetainAfterDiscardMs = */ 10_000,
+            /* bandwidthFraction = */ 0.75f
+        )
+        DefaultTrackSelector(context, adaptiveFactory)
     }
 
-    // Fast-start, buffer-free ExoPlayer with DefaultTrackSelector & optimal adaptive load control
+    // Fast-start, buffer-free ExoPlayer with AdaptiveTrackSelection (480p -> 720p -> 1080p -> higher)
     val exoPlayer = remember(context, trackSelector) {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -964,9 +1014,9 @@ fun PlayerScreen(
         val fastLoadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 15_000, // minBufferMs
-                50_000, // maxBufferMs
-                1_000,  // bufferForPlaybackMs (fast 1s start)
-                2_000   // bufferForPlaybackAfterRebufferMs
+                45_000, // maxBufferMs
+                800,    // bufferForPlaybackMs (fast <1s start)
+                1_800   // bufferForPlaybackAfterRebufferMs
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -974,9 +1024,11 @@ fun PlayerScreen(
             buildDataSaverHindiParameters(
                 base = trackSelector.parameters,
                 preferredLang = selectedLangCode,
-                targetResolutionCode = effectiveResolutionCode,
+                targetResolutionCode = selectedQualityCode ?: effectiveResolutionCode,
                 dataSaverMode = dataSaverEnabled,
-                subtitlesOff = selectedSubCode == "off"
+                subtitlesOff = selectedSubCode == "off",
+                isAutoQuality = isAutoQualityMode,
+                preferredMaxQuality = preferredMaxQuality
             )
         )
         ExoPlayer.Builder(context)
@@ -1023,7 +1075,7 @@ fun PlayerScreen(
         if (isEmbedMode) {
             maxOf(
                 embedDetectedAudioTracks.size,
-                activeServer?.supportedLanguages?.size ?: 3
+                activeServer?.supportedLanguages?.size ?: 0
             )
         } else {
             val exoCodes = exoAudioTracks
@@ -1041,13 +1093,17 @@ fun PlayerScreen(
             val extraDubLangs = servers.filter {
                 it.providerType != StreamProviderType.WEB_EMBED &&
                     !it.streamUrl.startsWith("file://") &&
-                    it.audioPriorityLabel.isNotBlank() &&
-                    !it.audioPriorityLabel.equals("Default Audio", ignoreCase = true) &&
-                    !it.audioPriorityLabel.equals("Original Audio", ignoreCase = true)
-            }.map { srv ->
-                val mapped = playbackProvider.mapLanguageNameToCode(srv.audioPriorityLabel)
+                    it.supportedLanguages.isNotEmpty()
+            }.flatMap { srv ->
+                srv.supportedLanguages.filter {
+                    it.isNotBlank() &&
+                        !it.equals("Default Audio", ignoreCase = true) &&
+                        !it.equals("Original Audio", ignoreCase = true)
+                }
+            }.map { langName ->
+                val mapped = playbackProvider.mapLanguageNameToCode(langName)
                 if (mapped == NxshaAudioPolicy.CODE_DEFAULT) {
-                    srv.audioPriorityLabel.trim().lowercase(Locale.US)
+                    langName.trim().lowercase(Locale.US)
                 } else {
                     mapped
                 }
@@ -1066,8 +1122,7 @@ fun PlayerScreen(
     ) {
         if (isEmbedMode) {
             embedDetectedHeights.distinct().size > 1 ||
-                (activeServer?.availableQualities?.size ?: 0) > 1 ||
-                servers.any { it.providerType == StreamProviderType.WEB_EMBED }
+                (activeServer?.availableQualities?.size ?: 0) > 1
         } else {
             val exoVariantCount = qualityOptions.count { it.id != "auto_saver" }
             val directServerQualities = servers.filter {
@@ -1182,11 +1237,29 @@ fun PlayerScreen(
         }
     }
 
-    // Observe Lifecycle ON_STOP:
+    // Observe Lifecycle ON_PAUSE / ON_STOP:
+    // - Always flush resume position on pause/background so progress is never lost
     // - If dismissed while in PiP -> save resume and close player cleanly
-    // - If backgrounded without entering PiP (Auto PiP disabled or paused) -> pause playback to avoid background audio leaks
+    // - If backgrounded without entering PiP -> pause playback cleanly
     DisposableEffect(lifecycleOwner, isInPipMode) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                val livePos = if (!latestIsEmbedMode && !isDisposed) {
+                    runCatching { exoPlayer.currentPosition }.getOrDefault(latestCurrentPos)
+                        .coerceAtLeast(latestCurrentPos)
+                } else {
+                    latestCurrentPos
+                }
+                val liveDur = if (!latestIsEmbedMode && !isDisposed) {
+                    runCatching { exoPlayer.duration }.getOrDefault(latestDuration)
+                        .takeIf { it >= 30_000L } ?: latestDuration
+                } else {
+                    latestDuration
+                }
+                if (livePos >= 2_000L) {
+                    latestOnProgressUpdate(latestRequest, livePos, liveDur.coerceAtLeast(60_000L), latestServerName)
+                }
+            }
             if (event == Lifecycle.Event.ON_STOP) {
                 if (isInPipMode || activity?.isInPictureInPictureMode == true) {
                     pauseAndExitPlayer()
@@ -1471,26 +1544,119 @@ fun PlayerScreen(
         }
     }
 
-    // Honest empty-stream recovery: if async resolution finishes with zero verified servers,
-    // stop buffering immediately and show recovery actions instead of spinning forever.
-    LaunchedEffect(asyncResolutionCompleted, servers.size, isDisposed, isClosingPlayer) {
+    // Resilient empty-stream recovery: when Vega is OFF, auto-populate Nxsha routes;
+    // when Vega is ON, keep Nxsha strictly disabled and show a clean retryable Vega prompt.
+    LaunchedEffect(asyncResolutionCompleted, servers.size, isDisposed, isClosingPlayer, vegaActive) {
         if (asyncResolutionCompleted && servers.isEmpty() && !isDisposed && !isClosingPlayer) {
-            isBuffering = false
-            if (playbackError == null) {
-                playbackError = "No verified stream found for ${request.media.title} on active providers. Try enabling more providers or switching streaming engine in Settings."
+            val emergencyRoutes = if (!vegaActive && request.media.hasNxshaPlayableId) {
+                playbackProvider.resolveServers(
+                    media = request.media,
+                    seasonNumber = request.seasonNumber,
+                    episodeNumber = request.episodeNumber,
+                    preferredLang = selectedLangCode,
+                    preferredSub = selectedSubCode,
+                    preferredQuality = selectedQualityCode ?: "auto",
+                    serverPriority = activeServerPriority,
+                    dataSaverEnabled = dataSaverEnabled,
+                    preferredMaxQuality = preferredMaxQuality
+                )
+            } else {
+                emptyList()
+            }
+            if (emergencyRoutes.isNotEmpty()) {
+                asyncResolvedServers = emergencyRoutes
+                playbackError = null
+                isBuffering = true
+            } else {
+                isBuffering = false
+                if (playbackError == null) {
+                    playbackError = if (vegaActive) {
+                        "No Vega stream resolved yet for ${request.media.title}. Tap Retry or enable another Vega provider in Settings."
+                    } else {
+                        "Switching stream sources for ${request.media.title}... Tap Retry or switch server."
+                    }
+                }
             }
         }
     }
 
-    // Smart Failover Watchdog: gives mobile connections 15s to connect or start playing before auto-switching
+    // Smart Auto-Resolution Rebuffer Step-Down for single-URL multi-res direct streams:
+    // If a high-res (1080p/4K) single-URL stream stalls in Auto mode while a 720p or 480p mirror
+    // with the same audio exists, seamlessly step down without losing playback position.
+    LaunchedEffect(activeServer?.id, isBuffering, isEmbedMode, isAutoQualityMode, playbackError) {
+        val currentSrv = activeServer
+        if (isAutoQualityMode &&
+            !isEmbedMode &&
+            isBuffering &&
+            playbackError == null &&
+            currentSrv != null &&
+            !currentSrv.streamUrl.startsWith("file://")
+        ) {
+            val currentHeight = currentSrv.resolutionLabel.filter { it.isDigit() }.toIntOrNull() ?: 0
+            if (currentHeight > 480) {
+                delay(6_500L)
+                if (isBuffering && !isDisposed && !isClosingPlayer && playbackError == null) {
+                    val lowerMirror = servers
+                        .filter { srv ->
+                            srv.id != currentSrv.id &&
+                                srv.id !in failedServerIds &&
+                                srv.providerType != StreamProviderType.WEB_EMBED &&
+                                !srv.streamUrl.startsWith("file://") &&
+                                StreamDiagnosticsService.resolveServerAudioRank(srv, selectedLangCode) <=
+                                StreamDiagnosticsService.resolveServerAudioRank(currentSrv, selectedLangCode)
+                        }
+                        .filter { srv ->
+                            val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull() ?: 0
+                            h in 480 until currentHeight
+                        }
+                        .minByOrNull { NetworkQualityAdvisor.resolutionLadderRank(it.resolutionLabel) }
+                    if (lowerMirror != null) {
+                        val livePos = (exoPositionProvider.get()?.invoke() ?: currentPositionMs)
+                        if (livePos > 1500L) pendingSeekPositionMs = livePos
+                        autoSwitchNotice = "Auto quality · ${lowerMirror.resolutionLabel}"
+                        activeServerId = lowerMirror.id
+                    }
+                }
+            }
+        }
+    }
+
+    // Smart Failover Watchdog: gives slow mobile connections 24s to connect and NEVER interrupts playing streams
     LaunchedEffect(activeServer?.id, isEmbedMode, isBuffering, embedVideoDetected, playbackError, embedReloadNonce, asyncResolutionCompleted) {
         val srv = activeServer
         val waitingForPlay = isBuffering || (isEmbedMode && !embedVideoDetected)
         if (srv != null && asyncResolutionCompleted && waitingForPlay && playbackError == null) {
-            delay(15_000L)
-            val stillWaiting = isBuffering || (isEmbedMode && !embedVideoDetected)
+            val posBeforeWait = currentPositionMs
+            delay(24_000L)
+            val exoActuallyPlaying = !isEmbedMode && !isDisposed && runCatching { exoPlayer.isPlaying }.getOrDefault(false)
+            val stillWaiting = (isBuffering || (isEmbedMode && !embedVideoDetected)) &&
+                !exoActuallyPlaying &&
+                currentPositionMs <= posBeforeWait + 500L
             if (stillWaiting && playbackError == null && !isDisposed && !isClosingPlayer) {
-                tryNextAutoServer("${srv.name} unavailable · Switching stream...")
+                tryNextAutoServer("Reconnecting on faster stream...")
+            }
+        }
+    }
+
+    // Automatic calm reconnect when playbackError is set so user is never stuck on an error card
+    LaunchedEffect(playbackError) {
+        if (playbackError != null && !isDisposed && !isClosingPlayer) {
+            delay(4_500L)
+            if (playbackError != null && !isDisposed && !isClosingPlayer) {
+                playbackError = null
+                failedServerIds = emptySet()
+                autoFailoverAttempts = 0
+                hasRefreshedSignedLinks = false
+                isBuffering = true
+                if (isEmbedMode) {
+                    embedVideoDetected = false
+                    embedReloadNonce++
+                } else if (resolveServersAsync != null && request.media.previewStreamUrl?.startsWith("file://") != true) {
+                    asyncResolutionCompleted = false
+                    linkRefreshNonce++
+                } else {
+                    retryPlaybackNonce++
+                }
             }
         }
     }
@@ -1504,15 +1670,17 @@ fun PlayerScreen(
     }
 
     // Sync track selector preferences cleanly in-place without re-preparing active ExoPlayer source
-    LaunchedEffect(selectedLangCode, effectiveResolutionCode, dataSaverEnabled, selectedSubCode) {
+    LaunchedEffect(selectedLangCode, selectedQualityCode, effectiveResolutionCode, dataSaverEnabled, preferredMaxQuality, selectedSubCode, isAutoQualityMode) {
         if (!isDisposed) {
             trackSelector.setParameters(
                 buildDataSaverHindiParameters(
                     base = trackSelector.parameters,
                     preferredLang = selectedLangCode,
-                    targetResolutionCode = effectiveResolutionCode,
+                    targetResolutionCode = selectedQualityCode ?: effectiveResolutionCode,
                     dataSaverMode = dataSaverEnabled,
-                    subtitlesOff = selectedSubCode == "off"
+                    subtitlesOff = selectedSubCode == "off",
+                    isAutoQuality = isAutoQualityMode,
+                    preferredMaxQuality = preferredMaxQuality
                 )
             )
         }
@@ -1574,9 +1742,11 @@ fun PlayerScreen(
                 buildDataSaverHindiParameters(
                     base = trackSelector.parameters,
                     preferredLang = selectedLangCode,
-                    targetResolutionCode = effectiveResolutionCode,
+                    targetResolutionCode = selectedQualityCode ?: effectiveResolutionCode,
                     dataSaverMode = dataSaverEnabled,
-                    subtitlesOff = selectedSubCode == "off"
+                    subtitlesOff = selectedSubCode == "off",
+                    isAutoQuality = isAutoQualityMode,
+                    preferredMaxQuality = preferredMaxQuality
                 )
             )
             exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
@@ -1635,22 +1805,29 @@ fun PlayerScreen(
                 playbackManager?.updateBufferingState(bufferingNow)
                 if (playbackState == Player.STATE_READY) {
                     activeServer?.let { onReportServerHealth(it.id, true, 200) }
-                    val actualDur = exoPlayer.duration
+                    val actualDur = runCatching { exoPlayer.duration }.getOrDefault(-1L)
                     if (actualDur >= 30_000L) {
                         durationMs = actualDur
-                        if (pendingSeekPositionMs > 0L) {
-                            val targetSeek = pendingSeekPositionMs.coerceIn(0L, (actualDur - 1000L).coerceAtLeast(0L))
-                            exoPlayer.seekTo(targetSeek)
-                            currentPositionMs = targetSeek
-                            pendingSeekPositionMs = 0L
-                        }
                     } else if (actualDur > 0L) {
                         durationMs = actualDur
                     }
+                    if (pendingSeekPositionMs > 1_500L) {
+                        val canSeek = actualDur >= 10_000L || runCatching { exoPlayer.isCurrentMediaItemSeekable }.getOrDefault(false)
+                        if (canSeek) {
+                            val targetSeek = if (actualDur > 2_000L) {
+                                pendingSeekPositionMs.coerceIn(0L, (actualDur - 1_500L).coerceAtLeast(0L))
+                            } else {
+                                pendingSeekPositionMs
+                            }
+                            runCatching { exoPlayer.seekTo(targetSeek) }
+                            currentPositionMs = targetSeek
+                            pendingSeekPositionMs = 0L
+                        }
+                    }
                 }
                 if (playbackState == Player.STATE_ENDED) {
-                    val dur = exoPlayer.duration.takeIf { it >= 30_000L } ?: durationMs
-                    onProgressUpdate(request, dur, dur, activeServerName)
+                    val dur = runCatching { exoPlayer.duration }.getOrDefault(-1L).takeIf { it >= 30_000L } ?: durationMs
+                    latestOnProgressUpdate(latestRequest, dur, dur, latestServerName)
                     if (autoPlayNextEpisode && nextEpisode != null) {
                         nextEpisodeCountdown = 8
                         showNextEpisodeOverlay = true
@@ -1667,14 +1844,26 @@ fun PlayerScreen(
             override fun onTracksChanged(tracks: Tracks) {
                 if (!isEmbedMode) {
                     if (autoAudioSelectionEnabled && !manualAudioSelected) {
-                        applyPreferredAudioCascade(tracks, trackSelector, selectedLangCode)
+                        applyPreferredAudioCascade(
+                            tracks = tracks,
+                            trackSelector = trackSelector,
+                            preferredLang = selectedLangCode,
+                            originalLang = request.media.originalLanguage
+                        )
                     }
                     val actualDurMs = runCatching { exoPlayer.duration }.getOrDefault(durationMs)
                         .takeIf { it >= 30_000L } ?: durationMs
                     val serverAudioFallback = activeServer
                         ?.takeIf { it.providerType != StreamProviderType.WEB_EMBED }
-                        ?.audioPriorityLabel
-                        ?.takeIf { it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true) }
+                        ?.let { srv ->
+                            srv.supportedLanguages.firstOrNull {
+                                it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true)
+                            } ?: srv.audioPriorityLabel.takeIf {
+                                (srv.supportedLanguages.isNotEmpty() || srv.streamUrl.startsWith("file://")) &&
+                                    it.isNotBlank() &&
+                                    !it.equals("Default Audio", ignoreCase = true)
+                            }
+                        }
                     val fallbackAudioLabel = serverAudioFallback
                         ?: playbackProvider.resolveTruthfulAudioLabelForMedia(
                             request.media,
@@ -1712,7 +1901,6 @@ fun PlayerScreen(
                         val betterHindiServer = servers.firstOrNull { candidate ->
                             candidate.id != currentSrv.id &&
                                 candidate.id !in failedServerIds &&
-                                candidate.providerType != StreamProviderType.WEB_EMBED &&
                                 StreamDiagnosticsService.resolveServerAudioRank(candidate, NxshaAudioPolicy.CODE_HINDI) == 0
                         }
                         if (betterHindiServer != null) {
@@ -1790,6 +1978,24 @@ fun PlayerScreen(
                 }
                 if (!isEmbedMode) {
                     isBuffering = false
+                    val livePos = runCatching { exoPlayer.currentPosition }.getOrDefault(currentPositionMs)
+                    if (livePos > 1_500L) pendingSeekPositionMs = livePos
+                    val isTransientNetwork = error.errorCode in setOf(
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                        PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+                    )
+                    if (isTransientNetwork && autoFailoverAttempts < 2 && !isDisposed) {
+                        autoFailoverAttempts++
+                        isBuffering = true
+                        autoSwitchNotice = "Reconnecting stream..."
+                        runCatching {
+                            exoPlayer.prepare()
+                            exoPlayer.playWhenReady = true
+                        }
+                        return
+                    }
                     if (capturedNativeStream != null) {
                         ExtractedStreamCache.invalidate(streamCacheKey)
                         capturedNativeStream = null
@@ -1798,11 +2004,10 @@ fun PlayerScreen(
                         .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
                         .firstOrNull()
                     val plainReason = when (rootHttp?.responseCode) {
-                        426 -> "Stream server rejected connection format (HTTP 426). Trying another source..."
-                        401, 403, 410 -> "Stream link expired or unavailable (HTTP ${rootHttp.responseCode}). Refreshing..."
-                        404 -> "Media stream not found on server. Trying another source..."
-                        429 -> "Provider rate limit reached. Waiting or switching source..."
-                        else -> "Unable to play this stream. Trying another source..."
+                        401, 403, 410 -> "Refreshing stream link..."
+                        404 -> "Switching to next stream..."
+                        429 -> "Switching to faster mirror..."
+                        else -> "Reconnecting stream..."
                     }
                     tryNextAutoServer(plainReason)
                 }
@@ -1812,21 +2017,15 @@ fun PlayerScreen(
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    // Record watch history / continue watching
-    LaunchedEffect(request, activeServerName, isEmbedMode, isPlaying, playbackSpeed) {
+    // Reliable watch history / Continue Watching sync for EVERY streaming mode (ExoPlayer + WebView Embed)
+    LaunchedEffect(request.media.mediaKey, request.seasonNumber, request.episodeNumber) {
         var ticks = 0
-        delay(1000L)
-        onProgressUpdate(
-            request,
-            currentPositionMs.coerceAtLeast(5_000L),
-            durationMs.coerceAtLeast(60_000L),
-            activeServerName
-        )
+        var lastSavedPos = -1L
         while (true) {
             delay(250L)
             if (isDisposed) break
-            if (isEmbedMode) {
-                if (playbackError == null && !isBuffering && isPlaying) {
+            if (latestIsEmbedMode) {
+                if (playbackError == null && !isBuffering && latestIsPlaying) {
                     currentPositionMs += 250L
                 }
             } else {
@@ -1834,12 +2033,23 @@ fun PlayerScreen(
                 val exoDur = runCatching { exoPlayer.duration }.getOrDefault(-1L)
                 if (exoDur > 0L) {
                     durationMs = exoDur
-                    currentPositionMs = exoPos.coerceIn(0L, exoDur)
+                    if (exoPos >= 0L) {
+                        currentPositionMs = exoPos.coerceIn(0L, exoDur)
+                    }
+                } else if (exoPos > 0L) {
+                    currentPositionMs = exoPos
                 }
             }
             ticks++
-            if (ticks % 20 == 0 && currentPositionMs > 1500L) {
-                onProgressUpdate(request, currentPositionMs, durationMs, activeServerName)
+            // Save every 4 seconds whenever position has meaningfully progressed
+            if (ticks % 16 == 0 && currentPositionMs >= 2_000L && kotlin.math.abs(currentPositionMs - lastSavedPos) >= 1_500L) {
+                lastSavedPos = currentPositionMs
+                latestOnProgressUpdate(
+                    latestRequest,
+                    currentPositionMs,
+                    durationMs.coerceAtLeast(60_000L),
+                    latestServerName
+                )
             }
         }
     }
@@ -1885,9 +2095,11 @@ fun PlayerScreen(
                     serverId = activeServer.id,
                     reloadNonce = embedReloadNonce,
                     preferredAudioLang = selectedLangCode,
+                    originalAudioLang = request.media.originalLanguage,
                     autoAudioSelectionEnabled = autoAudioSelectionEnabled,
-                    preferredResolutionCode = effectiveResolutionCode,
-                    resumePositionMs = request.resumePositionMs,
+                    preferredResolutionCode = selectedQualityCode ?: effectiveResolutionCode,
+                    isAutoQuality = isAutoQualityMode,
+                    resumePositionMs = maxOf(pendingSeekPositionMs, currentPositionMs, request.resumePositionMs),
                     isInPipMode = isInPipMode,
                     onLoadingChanged = { loading -> isBuffering = loading },
                     onPlayingChanged = { playing ->
@@ -1970,20 +2182,20 @@ fun PlayerScreen(
                         if (sortedHeights.isNotEmpty()) {
                             embedDetectedHeights = sortedHeights
                         }
-                        val bestHeight = NxshaResolutionPolicy.selectBestHeight(
-                            availableHeights = sortedHeights,
-                            preferredCode = effectiveResolutionCode
-                        )
-                        val chosenHeight = if (
-                            qualityPresetMode != "manual" &&
-                            bestHeight != null &&
-                            bestHeight > 0 &&
-                            bestHeight != activeH
-                        ) {
-                            embedCommandInvoker?.invoke("quality_height:$bestHeight")
-                            bestHeight
+                        val chosenHeight = if (!isAutoQualityMode && qualityPresetMode == "manual") {
+                            val bestHeight = NxshaResolutionPolicy.selectBestHeight(
+                                availableHeights = sortedHeights,
+                                preferredCode = selectedQualityCode ?: effectiveResolutionCode
+                            )
+                            if (bestHeight != null && bestHeight > 0 && bestHeight != activeH) {
+                                embedCommandInvoker?.invoke("quality_height:$bestHeight")
+                                bestHeight
+                            } else {
+                                activeH.takeIf { it > 0 } ?: (bestHeight ?: 0)
+                            }
                         } else {
-                            activeH.takeIf { it > 0 } ?: (bestHeight ?: 0)
+                            // Auto mode: let HLS.js / JWPlayer ABR switch seamlessly 480p -> 720p -> 1080p -> higher
+                            activeH.takeIf { it > 0 } ?: 0
                         }
                         embedActiveQualityHeight = chosenHeight
                         if (chosenHeight > 0) {
@@ -2010,11 +2222,12 @@ fun PlayerScreen(
                             diagnosedAudioTrackCount = cleanTracks.size
                         }
                         embedActiveAudioIndex = activeIdx
-                        // Automatically switch to preferred audio track (Hindi by default) when exposed by player
+                        // Automatically switch to Hindi -> English -> Original Source Language
                         if (autoAudioSelectionEnabled && !manualAudioSelected && !autoAudioAttemptedForServer && cleanTracks.isNotEmpty()) {
                             val targetIdx = NxshaAudioPolicy.findPreferredAudioTrackIndex(
                                 detectedAudioTracks = cleanTracks,
-                                preferredLangCode = selectedLangCode
+                                preferredLangCode = selectedLangCode,
+                                originalLangCode = request.media.originalLanguage
                             )
                             if (targetIdx != null && targetIdx != activeIdx) {
                                 autoAudioAttemptedForServer = true
@@ -2246,8 +2459,12 @@ fun PlayerScreen(
                                 tint = LumGold,
                                 modifier = Modifier.size(15.dp)
                             )
+                            val pillLabel = listOf(activeAudioLabel, activeQualityShort)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                                .ifBlank { "Controls" }
                             Text(
-                                text = "$activeAudioLabel · $activeQualityShort",
+                                text = pillLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White
                             )
@@ -3043,24 +3260,23 @@ fun PlayerScreen(
                     modifier = Modifier.padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
-                        contentDescription = null,
-                        tint = ErrorCrimson,
-                        modifier = Modifier.size(36.dp)
+                    CircularProgressIndicator(
+                        color = LumGold,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Playback Interrupted",
+                        text = "Reconnecting Stream",
                         style = MaterialTheme.typography.titleLarge,
                         color = TextPrimary
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = playbackError.orEmpty(),
+                        text = playbackError.orEmpty().ifBlank { "Finding the best available stream..." },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
-                        maxLines = 4,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(14.dp))
@@ -3242,8 +3458,8 @@ fun PlayerScreen(
                                 else -> {
                                     val curCode = (selectedQualityCode ?: effectiveResolutionCode).lowercase(Locale.US)
                                     listOf(
-                                        Triple("auto", "Auto (Best Available)", curCode == "auto"),
-                                        Triple("h_480", "480p", curCode.contains("480") || (curCode != "auto" && !curCode.contains("720") && !curCode.contains("1080") && !curCode.contains("2160"))),
+                                        Triple("auto", "Auto (480p → 720p → 1080p+)", curCode == "auto"),
+                                        Triple("h_480", "480p", curCode.contains("480")),
                                         Triple("h_720", "720p HD", curCode.contains("720")),
                                         Triple("h_1080", "1080p Full HD", curCode.contains("1080"))
                                     )
@@ -3265,7 +3481,7 @@ fun PlayerScreen(
                                             onSelectStreamQuality("auto")
                                             embedCommandInvoker?.invoke("quality_auto")
                                             emitLiveTracksSync(null, null, null, null, 0, null)
-                                            autoSwitchNotice = "Auto · ${activeAudioLabel.ifBlank { "Hindi Priority" }}"
+                                            autoSwitchNotice = "Auto (480p → 720p → 1080p+) · ${activeAudioLabel.ifBlank { "Auto Audio" }}"
                                         }
                                         key.startsWith("h_") -> {
                                             val h = key.removePrefix("h_").toIntOrNull() ?: 0
@@ -3278,7 +3494,7 @@ fun PlayerScreen(
                                                 onSelectStreamQuality(code)
                                                 embedCommandInvoker?.invoke("quality_height:$h")
                                                 emitLiveTracksSync(null, null, null, null, h, null)
-                                                autoSwitchNotice = "${playbackProvider.resolveQualityShortTag(code)} · ${activeAudioLabel.ifBlank { "Hindi Priority" }}"
+                                                autoSwitchNotice = "${playbackProvider.resolveQualityShortTag(code)} · ${activeAudioLabel.ifBlank { "Auto Audio" }}"
                                             }
                                         }
                                         key.startsWith("fixed_") -> {
@@ -3300,7 +3516,7 @@ fun PlayerScreen(
                                                 embedCommandInvoker?.invoke("quality_auto")
                                                 emitLiveTracksSync(null, null, null, null, 0, null)
                                             }
-                                            autoSwitchNotice = "$label · ${activeAudioLabel.ifBlank { "Hindi Priority" }}"
+                                            autoSwitchNotice = "$label · ${activeAudioLabel.ifBlank { "Auto Audio" }}"
                                         }
                                     }
                                 }
@@ -3317,7 +3533,7 @@ fun PlayerScreen(
                                     !it.resolutionLabel.equals("auto", ignoreCase = true) &&
                                     (activeAudio.isBlank() || it.audioPriorityLabel.equals(activeAudio, ignoreCase = true))
                             }.distinctBy { it.resolutionLabel.lowercase(Locale.US) }
-                            matchingAudioDirect.ifEmpty {
+                            val pool = matchingAudioDirect.ifEmpty {
                                 servers.filter {
                                     it.providerType != StreamProviderType.WEB_EMBED &&
                                         !it.streamUrl.startsWith("file://") &&
@@ -3325,41 +3541,64 @@ fun PlayerScreen(
                                         !it.resolutionLabel.equals("auto", ignoreCase = true)
                                 }.distinctBy { it.resolutionLabel.lowercase(Locale.US) }
                             }
+                            pool.sortedBy { NetworkQualityAdvisor.resolutionLadderRank(it.resolutionLabel) }
                         }
                         val exoHasMultiQuality = qualityOptions.count { it.id != "auto_saver" } > 1
 
                         if (!exoHasMultiQuality && directQualityServers.size > 1) {
-                            val directRows = directQualityServers.map { srv ->
+                            val directRows = listOf(
+                                "Auto (480p → 720p → 1080p+)" to isAutoQualityMode
+                            ) + directQualityServers.map { srv ->
                                 val resTag = if (srv.resolutionLabel == "2160p") "4K" else srv.resolutionLabel
                                 val sizeNote = srv.statusNote?.takeIf { it.isNotBlank() && it != "Direct Stream" }
                                     ?.let { " · $it" }.orEmpty()
-                                val isSel = srv.id == activeServer?.id ||
-                                    srv.resolutionLabel.equals(selectedQualityCode, ignoreCase = true)
+                                val isSel = !isAutoQualityMode && (
+                                    srv.id == activeServer?.id ||
+                                        srv.resolutionLabel.equals(selectedQualityCode, ignoreCase = true)
+                                    )
                                 "$resTag$sizeNote" to isSel
                             }
                             PlayerSelectionSheet(
                                 title = "Available Quality",
-                                subtitle = "Active: $activeQualityShort · Switch direct resolution",
+                                subtitle = "Active: $activeQualityShort · Auto 480p → 720p → 1080p+",
                                 options = directRows,
                                 onDismiss = { activeSheet = null },
                                 onSelectIndex = { idx ->
-                                    val pickedSrv = directQualityServers.getOrNull(idx)
-                                    if (pickedSrv != null) {
-                                        qualityPresetMode = "manual"
-                                        selectedQualityCode = pickedSrv.resolutionLabel
-                                        onSelectStreamQuality(pickedSrv.resolutionLabel)
-                                        if (pickedSrv.id != activeServer?.id) {
+                                    if (idx == 0) {
+                                        qualityPresetMode = "auto_saver"
+                                        selectedQualityCode = "auto"
+                                        onSelectStreamQuality("auto")
+                                        val autoBest = directQualityServers.firstOrNull()
+                                        if (autoBest != null && autoBest.id != activeServer?.id) {
                                             if (!isDisposed) {
                                                 pendingSeekPositionMs = runCatching { exoPlayer.currentPosition }
                                                     .getOrDefault(currentPositionMs)
                                                     .coerceAtLeast(0L)
                                             }
-                                            userManuallySelectedServer = true
-                                            activeServerId = pickedSrv.id
+                                            userManuallySelectedServer = false
+                                            activeServerId = autoBest.id
                                             isBuffering = true
                                         }
-                                        val resTag = if (pickedSrv.resolutionLabel == "2160p") "4K" else pickedSrv.resolutionLabel
-                                        autoSwitchNotice = "$resTag · $activeAudioLabel"
+                                        autoSwitchNotice = "Auto (480p → 720p → 1080p+) · $activeAudioLabel"
+                                    } else {
+                                        val pickedSrv = directQualityServers.getOrNull(idx - 1)
+                                        if (pickedSrv != null) {
+                                            qualityPresetMode = "manual"
+                                            selectedQualityCode = pickedSrv.resolutionLabel
+                                            onSelectStreamQuality(pickedSrv.resolutionLabel)
+                                            if (pickedSrv.id != activeServer?.id) {
+                                                if (!isDisposed) {
+                                                    pendingSeekPositionMs = runCatching { exoPlayer.currentPosition }
+                                                        .getOrDefault(currentPositionMs)
+                                                        .coerceAtLeast(0L)
+                                                }
+                                                userManuallySelectedServer = true
+                                                activeServerId = pickedSrv.id
+                                                isBuffering = true
+                                            }
+                                            val resTag = if (pickedSrv.resolutionLabel == "2160p") "4K" else pickedSrv.resolutionLabel
+                                            autoSwitchNotice = "$resTag · $activeAudioLabel"
+                                        }
                                     }
                                     activeSheet = null
                                 }
@@ -3375,7 +3614,7 @@ fun PlayerScreen(
                                         val tag = if (diagnosedVideoHeight >= 2160) "4K" else "${diagnosedVideoHeight}p"
                                         listOf(tag to true)
                                     }
-                                    else -> listOf("Auto" to true)
+                                    else -> listOf("Auto (480p → 720p → 1080p+)" to true)
                                 }
                             }
                             PlayerSelectionSheet(
@@ -3396,11 +3635,13 @@ fun PlayerScreen(
                                                         .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                                                         .build(),
                                                     preferredLang = selectedLangCode,
-                                                    targetResolutionCode = "480p",
+                                                    targetResolutionCode = "auto",
                                                     dataSaverMode = dataSaverEnabled,
-                                                    subtitlesOff = selectedSubCode == "off"
+                                                    subtitlesOff = selectedSubCode == "off",
+                                                    isAutoQuality = true,
+                                                    preferredMaxQuality = preferredMaxQuality
                                                 )
-                                                autoSwitchNotice = "Auto · $activeAudioLabel"
+                                                autoSwitchNotice = "Auto (480p → 720p → 1080p+) · $activeAudioLabel"
                                             }
                                             else -> {
                                                 if (chosen.group != null) {
@@ -3462,9 +3703,9 @@ fun PlayerScreen(
                                     ExoAudioTrackItem(
                                         id = "embed_lang_hi",
                                         languageCode = NxshaAudioPolicy.CODE_HINDI,
-                                        languageLabel = "Hindi (Auto → English Fallback)",
-                                        secondaryDetail = "Prefers Hindi audio, falls back to English",
-                                        badgeTag = "HINDI",
+                                        languageLabel = "Prefer Hindi (when available)",
+                                        secondaryDetail = "Selects Hindi only if the stream contains a Hindi track",
+                                        badgeTag = "PREF",
                                         isSelected = cur == NxshaAudioPolicy.CODE_HINDI,
                                         trackIndex = 0
                                     ),
@@ -3524,8 +3765,15 @@ fun PlayerScreen(
                         val fallbackAudioLabel = remember(request.media, selectedLangCode, activeServer?.id) {
                             activeServer
                                 ?.takeIf { it.providerType != StreamProviderType.WEB_EMBED }
-                                ?.audioPriorityLabel
-                                ?.takeIf { it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true) }
+                                ?.let { srv ->
+                                    srv.supportedLanguages.firstOrNull {
+                                        it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true)
+                                    } ?: srv.audioPriorityLabel.takeIf {
+                                        (srv.supportedLanguages.isNotEmpty() || srv.streamUrl.startsWith("file://")) &&
+                                            it.isNotBlank() &&
+                                            !it.equals("Default Audio", ignoreCase = true)
+                                    }
+                                }
                                 ?: playbackProvider.resolveTruthfulAudioLabelForMedia(request.media, selectedLangCode)
                         }
                         val baseExoTracks = remember(exoAudioTracks, exoPlayer.currentTracks, fallbackAudioLabel, selectedLangCode) {
@@ -3543,17 +3791,20 @@ fun PlayerScreen(
                             servers.filter {
                                 it.providerType != StreamProviderType.WEB_EMBED &&
                                     !it.streamUrl.startsWith("file://") &&
-                                    it.audioPriorityLabel.isNotBlank() &&
-                                    !it.audioPriorityLabel.equals("Default Audio", ignoreCase = true) &&
-                                    !it.audioPriorityLabel.equals("Original Audio", ignoreCase = true)
+                                    it.supportedLanguages.isNotEmpty()
                             }.groupBy { srv ->
-                                val mapped = playbackProvider.mapLanguageNameToCode(srv.audioPriorityLabel)
+                                val langName = srv.supportedLanguages.firstOrNull {
+                                    it.isNotBlank() &&
+                                        !it.equals("Default Audio", ignoreCase = true) &&
+                                        !it.equals("Original Audio", ignoreCase = true)
+                                }.orEmpty()
+                                val mapped = playbackProvider.mapLanguageNameToCode(langName)
                                 if (mapped == NxshaAudioPolicy.CODE_DEFAULT) {
-                                    srv.audioPriorityLabel.trim().lowercase(Locale.US)
+                                    langName.trim().lowercase(Locale.US)
                                 } else {
                                     mapped
                                 }
-                            }
+                            }.filterKeys { it.isNotBlank() }
                         }
                         val sheetTracks = remember(baseExoTracks, directAudioServersByLang, selectedLangCode, activeServer?.id) {
                             val existingCodes = baseExoTracks.filterNot { it.isAutoOption }
@@ -3969,9 +4220,11 @@ fun PlayerScreen(
 internal fun buildDataSaverHindiParameters(
     base: androidx.media3.common.TrackSelectionParameters,
     preferredLang: String,
-    targetResolutionCode: String = PlaybackProvider.DEFAULT_QUALITY_CODE,
+    targetResolutionCode: String = PlaybackProvider.DEFAULT_QUALITY_PREF,
     dataSaverMode: Boolean,
-    subtitlesOff: Boolean = true
+    subtitlesOff: Boolean = true,
+    isAutoQuality: Boolean = false,
+    preferredMaxQuality: String = "2160p"
 ): androidx.media3.common.TrackSelectionParameters {
     val normalizedPref = NxshaAudioPolicy.normalizeCode(preferredLang)
     val priorityLangs = if (
@@ -4015,6 +4268,7 @@ internal fun buildDataSaverHindiParameters(
             }
         }
         .clearVideoSizeConstraints()
+        .setMaxVideoBitrate(Int.MAX_VALUE)
         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitlesOff)
         .setIgnoredTextSelectionFlags(
             if (subtitlesOff) {
@@ -4024,8 +4278,30 @@ internal fun buildDataSaverHindiParameters(
             }
         )
 
-    val cleanRes = targetResolutionCode.lowercase()
+    val cleanRes = targetResolutionCode.lowercase(Locale.US)
+    val autoMode = isAutoQuality || cleanRes.isBlank() || cleanRes == "auto"
     when {
+        autoMode && !dataSaverMode -> {
+            // Adaptive Auto ladder: focus 480p+ first and scale smoothly 480p -> 720p -> 1080p -> higher
+            // setExceedVideoConstraintsIfNecessary(true) ensures 360p-only streams still play without error.
+            val maxCap = preferredMaxQuality.lowercase(Locale.US)
+            val (maxW, maxH) = when {
+                maxCap.contains("480") -> 854 to 480
+                maxCap.contains("720") -> 1280 to 720
+                maxCap.contains("1080") -> 1920 to 1080
+                else -> 3840 to 2160
+            }
+            builder
+                .setMinVideoSize(640, 460)
+                .setMaxVideoSize(maxW, maxH)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+        }
+        autoMode && dataSaverMode -> {
+            builder
+                .setMinVideoSize(640, 460)
+                .setMaxVideoSize(1280, 720)
+                .setMaxVideoBitrate(2_500_000)
+        }
         cleanRes.contains("360") -> {
             builder
                 .setMaxVideoSize(640, 360)
@@ -4034,32 +4310,33 @@ internal fun buildDataSaverHindiParameters(
         cleanRes.contains("480") -> {
             builder
                 .setMaxVideoSize(854, 480)
-                .setMaxVideoBitrate(1_500_000)
+                .setMaxVideoBitrate(1_800_000)
         }
         cleanRes.contains("720") -> {
             builder
                 .setMaxVideoSize(1280, 720)
-                .setMaxVideoBitrate(3_200_000)
+                .setMaxVideoBitrate(3_800_000)
         }
         cleanRes.contains("1080") -> {
             builder
                 .setMaxVideoSize(1920, 1080)
-                .setMaxVideoBitrate(7_500_000)
+                .setMaxVideoBitrate(8_500_000)
+        }
+        cleanRes.contains("1440") || cleanRes.contains("2k") -> {
+            builder
+                .setMaxVideoSize(2560, 1440)
+                .setMaxVideoBitrate(14_000_000)
         }
         cleanRes.contains("2160") || cleanRes.contains("4k") -> {
             builder
                 .setMaxVideoSize(3840, 2160)
-                .setMaxVideoBitrate(20_000_000)
-        }
-        dataSaverMode -> {
-            builder
-                .setMaxVideoSize(854, 480)
-                .setMaxVideoBitrate(1_500_000)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
         }
         else -> {
             builder
-                .setMaxVideoSize(1280, 720)
-                .setMaxVideoBitrate(3_200_000)
+                .setMinVideoSize(640, 460)
+                .setMaxVideoSize(3840, 2160)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
         }
     }
     return builder.build()
@@ -4069,13 +4346,15 @@ internal fun buildDataSaverHindiParameters(
 internal fun applyPreferredAudioCascade(
     tracks: Tracks,
     trackSelector: DefaultTrackSelector,
-    preferredLang: String
+    preferredLang: String,
+    originalLang: String = ""
 ): String? {
     val rawPref = preferredLang.trim().lowercase(Locale.US)
-    if (rawPref == "default" || rawPref == "orig") return null
     val normalizedPref = NxshaAudioPolicy.normalizeCode(preferredLang)
         .takeIf { it != NxshaAudioPolicy.CODE_DEFAULT }
         ?: NxshaAudioPolicy.CODE_HINDI
+    val rawOrig = originalLang.trim().lowercase(Locale.US)
+    val normalizedOrig = if (rawOrig.isNotBlank()) NxshaAudioPolicy.normalizeCode(rawOrig) else ""
     val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
     if (audioGroups.isEmpty()) return null
 
@@ -4105,19 +4384,30 @@ internal fun applyPreferredAudioCascade(
                 lang == "hi" || lang == "hin" || lang == "hnd" || lang.startsWith("hi-")
             val isEnglish = normalizedTrackCode == NxshaAudioPolicy.CODE_ENG ||
                 lang == "en" || lang == "eng" || lang.startsWith("en-")
-            val matchesPreferred = when (normalizedPref) {
-                NxshaAudioPolicy.CODE_HINDI -> isHindi
-                NxshaAudioPolicy.CODE_ENG -> isEnglish
+            val isOriginal = rawOrig.isNotBlank() && (
+                (normalizedOrig.isNotBlank() && normalizedOrig != NxshaAudioPolicy.CODE_DEFAULT && normalizedTrackCode == normalizedOrig) ||
+                    lang == rawOrig ||
+                    lang.startsWith("$rawOrig-") ||
+                    label.contains(rawOrig)
+                )
+            val matchesPreferred = when {
+                rawPref == "default" || rawPref == "orig" -> isOriginal
+                normalizedPref == NxshaAudioPolicy.CODE_HINDI -> isHindi
+                normalizedPref == NxshaAudioPolicy.CODE_ENG -> isEnglish
                 else -> lang == rawPref || lang.startsWith("$rawPref-") || label.contains(rawPref)
             }
 
-            // Cascade sequence:
-            // When preferred is Hindi ('hi'): 0 = Hindi, 2 = English fallback, 4 = Other/Unlabeled
-            // When preferred is English ('en'): 0 = English, 1 = Hindi fallback, 4 = Other/Unlabeled
+            // Strict 4-tier cascade:
+            // 0 = User-preferred (Hindi by default)
+            // 1 = Hindi
+            // 2 = English
+            // 3 = Original source language
+            // 4 = First valid non-subtitle audio track (guarantees audible playback)
             val priority = when {
                 matchesPreferred -> 0
                 isHindi -> 1
                 isEnglish -> 2
+                isOriginal -> 3
                 else -> 4
             }
             val resolvedCode = when {
@@ -4143,14 +4433,12 @@ internal fun applyPreferredAudioCascade(
         }
     }
 
-    val best = candidates
-        .filter { it.priority < 4 }
-        .minWithOrNull(
-            compareBy<AudioTrackCandidate> { it.priority }
-                .thenBy { if (it.isCommentary) 1 else 0 }
-                .thenByDescending { it.channelCount }
-                .thenByDescending { it.bitrate }
-        ) ?: return null
+    val best = candidates.minWithOrNull(
+        compareBy<AudioTrackCandidate> { it.priority }
+            .thenBy { if (it.isCommentary) 1 else 0 }
+            .thenByDescending { it.channelCount }
+            .thenByDescending { it.bitrate }
+    ) ?: return null
 
     val currentOverride = trackSelector.parameters.overrides[best.group]
     if (currentOverride?.trackIndices?.contains(best.trackIndex) == true) {
@@ -4709,22 +4997,19 @@ private fun PlayerServerPrioritySheet(
                         }
                         val realAudios = srv.supportedLanguages
                             .filter { it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true) }
-                            .ifEmpty {
-                                listOfNotNull(
-                                    srv.audioPriorityLabel.takeIf {
-                                        it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true)
-                                    }
-                                )
-                            }
                             .distinct()
                         val realQualities = srv.availableQualities
                             .filter { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
                             .ifEmpty {
-                                listOfNotNull(
-                                    srv.resolutionLabel.takeIf {
-                                        it.isNotBlank() && !it.equals("auto", ignoreCase = true)
-                                    }
-                                )
+                                if (srv.providerType != StreamProviderType.WEB_EMBED) {
+                                    listOfNotNull(
+                                        srv.resolutionLabel.takeIf {
+                                            it.isNotBlank() && !it.equals("auto", ignoreCase = true)
+                                        }
+                                    )
+                                } else {
+                                    emptyList()
+                                }
                             }
                             .distinct()
                         val providerLabel = srv.providerGroup.takeIf {
@@ -5100,8 +5385,10 @@ private fun EmbedStreamWebView(
     serverId: String = "",
     reloadNonce: Int,
     preferredAudioLang: String,
+    originalAudioLang: String = "",
     autoAudioSelectionEnabled: Boolean = true,
-    preferredResolutionCode: String = "480p",
+    preferredResolutionCode: String = "auto",
+    isAutoQuality: Boolean = true,
     isInPipMode: Boolean = false,
     resumePositionMs: Long = 0L,
     onLoadingChanged: (Boolean) -> Unit,
@@ -5147,6 +5434,8 @@ private fun EmbedStreamWebView(
     val latestServerId by rememberUpdatedState(serverId)
     val latestResumeSeconds by rememberUpdatedState((resumePositionMs / 1000L).coerceAtLeast(0L))
     val latestAudioLang by rememberUpdatedState(preferredAudioLang)
+    val latestOriginalAudioLang by rememberUpdatedState(originalAudioLang)
+    val latestIsAutoQuality by rememberUpdatedState(isAutoQuality)
     val latestResHeight by rememberUpdatedState(
         preferredResolutionCode.filter { it.isDigit() }.toIntOrNull() ?: 480
     )
@@ -5725,8 +6014,10 @@ private fun EmbedStreamWebView(
                                 }
                                 val resumeSec = latestResumeSeconds
                                 val targetLangJs = latestAudioLang.replace("'", "")
+                                val origLangJs = latestOriginalAudioLang.replace("'", "")
                                 val targetHeightJs = latestResHeight
                                 val autoAudioJs = if (autoAudioSelectionEnabled) "true" else "false"
+                                val autoQualityJs = if (latestIsAutoQuality) "true" else "false"
                                 runCatching {
                                     view?.evaluateJavascript(
                                         """
@@ -5736,7 +6027,9 @@ private fun EmbedStreamWebView(
                                           var clickedPlayOverlay = false;
                                           var targetResumeSec = $resumeSec;
                                           var preferredLang = '$targetLangJs'.toLowerCase();
+                                          var originalLang = '$origLangJs'.toLowerCase();
                                           var autoSelectAudio = $autoAudioJs;
+                                          var autoQualityMode = $autoQualityJs;
                                           var targetHeight = $targetHeightJs;
 
                                           function checkSoftError(doc) {
@@ -5796,8 +6089,18 @@ private fun EmbedStreamWebView(
                                           }
 
                                           function pickAudioFromList(tracks, pref) {
-                                            if (!tracks || tracks.length === 0 || !pref || pref === 'default') return -1;
-                                            var cascade = (pref === 'hi') ? ['hi', 'en'] : ((pref === 'en') ? ['en', 'hi'] : [pref, 'hi', 'en']);
+                                            if (!tracks || tracks.length === 0) return -1;
+                                            var cascade = [];
+                                            if (pref === 'en') {
+                                              cascade = ['en', 'hi'];
+                                            } else if (pref && pref !== 'default' && pref !== 'hi') {
+                                              cascade = [pref, 'hi', 'en'];
+                                            } else {
+                                              cascade = ['hi', 'en'];
+                                            }
+                                            if (originalLang && cascade.indexOf(originalLang) === -1) {
+                                              cascade.push(originalLang);
+                                            }
                                             for (var c = 0; c < cascade.length; c++) {
                                               var targetLang = cascade[c];
                                               for (var t = 0; t < tracks.length; t++) {
@@ -5806,7 +6109,11 @@ private fun EmbedStreamWebView(
                                                 if (matchesLangToken(hay, targetLang)) return t;
                                               }
                                             }
-                                            return -1;
+                                            for (var fb = 0; fb < tracks.length; fb++) {
+                                              var fbHay = ((tracks[fb].language || tracks[fb].lang || '') + ' ' + (tracks[fb].label || tracks[fb].name || '')).toLowerCase();
+                                              if (!isSubtitleLike(fbHay)) return fb;
+                                            }
+                                            return 0;
                                           }
 
                                           function emitAudioTrackPayload(tracks, activeIdx) {
@@ -5846,15 +6153,25 @@ private fun EmbedStreamWebView(
                                                     if (qLevels && qLevels.length > 0) {
                                                       var heightsArr = [];
                                                       var bestQ = -1, bestDiff = 99999;
+                                                      var autoIdx = -1;
                                                       for (var q = 0; q < qLevels.length; q++) {
+                                                        var lblQ = (qLevels[q].label || '').toLowerCase();
+                                                        if (lblQ.indexOf('auto') !== -1) autoIdx = q;
                                                         var h = parseInt(qLevels[q].height || (qLevels[q].label || '').replace(/[^0-9]/g, ''), 10) || 0;
                                                         if (h > 0) {
                                                           heightsArr.push(h);
                                                           if (Math.abs(h - targetHeight) < bestDiff) { bestDiff = Math.abs(h - targetHeight); bestQ = q; }
                                                         }
                                                       }
-                                                      if (!window.__lumManualQuality && jw.setCurrentQuality && bestQ >= 0 && jw.getCurrentQuality() !== bestQ) {
-                                                        jw.setCurrentQuality(bestQ);
+                                                      if (!window.__lumManualQuality && jw.setCurrentQuality) {
+                                                        if (autoQualityMode) {
+                                                          if (autoIdx >= 0 && !jw.__lumAutoApplied) {
+                                                            jw.__lumAutoApplied = true;
+                                                            jw.setCurrentQuality(autoIdx);
+                                                          }
+                                                        } else if (bestQ >= 0 && jw.getCurrentQuality() !== bestQ) {
+                                                          jw.setCurrentQuality(bestQ);
+                                                        }
                                                       }
                                                       var curQ = jw.getCurrentQuality ? jw.getCurrentQuality() : -1;
                                                       var curH = (curQ >= 0 && curQ < qLevels.length) ? (parseInt(qLevels[curQ].height || (qLevels[curQ].label || '').replace(/[^0-9]/g, ''), 10) || 0) : 0;
@@ -5887,22 +6204,35 @@ private fun EmbedStreamWebView(
                                                 if (hlsInst.levels && hlsInst.levels.length > 0) {
                                                   var hArr = [];
                                                   var bestL = -1, bestLDiff = 99999;
+                                                  var start480L = -1, start480Rank = 99999;
                                                   for (var l = 0; l < hlsInst.levels.length; l++) {
                                                     var lh = hlsInst.levels[l].height || 0;
                                                     if (lh > 0) {
                                                       hArr.push(lh);
                                                       if (Math.abs(lh - targetHeight) < bestLDiff) { bestLDiff = Math.abs(lh - targetHeight); bestL = l; }
+                                                      var rRank = lh >= 480 ? (lh - 480) : (10000 + (480 - lh));
+                                                      if (rRank < start480Rank) { start480Rank = rRank; start480L = l; }
                                                     }
                                                   }
-                                                  if (!window.__lumManualQuality && bestL >= 0 && hlsInst.currentLevel !== bestL && targetHeight > 0) {
-                                                    hlsInst.currentLevel = bestL;
-                                                    hlsInst.nextLevel = bestL;
+                                                  if (!window.__lumManualQuality) {
+                                                    if (autoQualityMode) {
+                                                      if (!hlsInst.__lumAutoInit) {
+                                                        hlsInst.__lumAutoInit = true;
+                                                        hlsInst.autoLevelCapping = -1;
+                                                        if (start480L >= 0) hlsInst.startLevel = start480L;
+                                                        hlsInst.currentLevel = -1;
+                                                        hlsInst.nextLevel = -1;
+                                                      }
+                                                    } else if (bestL >= 0 && hlsInst.currentLevel !== bestL && targetHeight > 0) {
+                                                      hlsInst.currentLevel = bestL;
+                                                      hlsInst.nextLevel = bestL;
+                                                    }
                                                   }
                                                   var activeLvl = hlsInst.currentLevel >= 0 ? hlsInst.currentLevel : hlsInst.loadLevel;
                                                   var activeH = (activeLvl >= 0 && activeLvl < hlsInst.levels.length) ? (hlsInst.levels[activeLvl].height || 0) : 0;
                                                   var activeKbps = (activeLvl >= 0 && activeLvl < hlsInst.levels.length && hlsInst.levels[activeLvl].bitrate) ? Math.floor(hlsInst.levels[activeLvl].bitrate / 1000) : 0;
                                                   if (window.LumTvBridge && hArr.length > 0) {
-                                                    window.LumTvBridge.onDetectedQualityLevels(hArr.join(','), hlsInst.autoLevelEnabled ? 0 : activeH, activeKbps);
+                                                    window.LumTvBridge.onDetectedQualityLevels(hArr.join(','), activeH, activeKbps);
                                                   }
                                                 }
                                               }
@@ -5968,8 +6298,25 @@ private fun EmbedStreamWebView(
                                                 if (v.paused && v.readyState >= 2) { v.play().catch(function(){}); }
                                               } catch(e) {}
 
-                                              if (!appliedResume && targetResumeSec > 3 && v.readyState >= 1) {
-                                                try { v.currentTime = targetResumeSec; appliedResume = true; } catch(e) {}
+                                              if (!v.__lumResumeApplied && targetResumeSec > 3 && v.readyState >= 1) {
+                                                try {
+                                                  if (Math.abs((v.currentTime || 0) - targetResumeSec) > 3) {
+                                                    v.currentTime = targetResumeSec;
+                                                  }
+                                                  if (Math.abs((v.currentTime || 0) - targetResumeSec) <= 4) {
+                                                    v.__lumResumeApplied = true;
+                                                    appliedResume = true;
+                                                  }
+                                                } catch(e) {}
+                                                try {
+                                                  if (win && typeof win.jwplayer === 'function') {
+                                                    var jwr = win.jwplayer();
+                                                    if (jwr && jwr.seek && !jwr.__lumResumeApplied) {
+                                                      jwr.seek(targetResumeSec);
+                                                      jwr.__lumResumeApplied = true;
+                                                    }
+                                                  }
+                                                } catch(e) {}
                                               }
 
                                               var activeTrackLabel = '';
@@ -6014,17 +6361,31 @@ private fun EmbedStreamWebView(
                                                     window.LumTvBridge.onVideoSizeChanged(el.videoWidth, el.videoHeight);
                                                   }
                                                 };
+                                                var tryApplyResume = function(el) {
+                                                  if (!el || el.__lumResumeApplied || targetResumeSec <= 3) return;
+                                                  try {
+                                                    if (Math.abs((el.currentTime || 0) - targetResumeSec) > 3) {
+                                                      el.currentTime = targetResumeSec;
+                                                    }
+                                                    if (Math.abs((el.currentTime || 0) - targetResumeSec) <= 4) {
+                                                      el.__lumResumeApplied = true;
+                                                      appliedResume = true;
+                                                    }
+                                                  } catch(e) {}
+                                                };
                                                 reportSize(v);
                                                 v.addEventListener('loadedmetadata', function(ev) {
                                                   try { ev.target.muted = false; ev.target.volume = 1.0; } catch(e) {}
                                                   reportSize(ev.target);
-                                                  if (!appliedResume && targetResumeSec > 3) {
-                                                    try { ev.target.currentTime = targetResumeSec; appliedResume = true; } catch(e) {}
-                                                  }
+                                                  tryApplyResume(ev.target);
+                                                });
+                                                v.addEventListener('canplay', function(ev) {
+                                                  tryApplyResume(ev.target);
                                                 });
                                                 v.addEventListener('playing', function(ev) {
                                                   try { ev.target.muted = false; ev.target.volume = 1.0; } catch(e) {}
                                                   reportSize(ev.target);
+                                                  tryApplyResume(ev.target);
                                                   if (window.LumTvBridge) {
                                                     window.LumTvBridge.onAudioState(Boolean(ev.target.muted || ev.target.volume < 0.05), activeTrackLabel, trackCount);
                                                   }
@@ -6240,7 +6601,8 @@ private fun extractVideoQualityOptions(
         }
     }
     val sortedHeights = heightOptions.sortedBy {
-        it.id.removePrefix("v_").toIntOrNull() ?: Int.MAX_VALUE
+        val h = it.id.removePrefix("v_").toIntOrNull() ?: 0
+        NetworkQualityAdvisor.resolutionLadderRank("${h}p")
     }
     if (sortedHeights.size <= 1) {
         return sortedHeights.map { it.copy(isSelected = true) }
@@ -6248,7 +6610,7 @@ private fun extractVideoQualityOptions(
     return listOf(
         TrackOption(
             id = "auto_saver",
-            label = "Auto",
+            label = "Auto (480p → 720p → 1080p+)",
             isSelected = !hasManualOverride
         )
     ) + sortedHeights

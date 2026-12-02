@@ -47,6 +47,7 @@ import com.example.model.UserPreferences
 import com.example.model.WatchHistoryItem
 import com.example.model.WatchlistItem
 import com.example.vega.UnavailableSourceEntry
+import com.example.vega.VegaExpandedProviderSection
 import com.example.vega.VegaProviderHealthTracker
 import com.example.vega.VegaProviderRepository
 import com.example.vega.VegaProviderRuntimeStatus
@@ -134,6 +135,19 @@ class LumTvViewModel(
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = true
         )
+
+    val vegaExpandEnabled: StateFlow<Boolean> = (vegaProviderRepository?.vegaExpandEnabled ?: flowOf(false))
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = false
+        )
+
+    private val _vegaExpandSections = MutableStateFlow<List<VegaExpandedProviderSection>>(emptyList())
+    val vegaExpandSections: StateFlow<List<VegaExpandedProviderSection>> = _vegaExpandSections.asStateFlow()
+
+    private val _isVegaExpandSearching = MutableStateFlow(false)
+    val isVegaExpandSearching: StateFlow<Boolean> = _isVegaExpandSearching.asStateFlow()
 
     val vegaProviders: StateFlow<List<VegaProviderUiState>> =
         (vegaProviderRepository?.providerUiStates ?: flowOf(emptyList()))
@@ -469,7 +483,9 @@ class LumTvViewModel(
         _searchQuery.value = query
         if (query.isBlank()) {
             _isHintsLoading.value = false
+            _isVegaExpandSearching.value = false
             _searchHints.value = emptyList()
+            _vegaExpandSections.value = emptyList()
             _searchState.value = UiState.Success(emptyList())
         } else {
             _searchHints.value = catalogRepository.getLocalHints(query, limit = 6)
@@ -538,34 +554,70 @@ class LumTvViewModel(
         val clean = query.trim()
         if (clean.isEmpty()) {
             _isHintsLoading.value = false
+            _isVegaExpandSearching.value = false
             _searchHints.value = emptyList()
+            _vegaExpandSections.value = emptyList()
             _searchState.value = UiState.Success(emptyList())
             return
         }
         _searchState.value = UiState.Loading
         val isVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
+        val isExpandOn = isVegaActive && (vegaProviderRepository?.isVegaExpandEnabledOnce() == true)
+
+        if (!isExpandOn) {
+            _vegaExpandSections.value = emptyList()
+            _isVegaExpandSearching.value = false
+        } else {
+            _isVegaExpandSearching.value = true
+        }
+
         val vegaDeferred = if (isVegaActive) {
             viewModelScope.async {
-                runCatching { vegaProviderRepository?.searchAcrossEnabledProviders(clean).orEmpty() }
-                    .getOrDefault(emptyList())
+                runCatching {
+                    if (isExpandOn) {
+                        val sections = vegaProviderRepository?.searchExpandedByProvider(
+                            query = clean,
+                            onProgress = { progressSections ->
+                                if (_searchQuery.value.trim().equals(clean, ignoreCase = true)) {
+                                    _vegaExpandSections.value = progressSections
+                                }
+                            }
+                        ).orEmpty()
+                        if (_searchQuery.value.trim().equals(clean, ignoreCase = true)) {
+                            _vegaExpandSections.value = sections
+                            _isVegaExpandSearching.value = false
+                        }
+                        VegaProviderRepository.deduplicateRealTimeProviderItems(
+                            items = sections.flatMap { it.items },
+                            targetQuery = clean
+                        )
+                    } else {
+                        vegaProviderRepository?.searchAcrossEnabledProviders(clean).orEmpty()
+                    }
+                }.getOrDefault(emptyList())
             }
         } else {
             null
         }
         val catalogRes = runCatching { catalogRepository.search(clean) }
         val catalogItems = catalogRes.getOrDefault(emptyList())
-        if (catalogItems.isNotEmpty() && _searchQuery.value.trim().equals(clean, ignoreCase = true)) {
+        if (!isVegaActive && catalogItems.isNotEmpty() && _searchQuery.value.trim().equals(clean, ignoreCase = true)) {
             _searchHints.value = catalogItems.take(6)
             _searchState.value = UiState.Success(catalogItems)
         }
         val vegaItems = vegaDeferred?.await().orEmpty()
+        _isVegaExpandSearching.value = false
         if (!_searchQuery.value.trim().equals(clean, ignoreCase = true)) return
 
-        val merged = mergeAndDeduplicateSearchResults(catalogItems, vegaItems)
+        val merged = mergeAndDeduplicateSearchResults(
+            catalogItems = catalogItems,
+            vegaItems = vegaItems,
+            preferRealTimeVegaProviders = isVegaActive
+        )
         if (merged.isNotEmpty()) {
             _searchHints.value = merged.take(6)
             _searchState.value = UiState.Success(merged)
-        } else if (catalogRes.isFailure) {
+        } else if (catalogRes.isFailure && !isVegaActive) {
             _searchState.value = UiState.Error(
                 catalogRes.exceptionOrNull()?.localizedMessage ?: "Search failed"
             )
@@ -574,30 +626,67 @@ class LumTvViewModel(
         }
     }
 
-    private fun mergeAndDeduplicateSearchResults(
+    internal fun mergeAndDeduplicateSearchResults(
         catalogItems: List<MediaItem>,
-        vegaItems: List<MediaItem>
+        vegaItems: List<MediaItem>,
+        preferRealTimeVegaProviders: Boolean = true
     ): List<MediaItem> {
         if (vegaItems.isEmpty()) return catalogItems
-        if (catalogItems.isEmpty()) return vegaItems
-        val seenKeys = HashSet<String>()
-        val result = ArrayList<MediaItem>(catalogItems.size + vegaItems.size)
+        if (catalogItems.isEmpty()) return VegaProviderRepository.deduplicateRealTimeProviderItems(vegaItems)
+
         fun normKey(item: MediaItem): String {
-            val cleanTitle = item.title
+            val canonical = VegaProviderRepository.canonicalDeduplicationKey(item.title)
+            val fallback = item.title
                 .replace(Regex("""\[[^\]]*\]"""), " ")
                 .replace(Regex("""\([^\)]*\)"""), " ")
                 .lowercase(java.util.Locale.US)
-                .replace(Regex("[^a-z0-9]+"), " ")
+                .replace(Regex("[^a-z0-9]+"), "")
                 .trim()
-            return "${item.mediaType.name}|$cleanTitle"
+            return "${item.mediaType.name}|${canonical.ifBlank { fallback }}"
         }
-        for (item in catalogItems) {
-            seenKeys.add(normKey(item))
-            result.add(item)
-        }
-        for (vItem in vegaItems) {
-            if (seenKeys.add(normKey(vItem))) {
-                result.add(vItem)
+
+        val catalogByKey = catalogItems.associateBy { normKey(it) }
+        val seenKeys = HashSet<String>()
+        val result = ArrayList<MediaItem>(catalogItems.size + vegaItems.size)
+
+        if (preferRealTimeVegaProviders) {
+            // Prioritize real-time Vega provider items (carrying provider's own poster, raw title, and direct link)
+            // while enriching missing IMDb/TMDB IDs or releaseYear from any matching catalog record.
+            val dedupedVega = VegaProviderRepository.deduplicateRealTimeProviderItems(vegaItems)
+            for (vItem in dedupedVega) {
+                val key = normKey(vItem)
+                if (seenKeys.add(key)) {
+                    val catalogMatch = catalogByKey[key]
+                    val enrichedVega = if (catalogMatch != null) {
+                        vItem.copy(
+                            imdbId = vItem.imdbId ?: catalogMatch.imdbId,
+                            tmdbId = vItem.tmdbId ?: catalogMatch.tmdbId,
+                            posterUrl = vItem.posterUrl.ifBlank { catalogMatch.posterUrl },
+                            backdropUrl = vItem.backdropUrl.ifBlank { catalogMatch.backdropUrl },
+                            releaseYear = vItem.releaseYear.ifBlank { catalogMatch.releaseYear },
+                            overview = vItem.overview.ifBlank { catalogMatch.overview }
+                        )
+                    } else {
+                        vItem
+                    }
+                    result.add(enrichedVega)
+                }
+            }
+            for (cItem in catalogItems) {
+                if (seenKeys.add(normKey(cItem))) {
+                    result.add(cItem)
+                }
+            }
+        } else {
+            for (item in catalogItems) {
+                if (seenKeys.add(normKey(item))) {
+                    result.add(item)
+                }
+            }
+            for (vItem in vegaItems) {
+                if (seenKeys.add(normKey(vItem))) {
+                    result.add(vItem)
+                }
             }
         }
         return result
@@ -613,27 +702,74 @@ class LumTvViewModel(
             _subtitleStatusMessage.value = null
             val watchmodeActive = preferences.value.watchmodeEnabled &&
                 providerRegistry.providers.value.firstOrNull { it.id == "watchmode_ott" }?.enabled == true
+            val isVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
 
-            runCatching { catalogRepository.loadDetails(hydratedMedia, watchmodeEnabled = watchmodeActive) }
-                .onSuccess { initialDetails ->
-                    _detailsState.value = UiState.Success(initialDetails)
-                    refreshPreStreamTracks(initialDetails.item)
-                    val needsPhotos = initialDetails.cast.isEmpty() ||
-                        initialDetails.cast.any { it.photoUrl.isNullOrBlank() }
-                    if (needsPhotos) {
-                        runCatching { catalogRepository.enrichDetailsCastPhotos(initialDetails) }
-                            .onSuccess { enriched ->
-                                if (_detailsState.value is UiState.Success &&
-                                    (_detailsState.value as UiState.Success).data.item.mediaKey == enriched.item.mediaKey
-                                ) {
-                                    _detailsState.value = UiState.Success(enriched)
-                                }
+            val vegaDetailsDeferred = if (hydratedMedia.isFromVegaProvider || isVegaActive) {
+                async {
+                    runCatching { vegaProviderRepository?.loadRealTimeProviderDetails(hydratedMedia) }.getOrNull()
+                }
+            } else null
+
+            val catalogResult = runCatching {
+                catalogRepository.loadDetails(hydratedMedia, watchmodeEnabled = watchmodeActive)
+            }
+            val vegaDetails = vegaDetailsDeferred?.await()
+            val catalogDetails = catalogResult.getOrNull()
+
+            val mergedDetails = when {
+                vegaDetails != null && catalogDetails != null -> {
+                    val vItem = vegaDetails.item
+                    val cItem = catalogDetails.item
+                    val confirmedHindi = vItem.isHindiDubbed || cItem.isHindiDubbed
+                    val mergedItem = cItem.copy(
+                        id = vItem.id.ifBlank { cItem.id },
+                        imdbId = vItem.imdbId ?: cItem.imdbId,
+                        tmdbId = cItem.tmdbId ?: vItem.tmdbId,
+                        mediaType = if (vegaDetails.seasons.isNotEmpty()) MediaType.SERIES else vItem.mediaType,
+                        title = if (hydratedMedia.isFromVegaProvider) vItem.title.ifBlank { cItem.title } else cItem.title.ifBlank { vItem.title },
+                        overview = vItem.overview.ifBlank { cItem.overview },
+                        posterUrl = if (hydratedMedia.isFromVegaProvider) vItem.posterUrl.ifBlank { cItem.posterUrl } else vItem.posterUrl.ifBlank { cItem.posterUrl },
+                        backdropUrl = if (hydratedMedia.isFromVegaProvider) vItem.backdropUrl.ifBlank { cItem.backdropUrl } else cItem.backdropUrl.ifBlank { vItem.backdropUrl },
+                        genres = (vItem.genres + cItem.genres).distinct(),
+                        seasonCount = vegaDetails.seasons.size.takeIf { it > 0 } ?: cItem.seasonCount,
+                        isHindiDubbed = confirmedHindi,
+                        audioBadge = AudioLanguageResolver.resolveStrictAudioBadge(hasHindi = confirmedHindi),
+                        originalLanguage = vItem.originalLanguage.ifBlank { cItem.originalLanguage },
+                        sourceProviderId = vItem.sourceProviderId.ifBlank { hydratedMedia.sourceProviderId },
+                        sourceProviderName = vItem.sourceProviderName.ifBlank { hydratedMedia.sourceProviderName },
+                        sourcePostUrl = vItem.sourcePostUrl.ifBlank { hydratedMedia.sourcePostUrl },
+                        attributionNote = vItem.attributionNote ?: cItem.attributionNote
+                    )
+                    catalogDetails.copy(
+                        item = mergedItem,
+                        seasons = catalogDetails.seasons.ifEmpty { vegaDetails.seasons },
+                        attributionNote = vegaDetails.attributionNote ?: catalogDetails.attributionNote
+                    )
+                }
+                vegaDetails != null -> vegaDetails
+                catalogDetails != null -> catalogDetails
+                else -> null
+            }
+
+            if (mergedDetails != null) {
+                _detailsState.value = UiState.Success(mergedDetails)
+                refreshPreStreamTracks(mergedDetails.item)
+                val needsPhotos = mergedDetails.cast.isNotEmpty() &&
+                    mergedDetails.cast.any { it.photoUrl.isNullOrBlank() }
+                if (needsPhotos) {
+                    runCatching { catalogRepository.enrichDetailsCastPhotos(mergedDetails) }
+                        .onSuccess { enriched ->
+                            if (_detailsState.value is UiState.Success &&
+                                (_detailsState.value as UiState.Success).data.item.mediaKey == enriched.item.mediaKey
+                            ) {
+                                _detailsState.value = UiState.Success(enriched)
                             }
-                    }
+                        }
                 }
-                .onFailure { e ->
-                    _detailsState.value = UiState.Error(e.localizedMessage ?: "Could not load details")
-                }
+            } else {
+                val e = catalogResult.exceptionOrNull()
+                _detailsState.value = UiState.Error(e?.localizedMessage ?: "Could not load details")
+            }
         }
     }
 
@@ -871,27 +1007,35 @@ class LumTvViewModel(
         serverName: String
     ) {
         if (durationMs <= 0L && positionMs <= 0L) return
-        val completed = durationMs > 0L && positionMs >= (durationMs * 0.92).toLong()
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(safePos)
+        val completed = safeDur >= 30_000L && safePos >= (safeDur * 0.94).toLong()
         viewModelScope.launch {
-            libraryRepository.upsertWatchHistory(
-                item = item,
-                seasonNumber = seasonNumber,
-                episodeNumber = episodeNumber,
-                episodeTitle = episodeTitle,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                completed = completed,
-                serverName = serverName
-            )
-            continueWatchingRepository?.saveProgress(
-                media = item,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                seasonNumber = seasonNumber.takeIf { it > 0 },
-                episodeNumber = episodeNumber.takeIf { it > 0 },
-                episodeTitle = episodeTitle.takeIf { it.isNotBlank() },
-                providerName = serverName.takeIf { it.isNotBlank() }
-            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                runCatching {
+                    libraryRepository.upsertWatchHistory(
+                        item = item,
+                        seasonNumber = seasonNumber,
+                        episodeNumber = episodeNumber,
+                        episodeTitle = episodeTitle,
+                        positionMs = safePos,
+                        durationMs = safeDur,
+                        completed = completed,
+                        serverName = serverName
+                    )
+                }
+                runCatching {
+                    continueWatchingRepository?.saveProgress(
+                        media = item,
+                        positionMs = safePos,
+                        durationMs = safeDur,
+                        seasonNumber = seasonNumber.takeIf { it > 0 },
+                        episodeNumber = episodeNumber.takeIf { it > 0 },
+                        episodeTitle = episodeTitle.takeIf { it.isNotBlank() },
+                        providerName = serverName.takeIf { it.isNotBlank() }
+                    )
+                }
+            }
         }
     }
 
@@ -1101,15 +1245,23 @@ class LumTvViewModel(
                         } else {
                             val probe = downloadRepository.probeDownloadUrl(opt)
                             if (probe.isHealthy) {
-                                val updatedSizeLabel = if (probe.contentLengthBytes > 0L) {
+                                val updatedSizeLabel = if (probe.contentLengthBytes >= 2L * 1024L * 1024L) {
                                     val mb = probe.contentLengthBytes / (1024.0 * 1024.0)
                                     if (mb >= 1024.0) {
                                         String.format(java.util.Locale.US, "%.2f GB", mb / 1024.0)
                                     } else {
-                                        String.format(java.util.Locale.US, "%.0f MB", mb.coerceAtLeast(1.0))
+                                        String.format(java.util.Locale.US, "%.0f MB", mb)
                                     }
                                 } else {
-                                    opt.estimatedSizeLabel
+                                    val hasExplicitSize = Regex("\\b\\d+(\\.\\d+)?\\s*(MB|GB)\\b", RegexOption.IGNORE_CASE)
+                                        .containsMatchIn(opt.estimatedSizeLabel)
+                                    if (hasExplicitSize) {
+                                        opt.estimatedSizeLabel
+                                    } else {
+                                        val estMins = media.runtimeMinutes?.takeIf { it > 0 }
+                                            ?: if (media.mediaType == MediaType.SERIES) 45 else 120
+                                        PlaybackProvider.estimateMediaFileSizeLabel(opt.resolutionCode, estMins)
+                                    }
                                 }
                                 val updatedOpt = opt.copy(
                                     downloadUrl = probe.resolvedUrl.ifBlank { opt.downloadUrl },
@@ -1412,6 +1564,10 @@ class LumTvViewModel(
     fun setVegaMasterEnabled(enabled: Boolean) {
         viewModelScope.launch {
             vegaProviderRepository?.setVegaMasterEnabled(enabled)
+            if (!enabled) {
+                _vegaExpandSections.value = emptyList()
+                _isVegaExpandSearching.value = false
+            }
             refreshActiveDetailsAfterEngineSwitch()
             if (enabled) {
                 syncVegaManifest(silent = true)
@@ -1421,6 +1577,41 @@ class LumTvViewModel(
                 if (nowVegaActive) "Vega active · Nxsha disabled"
                 else "Nxsha active · Vega disabled"
             )
+            if (_searchQuery.value.trim().length >= 2) {
+                performSearch(_searchQuery.value)
+            }
+        }
+    }
+
+    fun setVegaExpandEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            vegaProviderRepository?.setVegaExpandEnabled(enabled, autoActivateVegaIfNeeded = true)
+            if (!enabled) {
+                _vegaExpandSections.value = emptyList()
+                _isVegaExpandSearching.value = false
+            }
+            refreshActiveDetailsAfterEngineSwitch()
+            _snackbarEvents.tryEmit(
+                if (enabled) "Expand Search ON · Separate live sections per enabled Vega provider"
+                else "Expand Search OFF · Unified provider search active"
+            )
+            if (_searchQuery.value.trim().length >= 2) {
+                performSearch(_searchQuery.value)
+            }
+        }
+    }
+
+    fun retryVegaExpandProvider(providerId: String) {
+        val repo = vegaProviderRepository ?: return
+        viewModelScope.launch {
+            repo.retryUnavailableProvider(providerId)
+            val currentQuery = _searchQuery.value.trim()
+            if (currentQuery.length >= 2) {
+                _snackbarEvents.tryEmit("Retrying $providerId for \"$currentQuery\"...")
+                performSearch(currentQuery)
+            } else {
+                repo.testProviderCompatibility(providerId)
+            }
         }
     }
 

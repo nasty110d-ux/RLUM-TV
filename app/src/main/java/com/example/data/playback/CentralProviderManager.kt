@@ -164,7 +164,8 @@ class CentralProviderManager(
         val localOffline = resolveLocalOfflineServer(media, preferredAudioLang, effectiveResolutionCode)
         if (localOffline.isNotEmpty()) return localOffline
 
-        // Strict single-engine gate: when Vega is active, Nxsha stays disabled until Vega is turned OFF.
+        // When Vega is active, NEVER prematurely start Nxsha before Vega async resolution completes.
+        // Return cached Vega streams immediately if present; otherwise let async resolution populate Vega first.
         val vegaActive = vegaProviderRepository?.isVegaActiveSnapshot() == true
         if (vegaActive) {
             val cachedVegaServers = vegaProviderRepository
@@ -231,7 +232,9 @@ class CentralProviderManager(
             return@withContext localOffline
         }
 
-        // Strict single-engine gate: when Vega is ON, Nxsha stays disabled until Vega is turned OFF.
+        // Strict Single-Active-Engine Gate:
+        // When Vega is ON, Nxsha MUST remain strictly disabled. Resolve ONLY enabled Vega providers
+        // ranked globally by #1 Preferred Audio Track -> #2 Preferred Resolution.
         val vegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
         if (vegaActive) {
             val manualProviderId = serverPriority.trim().takeIf { p ->
@@ -241,7 +244,7 @@ class CentralProviderManager(
                     !p.equals(NxshaProvider.PROVIDER_ID, ignoreCase = true)
             }?.removePrefix("vega_")
             val vegaBundles = runCatching {
-                withTimeoutOrNull(26_000L) {
+                withTimeoutOrNull(20_000L) {
                     vegaProviderRepository?.resolveStreamingForMedia(
                         media = media,
                         seasonNumber = seasonNumber,
@@ -274,19 +277,16 @@ class CentralProviderManager(
                 )
                 rankedPreferred + rankedOthers
             } else {
-                // Preserve VegaProviderRanker bundle ordering when auto-rank is active while ranking within each provider
-                vegaBundles.flatMap { bundle ->
-                    val healthy = bundle.playbackServers.filterNot { srv ->
-                        tracker?.isUrlOrProviderUnavailable(srv.streamUrl, srv.repoId) == true
-                    }
-                    rankCompatibleSources(
-                        servers = healthy,
-                        probesById = emptyMap(),
-                        requestedAudioLang = preferredAudioLang,
-                        targetResolutionCode = effectiveResolutionCode
-                    )
-                }
+                // Global cross-bundle ranking: #1 Preferred Audio Track -> #2 Preferred Resolution
+                rankCompatibleSources(
+                    servers = vegaServers,
+                    probesById = emptyMap(),
+                    requestedAudioLang = preferredAudioLang,
+                    targetResolutionCode = effectiveResolutionCode
+                )
             }
+
+            // Nxsha is strictly disabled when Vega is ON — return Vega + offline files only.
             return@withContext deduplicateSources(localOffline + rankedVega)
         }
 
@@ -458,31 +458,23 @@ class CentralProviderManager(
         if (servers.isEmpty()) return emptyList()
         val requestedAudioCode = NxshaAudioPolicy.normalizeCode(requestedAudioLang)
         val requestedAudioLabel = playbackProvider.resolveAudioTrackLabel(requestedAudioLang)
-        val effectiveTargetRes = if (targetResolutionCode.isBlank() || targetResolutionCode.equals("auto", ignoreCase = true)) {
-            "480p"
-        } else {
-            targetResolutionCode
-        }
+        val isAutoTarget = targetResolutionCode.isBlank() ||
+            targetResolutionCode.equals("auto", ignoreCase = true)
+        val effectiveTargetRes = if (isAutoTarget) "480p" else targetResolutionCode
         val targetHeight = NetworkQualityAdvisor.heightFor(effectiveTargetRes)
 
         val candidates = deduplicateSources(servers).map { srv ->
             val probe = probesById[srv.id]
             val blocked = isCircuitOpen(srv.id, nowMs)
-            val srvAudioCode = NxshaAudioPolicy.normalizeCode(srv.audioPriorityLabel)
-            val exactRequestedAudio = srvAudioCode.equals(requestedAudioCode, ignoreCase = true) ||
-                srv.audioPriorityLabel.equals(requestedAudioLabel, ignoreCase = true)
-            val audioRank = when {
-                exactRequestedAudio -> 0
-                srvAudioCode.equals(NxshaAudioPolicy.CODE_HINDI, ignoreCase = true) -> 1
-                srvAudioCode.equals(NxshaAudioPolicy.CODE_ENG, ignoreCase = true) -> 2
-                else -> 3
-            }
+            val audioRank = StreamDiagnosticsService.resolveServerAudioRank(srv, requestedAudioLang)
             val srvHeight = NetworkQualityAdvisor.heightFor(srv.resolutionLabel)
             val resRank = when {
+                isAutoTarget || effectiveTargetRes == "480p" ->
+                    NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                 srv.resolutionLabel.equals(effectiveTargetRes, ignoreCase = true) || srvHeight == targetHeight -> 0
-                effectiveTargetRes == "480p" -> NxshaResolutionPolicy.rankNear480pOrMore(srv.resolutionLabel)
-                srvHeight >= NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT -> kotlin.math.abs(srvHeight - targetHeight)
-                else -> NxshaResolutionPolicy.rankHeightNear480pOrMore(srvHeight)
+                srvHeight >= NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT ->
+                    10 + kotlin.math.abs(srvHeight - targetHeight)
+                else -> 500 + NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
             }
             SourceMatchCandidate(
                 server = srv,
@@ -496,9 +488,6 @@ class CentralProviderManager(
         return candidates.sortedWith(
             compareBy<SourceMatchCandidate> { if (it.isCircuitBlocked) 1 else 0 }
                 .thenBy {
-                    if (it.server.providerType != StreamProviderType.WEB_EMBED) 0 else 1
-                }
-                .thenBy {
                     when (it.probe?.status) {
                         ServerHealthStatus.ONLINE -> 0
                         ServerHealthStatus.SLOW -> 1
@@ -506,7 +495,13 @@ class CentralProviderManager(
                         ServerHealthStatus.OFFLINE -> 3
                     }
                 }
+                // Primary focus: Hindi (0) -> English (1) -> Original Source Language (2)
                 .thenBy { it.audioMatchRank }
+                // Within the same audio tier, direct ExoPlayer streams beat WebView embeds
+                .thenBy {
+                    if (it.server.providerType != StreamProviderType.WEB_EMBED) 0 else 1
+                }
+                // Primary resolution ladder: 480p -> 720p -> 1080p -> higher -> <480p
                 .thenBy { it.resolutionMatchRank }
                 .thenBy { if (it.server.isPrimaryMirror) 0 else 1 }
                 .thenBy {
@@ -602,7 +597,8 @@ class CentralProviderManager(
                 directFileSizeBytes = fileSize,
                 sourceNote = "Verified offline file",
                 isVerifiedManifest = true,
-                activeAudioLabel = strictAudio.firstOrNull()?.second ?: NxshaAudioPolicy.LABEL_HINDI,
+                activeAudioLabel = strictAudio.firstOrNull()?.second
+                    ?: media.originalLanguage.ifBlank { NxshaAudioPolicy.LABEL_DEFAULT },
                 activeQualityLabel = matchedRes
             )
         }
@@ -614,7 +610,7 @@ class CentralProviderManager(
             // Run streaming resolution first; dual-enabled providers populate downloadOptions in the same pass,
             // so resolveDownloadsForMedia reuses the warm cache in 0ms and only queries download-only providers.
             val vegaBundles = runCatching {
-                withTimeoutOrNull(18_000L) {
+                withTimeoutOrNull(20_000L) {
                     vegaProviderRepository?.resolveStreamingForMedia(
                         media = media,
                         seasonNumber = seasonNumber,
@@ -626,7 +622,7 @@ class CentralProviderManager(
             }.getOrNull().orEmpty()
 
             val vegaDownloads = runCatching {
-                withTimeoutOrNull(15_000L) {
+                withTimeoutOrNull(18_000L) {
                     vegaProviderRepository?.resolveDownloadsForMedia(
                         media = media,
                         seasonNumber = seasonNumber,
@@ -678,12 +674,23 @@ class CentralProviderManager(
                 }
             }
 
+            val parsedHlsAudios = parsedPrimaryHls?.availableAudioLabels.orEmpty()
+                .filter { it.isNotBlank() && !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it) }
+            val verifiedDownloadAudios = combinedVegaDownloads.mapNotNull { opt ->
+                opt.audioLabel.takeIf {
+                    com.example.vega.VegaEngineService.classifyReleaseAudio(it).isSeparateDubbedRelease
+                }
+            }
             val detectedVegaAudioLabels = (
-                parsedPrimaryHls?.availableAudioLabels.orEmpty() +
-                    vegaServers.map { it.audioPriorityLabel } +
+                parsedHlsAudios +
                     vegaServers.flatMap { it.supportedLanguages } +
-                    combinedVegaDownloads.map { it.audioLabel }
-                ).filter { it.isNotBlank() && !it.equals("Original Audio", ignoreCase = true) }.distinct()
+                    verifiedDownloadAudios
+                ).filter {
+                    it.isNotBlank() &&
+                        !it.equals("Original Audio", ignoreCase = true) &&
+                        !it.equals("Default Audio", ignoreCase = true) &&
+                        !NxshaAudioPolicy.isSubtitleOrCaptionLabel(it)
+                }.distinct()
 
             val strictAudioOpts = if (detectedVegaAudioLabels.isNotEmpty()) {
                 buildVerifiedAudioOptionsFromLabels(detectedVegaAudioLabels)
@@ -712,9 +719,8 @@ class CentralProviderManager(
                     directFileSizeBytes = -1L,
                     sourceNote = "",
                     isVerifiedManifest = strictAudioOpts.isNotEmpty() || qualOpts.isNotEmpty(),
-                    isLiveSynced = parsedPrimaryHls != null,
-                    activeAudioLabel = vegaServers.firstOrNull()?.audioPriorityLabel?.takeIf { it.isNotBlank() }
-                        ?: strictAudioOpts.firstOrNull()?.second.orEmpty(),
+                    isLiveSynced = parsedPrimaryHls != null || strictAudioOpts.isNotEmpty(),
+                    activeAudioLabel = strictAudioOpts.firstOrNull()?.second.orEmpty(),
                     activeQualityLabel = vegaServers.firstOrNull()?.resolutionLabel?.takeIf { it.isNotBlank() }
                         ?: qualOpts.firstOrNull { it.first != "auto" }?.first.orEmpty(),
                     resolvedDirectServers = vegaServers,
@@ -819,8 +825,41 @@ class CentralProviderManager(
             )
         }
 
-        // 4. Inspect remote direct stream URL if present (.m3u8)
-        if (directUrl != null && directUrl.lowercase().contains(".m3u8")) {
+        // 4. Inspect remote direct stream URL if present (.m3u8 or .mpd)
+        if (directUrl != null && (directUrl.lowercase().contains(".m3u8") || directUrl.lowercase().contains(".mpd"))) {
+            if (directUrl.lowercase().contains(".mpd")) {
+                val dashParsed = withTimeoutOrNull(4_000L) {
+                    runCatching {
+                        val req = Request.Builder().url(directUrl).get().build()
+                        inspectClient.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val body = resp.body?.string().orEmpty()
+                                if (body.contains("<MPD", ignoreCase = true)) parseDashMpdSummary(body) else null
+                            } else null
+                        }
+                    }.getOrNull()
+                }
+                if (dashParsed != null && (dashParsed.first.isNotEmpty() || dashParsed.second.isNotEmpty())) {
+                    val audioOpts = buildVerifiedAudioOptionsFromLabels(dashParsed.first)
+                    val qualOpts = buildTruthfulQualityOptions(
+                        rawResolutions = dashParsed.second,
+                        runtimeMinutes = runtimeMins,
+                        includeAutoWhenMultiple = true
+                    )
+                    return@withContext PreStreamTrackSummary(
+                        mediaKey = media.mediaKey,
+                        isInspecting = false,
+                        availableAudioOptions = audioOpts,
+                        availableQualityOptions = qualOpts,
+                        sourceNote = "",
+                        isVerifiedManifest = true,
+                        isLiveSynced = true,
+                        activeAudioLabel = audioOpts.firstOrNull()?.second.orEmpty(),
+                        activeQualityLabel = qualOpts.firstOrNull { it.first != "auto" }?.first.orEmpty(),
+                        resolvedDownloadOptions = emptyList()
+                    )
+                }
+            }
             val parsed = withTimeoutOrNull(4_000L) {
                 runCatching {
                     val req = Request.Builder().url(directUrl).get().build()
@@ -877,6 +916,7 @@ class CentralProviderManager(
         val orchestratedServers = orchestrated?.servers.orEmpty()
         if (orchestratedServers.isNotEmpty()) {
             val realResolutions = orchestratedServers
+                .filter { it.providerType != StreamProviderType.WEB_EMBED }
                 .flatMap { it.availableQualities + listOf(it.resolutionLabel) }
                 .filter { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
                 .distinct()

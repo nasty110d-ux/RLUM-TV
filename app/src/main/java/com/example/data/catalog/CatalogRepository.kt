@@ -2011,7 +2011,7 @@ class CatalogRepository(
         val backdropUrl = background?.takeIf { it.isNotBlank() }?.let(::upgradeHttps)
             ?: "https://images.metahub.space/background/medium/$cleanId/img"
 
-        val parsedRating = imdbRating?.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: 7.2
+        val parsedRating = imdbRating?.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: 0.0
         val parsedYear = (releaseInfo ?: year).orEmpty().take(4)
         val parsedRuntime = runtime?.let { Regex("(\\d+)").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
         val resolvedGenres = (genres ?: genre).orEmpty().filter { it.isNotBlank() }
@@ -2052,7 +2052,7 @@ class CatalogRepository(
         val imageUrl = upgradeHttps(image?.original ?: image?.medium ?: return null)
         if (title.isBlank()) return null
         val imdb = externals?.imdb?.takeIf { it.startsWith("tt") }
-        val avgRating = rating?.average ?: 7.4
+        val avgRating = rating?.average?.takeIf { !it.isNaN() && it > 0.0 } ?: 0.0
         val resolvedCountry = network?.country?.name ?: webChannel?.country?.name
         val cleanSummary = stripHtml(summary)
         val resolved = AudioLanguageResolver.resolve(

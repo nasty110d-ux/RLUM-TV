@@ -1,10 +1,14 @@
 package com.example.vega
 
 import android.content.Context
+import com.example.model.AudioLanguageResolver
 import com.example.model.DownloadOption
+import com.example.model.EpisodeItem
+import com.example.model.MediaDetails
 import com.example.model.MediaItem
 import com.example.model.MediaType
 import com.example.model.PlaybackServer
+import com.example.model.SeasonInfo
 import com.example.model.SubtitleCandidate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -68,6 +72,7 @@ class VegaProviderRepository(
     private val vegaActiveAtomic = java.util.concurrent.atomic.AtomicBoolean(false)
 
     val vegaMasterEnabled: Flow<Boolean> = preferences.vegaMasterEnabled
+    val vegaExpandEnabled: Flow<Boolean> = preferences.vegaExpandEnabled
     val runtimeHealth: kotlinx.coroutines.flow.StateFlow<Map<String, VegaProviderRuntimeStatus>> =
         healthTracker.runtimeHealthFlow
 
@@ -158,6 +163,15 @@ class VegaProviderRepository(
             preferences.setVegaMasterEnabled(false)
             resolvedBundleCache.clear()
             vegaActiveAtomic.set(false)
+        }
+    }
+
+    suspend fun isVegaExpandEnabledOnce(): Boolean = preferences.isVegaExpandEnabledOnce()
+
+    suspend fun setVegaExpandEnabled(enabled: Boolean, autoActivateVegaIfNeeded: Boolean = true) {
+        preferences.setVegaExpandEnabled(enabled)
+        if (enabled && autoActivateVegaIfNeeded && !isVegaEffectivelyActiveOnce()) {
+            setVegaMasterEnabled(true)
         }
     }
 
@@ -302,72 +316,398 @@ class VegaProviderRepository(
     }
 
     /**
-     * Simultaneously searches all enabled Vega providers and returns deduplicated [MediaItem] entries.
+     * Simultaneously searches all enabled Vega providers and returns deduplicated real-time
+     * provider [MediaItem] entries with each provider's own poster, raw title, and direct post link.
      * Failures or timeouts in individual providers are isolated so fast providers return immediately.
      */
     suspend fun searchAcrossEnabledProviders(query: String): List<MediaItem> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
         if (cleanQuery.length < 2) return@withContext emptyList()
         if (!preferences.isVegaMasterEnabledOnce()) return@withContext emptyList()
-        val manifest = getEffectiveManifestOnce()
-        val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
-        val enabledProviders = manifest.filter { entry ->
-            !entry.disabled &&
-                (switches[entry.value]?.isEnabled == true) &&
-                !healthTracker.isProviderUnavailable(entry.value)
-        }
+        val enabledProviders = getEnabledCompatibleProvidersOnce()
         if (enabledProviders.isEmpty()) return@withContext emptyList()
 
-        val searchSemaphore = Semaphore(3)
+        val searchSemaphore = Semaphore(4)
         val rawItems = coroutineScope {
-            enabledProviders.map { entry ->
+            enabledProviders.map { (entry, _) ->
                 async(Dispatchers.IO) {
                     searchSemaphore.withPermit {
-                        withTimeoutOrNull(8_500L) {
-                            val script = loadProviderScriptBundle(entry).getOrNull() ?: return@withTimeoutOrNull emptyList()
-                            val posts = jsRuntime.executeGetSearchPosts(
-                                providerId = entry.value,
-                                scriptSource = script,
-                                searchQuery = cleanQuery,
-                                page = 1
-                            ).getOrNull().orEmpty()
-                            val matchingPosts = rankMatchingPosts(
-                                posts = posts,
-                                targetTitle = cleanQuery,
-                                releaseYear = "",
-                                preferredAudioLang = "hi"
-                            )
-                            matchingPosts.take(8).mapNotNull { post ->
-                                val cleanTitle = post.title.trim()
-                                if (cleanTitle.isBlank() || post.link.isBlank()) return@mapNotNull null
-                                val isSeries = Regex("""\b(season|s\d+|episodes?|series|complete)\b""", RegexOption.IGNORE_CASE)
-                                    .containsMatchIn(cleanTitle)
-                                val hasHindi = Regex("""\b(hindi|hin|dual[\s\-_]*audio|multi[\s\-_]*audio)\b""", RegexOption.IGNORE_CASE)
-                                    .containsMatchIn(cleanTitle)
-                                val detectedLang = detectExplicitLanguageFromTitle(cleanTitle)
-                                val yearMatch = Regex("""\b(19\d{2}|20\d{2})\b""").find(cleanTitle)?.value.orEmpty()
-                                val itemId = VegaProviderIds.stablePostItemId(entry.value, post.link)
-                                MediaItem(
-                                    id = itemId,
-                                    mediaType = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
-                                    title = cleanTitle,
-                                    overview = "Available on ${entry.displayName} (Zenda-Cross Vega)",
-                                    posterUrl = post.image,
-                                    backdropUrl = post.image,
-                                    rating = 8.0,
-                                    releaseYear = yearMatch,
-                                    genres = listOf(entry.displayName),
-                                    isHindiDubbed = hasHindi,
-                                    audioBadge = com.example.model.AudioLanguageResolver.resolveStrictAudioBadge(hasHindi = hasHindi),
-                                    originalLanguage = detectedLang
-                                )
-                            }
+                        withTimeoutOrNull(9_500L) {
+                            searchSingleProviderRealTime(entry, cleanQuery, maxItems = 10)
                         }.orEmpty()
                     }
                 }
             }.awaitAll().flatten()
         }
-        rawItems.distinctBy { normalizeBaseTitle(it.title).ifBlank { it.title.lowercase(Locale.US) } }
+        deduplicateRealTimeProviderItems(rawItems, cleanQuery)
+    }
+
+    /**
+     * Vega Expand Mode: searches each enabled Vega provider separately with smart query expansion
+     * and progressive section callbacks so the Search UI can render each provider's live results,
+     * posters, titles, and status independently.
+     */
+    suspend fun searchExpandedByProvider(
+        query: String,
+        onlyProviderId: String? = null,
+        onProgress: (List<VegaExpandedProviderSection>) -> Unit = {}
+    ): List<VegaExpandedProviderSection> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) {
+            onProgress(emptyList())
+            return@withContext emptyList()
+        }
+        if (!preferences.isVegaMasterEnabledOnce()) {
+            onProgress(emptyList())
+            return@withContext emptyList()
+        }
+        val enabledProviders = getEnabledCompatibleProvidersOnce().filter { (entry, _) ->
+            onlyProviderId.isNullOrBlank() || entry.value.equals(onlyProviderId.trim(), ignoreCase = true)
+        }
+        if (enabledProviders.isEmpty()) {
+            onProgress(emptyList())
+            return@withContext emptyList()
+        }
+
+        val sectionsMap = ConcurrentHashMap<String, VegaExpandedProviderSection>()
+        val orderedIds = enabledProviders.map { it.first.value }
+        enabledProviders.forEach { (entry, sw) ->
+            sectionsMap[entry.value] = VegaExpandedProviderSection(
+                providerId = entry.value,
+                providerName = entry.displayName,
+                providerIconUrl = entry.icon,
+                status = VegaExpandProviderStatus.LOADING,
+                items = emptyList(),
+                supportsStreaming = sw.streamingEnabled,
+                supportsDownloading = sw.downloadingEnabled
+            )
+        }
+        fun snapshotOrdered(): List<VegaExpandedProviderSection> =
+            orderedIds.mapNotNull { sectionsMap[it] }
+
+        onProgress(snapshotOrdered())
+
+        val searchSemaphore = Semaphore(4)
+        coroutineScope {
+            enabledProviders.map { (entry, sw) ->
+                async(Dispatchers.IO) {
+                    searchSemaphore.withPermit {
+                        val section = runCatching {
+                            val items = withTimeoutOrNull(10_500L) {
+                                searchSingleProviderRealTime(entry, cleanQuery, maxItems = 12)
+                            } ?: throw IllegalStateException("${entry.displayName} timed out")
+                            val deduped = items.distinctBy { it.sourcePostUrl.ifBlank { it.id } }
+                            VegaExpandedProviderSection(
+                                providerId = entry.value,
+                                providerName = entry.displayName,
+                                providerIconUrl = entry.icon,
+                                status = if (deduped.isNotEmpty()) VegaExpandProviderStatus.READY else VegaExpandProviderStatus.EMPTY,
+                                items = deduped,
+                                supportsStreaming = sw.streamingEnabled,
+                                supportsDownloading = sw.downloadingEnabled
+                            )
+                        }.getOrElse { err ->
+                            VegaExpandedProviderSection(
+                                providerId = entry.value,
+                                providerName = entry.displayName,
+                                providerIconUrl = entry.icon,
+                                status = VegaExpandProviderStatus.ERROR,
+                                items = emptyList(),
+                                errorMessage = err.localizedMessage ?: "Provider search failed",
+                                supportsStreaming = sw.streamingEnabled,
+                                supportsDownloading = sw.downloadingEnabled
+                            )
+                        }
+                        sectionsMap[entry.value] = section
+                        onProgress(snapshotOrdered())
+                        section
+                    }
+                }
+            }.awaitAll()
+        }
+        snapshotOrdered()
+    }
+
+    private suspend fun getEnabledCompatibleProvidersOnce(): List<Pair<VegaProviderManifestEntry, VegaProviderSwitchState>> {
+        val manifest = getEffectiveManifestOnce()
+        val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        return manifest.mapNotNull { entry ->
+            val sw = switches[entry.value]
+            if (!entry.disabled &&
+                entry.value !in NON_VOD_OR_EXCLUDED_PROVIDERS &&
+                sw?.isEnabled == true &&
+                !healthTracker.isProviderUnavailable(entry.value)
+            ) {
+                entry to sw
+            } else {
+                null
+            }
+        }.sortedBy { providerExecutionPriority(it.first.value) }
+    }
+
+    private suspend fun searchSingleProviderRealTime(
+        entry: VegaProviderManifestEntry,
+        rawQuery: String,
+        maxItems: Int = 10
+    ): List<MediaItem> {
+        val script = loadProviderScriptBundle(entry).getOrThrow()
+        val matchingPosts = executeSmartSearchPosts(
+            providerEntry = entry,
+            scriptSource = script,
+            targetTitle = rawQuery,
+            releaseYear = "",
+            preferredAudioLang = "hi",
+            mediaType = null,
+            targetImdb = null
+        )
+        return matchingPosts
+            .distinctBy { it.link.trim() }
+            .take(maxItems)
+            .mapNotNull { post -> postToRealTimeMediaItem(post, entry) }
+    }
+
+    private suspend fun executeSmartSearchPosts(
+        providerEntry: VegaProviderManifestEntry,
+        scriptSource: String,
+        targetTitle: String,
+        releaseYear: String,
+        preferredAudioLang: String,
+        mediaType: MediaType?,
+        targetImdb: String?
+    ): List<VegaPost> {
+        val variants = buildSmartSearchQueryVariants(targetTitle)
+        if (variants.isEmpty()) return emptyList()
+        val accumulated = LinkedHashMap<String, VegaPost>()
+
+        for ((idx, queryVariant) in variants.withIndex()) {
+            val timeoutMs = if (idx == 0) 11_000L else 8_000L
+            val fetched = withTimeoutOrNull(timeoutMs) {
+                jsRuntime.executeGetSearchPosts(
+                    providerId = providerEntry.value,
+                    scriptSource = scriptSource,
+                    searchQuery = queryVariant,
+                    page = 1
+                ).getOrNull()
+            }.orEmpty()
+            fetched.forEach { post ->
+                val linkKey = post.link.trim()
+                if (linkKey.isNotBlank() && !accumulated.containsKey(linkKey)) {
+                    accumulated[linkKey] = post
+                }
+            }
+            val currentRanked = rankMatchingPosts(
+                posts = accumulated.values.toList(),
+                targetTitle = targetTitle,
+                releaseYear = releaseYear,
+                preferredAudioLang = preferredAudioLang,
+                mediaType = mediaType ?: MediaType.MOVIE,
+                targetImdb = targetImdb,
+                enforceMediaTypePenalty = mediaType != null
+            )
+            // If we already found strong matches, no need to keep firing fallback query variants
+            if (currentRanked.isNotEmpty() && (idx >= 1 || !targetTitle.contains(":"))) {
+                return currentRanked
+            }
+        }
+
+        return rankMatchingPosts(
+            posts = accumulated.values.toList(),
+            targetTitle = targetTitle,
+            releaseYear = releaseYear,
+            preferredAudioLang = preferredAudioLang,
+            mediaType = mediaType ?: MediaType.MOVIE,
+            targetImdb = targetImdb,
+            enforceMediaTypePenalty = mediaType != null
+        )
+    }
+
+    /**
+     * Loads real-time metadata (raw poster, title, synopsis, IMDb ID, tags, and episode structure)
+     * directly from a Vega provider's `getMeta` endpoint when [media] originates from a Vega provider
+     * (or when Vega is active).
+     */
+    suspend fun loadRealTimeProviderDetails(media: MediaItem): MediaDetails? = withContext(Dispatchers.IO) {
+        if (!media.isFromVegaProvider && !isVegaEffectivelyActiveOnce()) return@withContext null
+        val manifest = getEffectiveManifestOnce()
+        val targetEntry = if (media.sourceProviderId.isNotBlank()) {
+            manifest.firstOrNull { it.value.equals(media.sourceProviderId, ignoreCase = true) }
+        } else {
+            getEnabledCompatibleProvidersOnce().firstOrNull()?.first
+        } ?: return@withContext null
+
+        val script = loadProviderScriptBundle(targetEntry).getOrNull() ?: return@withContext null
+        val postLink = if (media.sourcePostUrl.isNotBlank()) {
+            media.sourcePostUrl
+        } else {
+            val matched = executeSmartSearchPosts(
+                providerEntry = targetEntry,
+                scriptSource = script,
+                targetTitle = media.title,
+                releaseYear = media.releaseYear,
+                preferredAudioLang = "hi",
+                mediaType = media.mediaType,
+                targetImdb = media.imdbId
+            ).firstOrNull() ?: return@withContext null
+            matched.link
+        }
+
+        val meta = withTimeoutOrNull(12_000L) {
+            jsRuntime.executeGetMeta(
+                providerId = targetEntry.value,
+                scriptSource = script,
+                link = postLink
+            ).getOrNull()
+        } ?: return@withContext null
+
+        val realPoster = meta.image.trim().ifBlank { media.posterUrl }
+        val realTitle = meta.title.trim().ifBlank { media.title }
+        val realSynopsis = meta.synopsis.trim().ifBlank { media.overview }
+        val realImdb = meta.imdbId.trim().takeIf { it.startsWith("tt") } ?: media.imdbId
+        val realTags = (meta.tags.map { it.trim() }.filter { it.isNotBlank() } + media.genres)
+            .distinct()
+            .ifEmpty { listOf(targetEntry.displayName) }
+
+        val combinedAudioEvidence = buildString {
+            append(realTitle).append(" ")
+            append(media.title).append(" ")
+            meta.tags.forEach { append(it).append(" ") }
+            meta.linkList.forEach { grp ->
+                append(grp.title).append(" ")
+                grp.directLinks.take(4).forEach { dl -> append(dl.title).append(" ") }
+            }
+        }
+        val audioClass = VegaEngineService.classifyReleaseAudio(combinedAudioEvidence)
+        val confirmedHindi = media.isHindiDubbed || audioClass.code == "hi"
+        val detectedLang = media.originalLanguage.ifBlank {
+            detectExplicitLanguageFromTitle(combinedAudioEvidence).ifBlank {
+                if (confirmedHindi) "Hindi" else ""
+            }
+        }
+        val inferredSeries = media.mediaType == MediaType.SERIES ||
+            meta.type.equals("series", ignoreCase = true) ||
+            meta.type.equals("tv", ignoreCase = true) ||
+            meta.linkList.any { grp ->
+                grp.episodesLink.isNotBlank() ||
+                    grp.directLinks.size > 1 ||
+                    Regex("""\b(season|s\d+|episode|ep\s*\d+)\b""", RegexOption.IGNORE_CASE).containsMatchIn(grp.title)
+            }
+        val effectiveType = if (inferredSeries) MediaType.SERIES else media.mediaType
+
+        val seasons = if (effectiveType == MediaType.SERIES) {
+            buildRealTimeSeasonsFromVegaMeta(
+                providerId = targetEntry.value,
+                scriptSource = script,
+                meta = meta,
+                fallbackPoster = realPoster,
+                mediaId = media.resolvedExternalId
+            )
+        } else {
+            emptyList()
+        }
+
+        val updatedItem = media.copy(
+            id = realImdb ?: media.id,
+            imdbId = realImdb,
+            mediaType = effectiveType,
+            title = realTitle,
+            overview = realSynopsis,
+            posterUrl = realPoster,
+            backdropUrl = realPoster.ifBlank { media.backdropUrl },
+            genres = realTags,
+            seasonCount = seasons.size.takeIf { it > 0 } ?: media.seasonCount,
+            isHindiDubbed = confirmedHindi,
+            audioBadge = AudioLanguageResolver.resolveStrictAudioBadge(hasHindi = confirmedHindi),
+            originalLanguage = detectedLang,
+            sourceProviderId = targetEntry.value,
+            sourceProviderName = targetEntry.displayName,
+            sourcePostUrl = postLink,
+            attributionNote = "Synced with ${targetEntry.displayName}"
+        )
+
+        MediaDetails(
+            item = updatedItem,
+            seasons = seasons,
+            attributionNote = "Synced with ${targetEntry.displayName}"
+        )
+    }
+
+    private suspend fun buildRealTimeSeasonsFromVegaMeta(
+        providerId: String,
+        scriptSource: String,
+        meta: VegaMeta,
+        fallbackPoster: String,
+        mediaId: String
+    ): List<SeasonInfo> {
+        if (meta.linkList.isEmpty()) return emptyList()
+        val episodesBySeason = linkedMapOf<Int, MutableMap<Int, EpisodeItem>>()
+
+        for (group in meta.linkList.take(8)) {
+            val seasonMatch = Regex("""\b(?:season|s)\s*0?(\d{1,2})\b""", RegexOption.IGNORE_CASE)
+                .find(group.title)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+
+            val rawDirect = group.directLinks
+            if (rawDirect.isNotEmpty()) {
+                val filteredDirect = rawDirect.filterNot { isSpecialOrOvaTitle(it.title) }.ifEmpty { rawDirect }
+                filteredDirect.forEachIndexed { idx, dl ->
+                    val epNum = extractEpisodeNumberFromLabel(dl.title) ?: (idx + 1)
+                    val sMap = episodesBySeason.getOrPut(seasonMatch) { linkedMapOf() }
+                    if (!sMap.containsKey(epNum)) {
+                        sMap[epNum] = EpisodeItem(
+                            id = "${mediaId}_s${seasonMatch}_e${epNum}",
+                            seasonNumber = seasonMatch,
+                            episodeNumber = epNum,
+                            title = dl.title.trim().ifBlank { "Episode $epNum" },
+                            overview = listOf(group.title.trim(), dl.quality.trim())
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                                .ifBlank { "Season $seasonMatch · Episode $epNum" },
+                            stillUrl = fallbackPoster,
+                            runtimeMinutes = null,
+                            airDate = "",
+                            streamUrl = dl.link.ifBlank { dl.episodesLink }.takeIf { it.isNotBlank() }
+                        )
+                    }
+                }
+            } else if (group.episodesLink.isNotBlank()) {
+                val fetchedEps = withTimeoutOrNull(8_500L) {
+                    jsRuntime.executeGetEpisodes(
+                        providerId = providerId,
+                        scriptSource = scriptSource,
+                        url = group.episodesLink
+                    ).getOrNull()
+                }.orEmpty()
+                val filteredEps = fetchedEps.filterNot { isSpecialOrOvaTitle(it.title) }.ifEmpty { fetchedEps }
+                filteredEps.forEachIndexed { idx, ep ->
+                    val epNum = extractEpisodeNumberFromLabel(ep.title) ?: (idx + 1)
+                    val sMap = episodesBySeason.getOrPut(seasonMatch) { linkedMapOf() }
+                    if (!sMap.containsKey(epNum)) {
+                        sMap[epNum] = EpisodeItem(
+                            id = "${mediaId}_s${seasonMatch}_e${epNum}",
+                            seasonNumber = seasonMatch,
+                            episodeNumber = epNum,
+                            title = ep.title.trim().ifBlank { "Episode $epNum" },
+                            overview = group.title.trim().ifBlank { "Season $seasonMatch · Episode $epNum" },
+                            stillUrl = fallbackPoster,
+                            runtimeMinutes = null,
+                            airDate = "",
+                            streamUrl = ep.link.takeIf { it.isNotBlank() }
+                        )
+                    }
+                }
+            }
+        }
+
+        return episodesBySeason.entries
+            .sortedBy { it.key }
+            .mapNotNull { (sNum, epMap) ->
+                val sortedEps = epMap.values.sortedBy { it.episodeNumber }
+                if (sortedEps.isEmpty()) null
+                else SeasonInfo(
+                    seasonNumber = sNum,
+                    name = "Season $sNum",
+                    episodes = sortedEps
+                )
+            }
     }
 
     fun getCachedStreamingBundlesForMedia(
@@ -715,55 +1055,60 @@ class VegaProviderRepository(
         }
         val manifest = getEffectiveManifestOnce()
         val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
-        val enabledForStreaming = engineService.filterEnabledProviders(
+        val allSwitchEnabledStreaming = engineService.filterEnabledProviders(
             providers = manifest,
             switches = switches,
             mode = VegaUsageMode.STREAMING
-        ).filter { entry ->
-            !healthTracker.isProviderUnavailable(entry.value) &&
-                isProviderRelevantForMedia(entry, media)
-        }.sortedWith(
-            compareBy<VegaProviderManifestEntry> { entry ->
-                if (manualClean.isNotBlank() && entry.value.equals(manualClean, ignoreCase = true)) 0 else 1
-            }.thenBy { providerExecutionPriority(it.value) }
-        )
+        ).filter { entry -> isProviderRelevantForMedia(entry, media) }
+        val enabledForStreaming = allSwitchEnabledStreaming
+            .filter { entry -> !healthTracker.isProviderUnavailable(entry.value) }
+            .ifEmpty { allSwitchEnabledStreaming }
+            .sortedWith(
+                compareBy<VegaProviderManifestEntry> { entry ->
+                    if (manualClean.isNotBlank() && entry.value.equals(manualClean, ignoreCase = true)) 0 else 1
+                }.thenBy { providerExecutionPriority(it.value) }
+            )
         if (enabledForStreaming.isEmpty()) return@withContext emptyList()
 
         coroutineScope {
             val job = async {
-                enabledForStreaming.map { entry ->
-                    async(Dispatchers.IO) {
-                        providerSemaphore.withPermit {
-                            withTimeoutOrNull(22_000L) {
-                                val sw = switches[entry.value] ?: VegaProviderSwitchState(entry.value)
-                                val res = resolveSingleProviderForMedia(
-                                    entry = entry,
-                                    switchState = sw,
-                                    mode = VegaUsageMode.STREAMING,
-                                    media = media,
-                                    seasonNumber = seasonNumber,
-                                    episodeNumber = episodeNumber,
-                                    preferredAudioLang = preferredAudioLang,
-                                    preferredQuality = preferredQuality
-                                )
-                                res.onFailure { err ->
-                                    recordProviderException(entry.value, err)
-                                }.onSuccess { bundle ->
-                                    if (bundle.playbackServers.isNotEmpty()) {
-                                        healthTracker.recordProviderSuccess(entry.value)
+                val collectedBundles = java.util.concurrent.CopyOnWriteArrayList<VegaResolvedBundle>()
+                withTimeoutOrNull(13_500L) {
+                    coroutineScope {
+                        enabledForStreaming.map { entry ->
+                            async(Dispatchers.IO) {
+                                providerSemaphore.withPermit {
+                                    withTimeoutOrNull(11_000L) {
+                                        val sw = switches[entry.value] ?: VegaProviderSwitchState(entry.value)
+                                        val res = resolveSingleProviderForMedia(
+                                            entry = entry,
+                                            switchState = sw,
+                                            mode = VegaUsageMode.STREAMING,
+                                            media = media,
+                                            seasonNumber = seasonNumber,
+                                            episodeNumber = episodeNumber,
+                                            preferredAudioLang = preferredAudioLang,
+                                            preferredQuality = preferredQuality
+                                        )
+                                        res.onFailure { err ->
+                                            recordProviderException(entry.value, err)
+                                        }.onSuccess { bundle ->
+                                            if (bundle.playbackServers.isNotEmpty()) {
+                                                healthTracker.recordProviderSuccess(entry.value)
+                                                collectedBundles.add(bundle)
+                                            }
+                                        }
                                     }
-                                }.getOrNull()
+                                }
                             }
-                        }
+                        }.awaitAll()
                     }
-                }.awaitAll().filterNotNull()
-                    .let { bundles ->
-                        rankResolvedBundlesForHindiAndMultiRes(
-                            bundles = bundles,
-                            preferredAudioLang = preferredAudioLang,
-                            manualPreferredProviderId = manualClean
-                        )
-                    }
+                }
+                rankResolvedBundlesForHindiAndMultiRes(
+                    bundles = collectedBundles.toList(),
+                    preferredAudioLang = preferredAudioLang,
+                    manualPreferredProviderId = manualClean
+                )
             }
             inFlightStreamingScans[scanKey] = job
             try {
@@ -796,50 +1141,55 @@ class VegaProviderRepository(
         }
         val manifest = getEffectiveManifestOnce()
         val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
-        val enabledForDownloading = engineService.filterEnabledProviders(
+        val allSwitchEnabledDownloading = engineService.filterEnabledProviders(
             providers = manifest,
             switches = switches,
             mode = VegaUsageMode.DOWNLOADING
-        ).filter { entry ->
-            !healthTracker.isProviderUnavailable(entry.value) &&
-                isProviderRelevantForMedia(entry, media)
-        }.sortedBy { providerExecutionPriority(it.value) }
+        ).filter { entry -> isProviderRelevantForMedia(entry, media) }
+        val enabledForDownloading = allSwitchEnabledDownloading
+            .filter { entry -> !healthTracker.isProviderUnavailable(entry.value) }
+            .ifEmpty { allSwitchEnabledDownloading }
+            .sortedBy { providerExecutionPriority(it.value) }
         if (enabledForDownloading.isEmpty()) return@withContext emptyList()
 
         coroutineScope {
             val job = async {
-                val bundles = enabledForDownloading.map { entry ->
-                    async(Dispatchers.IO) {
-                        providerSemaphore.withPermit {
-                            withTimeoutOrNull(22_000L) {
-                                val sw = switches[entry.value] ?: VegaProviderSwitchState(entry.value)
-                                val res = resolveSingleProviderForMedia(
-                                    entry = entry,
-                                    switchState = sw,
-                                    mode = VegaUsageMode.DOWNLOADING,
-                                    media = media,
-                                    seasonNumber = seasonNumber,
-                                    episodeNumber = episodeNumber,
-                                    preferredAudioLang = preferredAudioLang,
-                                    preferredQuality = preferredQuality
-                                )
-                                res.onFailure { err ->
-                                    recordProviderException(entry.value, err)
-                                }.onSuccess { bundle ->
-                                    if (bundle.downloadOptions.isNotEmpty()) {
-                                        healthTracker.recordProviderSuccess(entry.value)
+                val collectedBundles = java.util.concurrent.CopyOnWriteArrayList<VegaResolvedBundle>()
+                withTimeoutOrNull(13_500L) {
+                    coroutineScope {
+                        enabledForDownloading.map { entry ->
+                            async(Dispatchers.IO) {
+                                providerSemaphore.withPermit {
+                                    withTimeoutOrNull(11_000L) {
+                                        val sw = switches[entry.value] ?: VegaProviderSwitchState(entry.value)
+                                        val res = resolveSingleProviderForMedia(
+                                            entry = entry,
+                                            switchState = sw,
+                                            mode = VegaUsageMode.DOWNLOADING,
+                                            media = media,
+                                            seasonNumber = seasonNumber,
+                                            episodeNumber = episodeNumber,
+                                            preferredAudioLang = preferredAudioLang,
+                                            preferredQuality = preferredQuality
+                                        )
+                                        res.onFailure { err ->
+                                            recordProviderException(entry.value, err)
+                                        }.onSuccess { bundle ->
+                                            if (bundle.downloadOptions.isNotEmpty()) {
+                                                healthTracker.recordProviderSuccess(entry.value)
+                                                collectedBundles.add(bundle)
+                                            }
+                                        }
                                     }
-                                }.getOrNull()
+                                }
                             }
-                        }
+                        }.awaitAll()
                     }
-                }.awaitAll().filterNotNull()
-                    .let { rawBundles ->
-                        rankResolvedBundlesForHindiAndMultiRes(
-                            bundles = rawBundles,
-                            preferredAudioLang = preferredAudioLang
-                        )
-                    }
+                }
+                val bundles = rankResolvedBundlesForHindiAndMultiRes(
+                    bundles = collectedBundles.toList(),
+                    preferredAudioLang = preferredAudioLang
+                )
                 bundles.flatMap { it.downloadOptions }
                     .filterNot { healthTracker.isUrlOrProviderUnavailable(it.downloadUrl, it.providerRepoId) }
             }
@@ -919,40 +1269,31 @@ class VegaProviderRepository(
 
             val script = loadProviderScriptBundle(entry).getOrThrow()
             val query = media.title.trim()
-            check(query.isNotBlank()) { "Media title is blank" }
+            check(query.isNotBlank() || media.sourcePostUrl.isNotBlank()) { "Media title is blank" }
 
-            val initialPosts = withTimeoutOrNull(14_000L) {
-                jsRuntime.executeGetSearchPosts(
-                    providerId = entry.value,
+            // Direct real-time post link shortcut when this item originated from this Vega provider
+            val directSourcePost = if (
+                media.sourcePostUrl.isNotBlank() &&
+                (media.sourceProviderId.isBlank() || media.sourceProviderId.equals(entry.value, ignoreCase = true))
+            ) {
+                listOf(
+                    VegaPost(
+                        title = media.title,
+                        link = media.sourcePostUrl.trim(),
+                        image = media.posterUrl,
+                        providerId = entry.value
+                    )
+                )
+            } else {
+                emptyList()
+            }
+
+            val searchedPosts = if (directSourcePost.isNotEmpty()) {
+                emptyList()
+            } else {
+                executeSmartSearchPosts(
+                    providerEntry = entry,
                     scriptSource = script,
-                    searchQuery = query,
-                    page = 1
-                ).getOrNull()
-            }.orEmpty()
-
-            var rankedPosts = rankMatchingPosts(
-                posts = initialPosts,
-                targetTitle = media.title,
-                releaseYear = media.releaseYear,
-                preferredAudioLang = preferredAudioLang,
-                mediaType = media.mediaType,
-                targetImdb = media.imdbId
-            )
-
-            // WordPress scrapers often fail when query starts with "The " (matching every post containing "The")
-            val strippedArticleQuery = query.replace(Regex("^(?i)(the|a|an)\\s+"), "").trim()
-            if (rankedPosts.isEmpty() && strippedArticleQuery != query && strippedArticleQuery.length >= 2) {
-                val retryPosts = withTimeoutOrNull(12_000L) {
-                    jsRuntime.executeGetSearchPosts(
-                        providerId = entry.value,
-                        scriptSource = script,
-                        searchQuery = strippedArticleQuery,
-                        page = 1
-                    ).getOrNull()
-                }.orEmpty()
-                val combinedPosts = (retryPosts + initialPosts).distinctBy { it.link.trim() }
-                rankedPosts = rankMatchingPosts(
-                    posts = combinedPosts,
                     targetTitle = media.title,
                     releaseYear = media.releaseYear,
                     preferredAudioLang = preferredAudioLang,
@@ -961,10 +1302,9 @@ class VegaProviderRepository(
                 )
             }
 
-            check(initialPosts.isNotEmpty() || rankedPosts.isNotEmpty()) {
-                "No search results on ${entry.displayName} for $query"
-            }
-            val candidatePosts = rankedPosts.take(3)
+            val candidatePosts = (directSourcePost + searchedPosts)
+                .distinctBy { it.link.trim() }
+                .take(3)
             check(candidatePosts.isNotEmpty()) {
                 "No matching title found on ${entry.displayName} for ${media.title}"
             }
@@ -1467,6 +1807,170 @@ class VegaProviderRepository(
             return isAnimeGenre && origLang in setOf("ja", "jpn", "japanese", "")
         }
 
+        internal fun postToRealTimeMediaItem(
+            post: VegaPost,
+            entry: VegaProviderManifestEntry
+        ): MediaItem? {
+            val rawTitle = post.title.trim()
+            val cleanLink = post.link.trim()
+            if (rawTitle.isBlank() || cleanLink.isBlank()) return null
+            val isSeries = Regex("""\b(season|s\d+|episodes?|ep\s*\d+|series|complete\s+series)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(rawTitle) ||
+                cleanLink.contains("/series/", ignoreCase = true) ||
+                cleanLink.contains("/tv/", ignoreCase = true)
+            val audioClass = VegaEngineService.classifyReleaseAudio(rawTitle)
+            val hasVerifiedHindi = audioClass.code == "hi"
+            val detectedLang = detectExplicitLanguageFromTitle(rawTitle).ifBlank {
+                when (audioClass.code) {
+                    "hi" -> "Hindi"
+                    "en" -> "English"
+                    else -> ""
+                }
+            }
+            val yearMatch = Regex("""\b(19\d{2}|20\d{2})\b""").find(rawTitle)?.value.orEmpty()
+            val itemId = VegaProviderIds.stablePostItemId(entry.value, cleanLink)
+            val cleanImage = post.image.trim()
+            val spoken = buildList {
+                if (hasVerifiedHindi) add("Hindi")
+                if (detectedLang.isNotBlank() && none { it.equals(detectedLang, ignoreCase = true) }) {
+                    add(detectedLang)
+                }
+            }
+            return MediaItem(
+                id = itemId,
+                mediaType = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
+                title = rawTitle,
+                overview = "",
+                posterUrl = cleanImage,
+                backdropUrl = cleanImage,
+                rating = 0.0,
+                releaseYear = yearMatch,
+                genres = listOf(entry.displayName),
+                isHindiDubbed = hasVerifiedHindi,
+                audioBadge = AudioLanguageResolver.resolveStrictAudioBadge(hasHindi = hasVerifiedHindi),
+                originalLanguage = detectedLang,
+                spokenLanguages = spoken,
+                sourceProviderId = entry.value,
+                sourceProviderName = entry.displayName,
+                sourcePostUrl = cleanLink,
+                attributionNote = entry.displayName
+            )
+        }
+
+        internal fun deduplicateRealTimeProviderItems(
+            items: List<MediaItem>,
+            targetQuery: String = ""
+        ): List<MediaItem> {
+            if (items.size <= 1) return items
+            val bestByCanonicalKey = LinkedHashMap<String, MediaItem>()
+            for (item in items) {
+                val canonicalTitle = canonicalDeduplicationKey(item.title)
+                val key = "${item.mediaType.wireValue}|${canonicalTitle.ifBlank { item.id }}"
+                val existing = bestByCanonicalKey[key]
+                if (existing == null) {
+                    bestByCanonicalKey[key] = item
+                } else {
+                    val existingHasPoster = existing.posterUrl.isNotBlank()
+                    val candidateHasPoster = item.posterUrl.isNotBlank()
+                    val existingScore = scoreTitleMatch(
+                        candidateTitle = existing.title,
+                        targetTitle = targetQuery.ifBlank { existing.title },
+                        releaseYear = existing.releaseYear,
+                        mediaType = existing.mediaType,
+                        prefersHindi = true
+                    ) ?: 0
+                    val candidateScore = scoreTitleMatch(
+                        candidateTitle = item.title,
+                        targetTitle = targetQuery.ifBlank { item.title },
+                        releaseYear = item.releaseYear,
+                        mediaType = item.mediaType,
+                        prefersHindi = true
+                    ) ?: 0
+                    val preferCandidate = (!existingHasPoster && candidateHasPoster) ||
+                        (candidateHasPoster == existingHasPoster && item.isHindiDubbed && !existing.isHindiDubbed) ||
+                        (candidateHasPoster == existingHasPoster && candidateScore > existingScore)
+                    if (preferCandidate) {
+                        bestByCanonicalKey[key] = item
+                    }
+                }
+            }
+            return bestByCanonicalKey.values.toList()
+        }
+
+        internal fun canonicalDeduplicationKey(rawTitle: String): String {
+            val core = stripNoiseForTitleMatch(rawTitle)
+            if (core.isBlank()) return rawTitle.trim().lowercase(Locale.US)
+            return core.replace(" ", "")
+        }
+
+        /**
+         * Builds ordered search query variations to resolve colon-subtitled titles
+         * (e.g. "Monster Musume: Everyday Life with Monster Girls" -> "Monster Musume"),
+         * leading articles ("The ..."), and compound word spacing ("High School DxD" <-> "Highschool DxD").
+         */
+        internal fun buildSmartSearchQueryVariants(rawTitle: String): List<String> {
+            val cleaned = rawTitle
+                .replace(Regex("""\[[^\]]*\]"""), " ")
+                .replace(Regex("""\([^\)]*\)"""), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (cleaned.isBlank()) return emptyList()
+
+            val variants = LinkedHashSet<String>()
+            variants.add(cleaned)
+
+            // 1. Core franchise prefix before colon or dash subtitle (e.g. "Monster Musume: Everyday Life..." -> "Monster Musume")
+            val colonPrefix = cleaned.substringBefore(":").trim()
+            if (colonPrefix.length >= 3 && !colonPrefix.equals(cleaned, ignoreCase = true)) {
+                variants.add(colonPrefix)
+            }
+            val dashPrefix = cleaned.substringBefore(" - ").substringBefore(" – ").substringBefore(" — ").trim()
+            if (dashPrefix.length >= 3 && !dashPrefix.equals(cleaned, ignoreCase = true)) {
+                variants.add(dashPrefix)
+            }
+
+            // 2. Compound spacing normalization (e.g. "High School DxD" <-> "Highschool DxD")
+            val compoundPairs = listOf(
+                Regex("""\bhigh\s+school\b""", RegexOption.IGNORE_CASE) to "Highschool",
+                Regex("""\bhighschool\b""", RegexOption.IGNORE_CASE) to "High School",
+                Regex("""\bspider[\s\-]+man\b""", RegexOption.IGNORE_CASE) to "Spiderman",
+                Regex("""\bspiderman\b""", RegexOption.IGNORE_CASE) to "Spider Man",
+                Regex("""\bdragon\s+ball\b""", RegexOption.IGNORE_CASE) to "Dragonball",
+                Regex("""\bdragonball\b""", RegexOption.IGNORE_CASE) to "Dragon Ball",
+                Regex("""\bone\s+punch\b""", RegexOption.IGNORE_CASE) to "Onepunch"
+            )
+            val baseForCompounds = if (colonPrefix.length >= 3) listOf(cleaned, colonPrefix) else listOf(cleaned)
+            for (base in baseForCompounds) {
+                for ((pattern, replacement) in compoundPairs) {
+                    if (pattern.containsMatchIn(base)) {
+                        val transformed = base.replace(pattern, replacement).replace(Regex("\\s+"), " ").trim()
+                        if (transformed.length >= 3) variants.add(transformed)
+                    }
+                }
+            }
+
+            // 3. Leading article stripped ("The ", "A ", "An ")
+            val strippedArticle = cleaned.replace(Regex("^(?i)(the|a|an)\\s+"), "").trim()
+            if (strippedArticle.length >= 2 && !strippedArticle.equals(cleaned, ignoreCase = true)) {
+                variants.add(strippedArticle)
+            }
+            val strippedColonPrefix = colonPrefix.replace(Regex("^(?i)(the|a|an)\\s+"), "").trim()
+            if (strippedColonPrefix.length >= 3 && !strippedColonPrefix.equals(colonPrefix, ignoreCase = true)) {
+                variants.add(strippedColonPrefix)
+            }
+
+            // 4. Punctuation-stripped alphanumeric query
+            val alphaNum = cleaned
+                .replace(Regex("[\\-_:/.,'!]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (alphaNum.length >= 2) {
+                variants.add(alphaNum)
+            }
+
+            return variants.toList()
+        }
+
         internal fun selectBestMatchingPost(
             posts: List<VegaPost>,
             targetTitle: String,
@@ -1482,7 +1986,8 @@ class VegaProviderRepository(
             releaseYear: String,
             preferredAudioLang: String = "hi",
             mediaType: MediaType = MediaType.MOVIE,
-            targetImdb: String? = null
+            targetImdb: String? = null,
+            enforceMediaTypePenalty: Boolean = true
         ): List<VegaPost> {
             if (posts.isEmpty()) return emptyList()
             val normTarget = stripNoiseForTitleMatch(targetTitle)
@@ -1497,7 +2002,8 @@ class VegaProviderRepository(
                     mediaType = mediaType,
                     prefersHindi = prefersHindi,
                     candidateLink = post.link,
-                    targetImdb = targetImdb
+                    targetImdb = targetImdb,
+                    enforceMediaTypePenalty = enforceMediaTypePenalty
                 )
                 if (score != null) post to score else null
             }
@@ -1527,7 +2033,8 @@ class VegaProviderRepository(
             mediaType: MediaType,
             prefersHindi: Boolean,
             candidateLink: String = "",
-            targetImdb: String? = null
+            targetImdb: String? = null,
+            enforceMediaTypePenalty: Boolean = true
         ): Int? {
             val cleanTargetImdb = targetImdb?.trim()?.lowercase(Locale.US)?.takeIf { it.startsWith("tt") }
             val lowerLink = candidateLink.trim().lowercase(Locale.US)
@@ -1539,6 +2046,17 @@ class VegaProviderRepository(
             val cleanCand = stripNoiseForTitleMatch(candidateTitle)
             val cleanTarget = stripNoiseForTitleMatch(targetTitle)
             if (cleanCand.isBlank() || cleanTarget.isBlank()) return null
+
+            // Extract optional colon/dash core franchise prefix (e.g. "Monster Musume: Everyday Life..." -> "monster musume")
+            val rawTargetPrefix = targetTitle.substringBefore(":").substringBefore(" - ").substringBefore(" – ").trim()
+            val cleanTargetCorePrefix = if (!rawTargetPrefix.equals(targetTitle.trim(), ignoreCase = true)) {
+                stripNoiseForTitleMatch(rawTargetPrefix)
+            } else ""
+
+            val rawCandPrefix = candidateTitle.substringBefore(":").substringBefore(" - ").substringBefore(" – ").trim()
+            val cleanCandCorePrefix = if (!rawCandPrefix.equals(candidateTitle.trim(), ignoreCase = true)) {
+                stripNoiseForTitleMatch(rawCandPrefix)
+            } else ""
 
             // 1. Sequel / installment number consistency (so "Jailer" NEVER matches "Jailer 2" and vice versa)
             val targetSequels = extractSequelNumbers(cleanTarget)
@@ -1564,62 +2082,123 @@ class VegaProviderRepository(
                 if (!closestYearMatch) return null
             }
 
-            // 3. Whole-word / meaningful token verification
+            // 3. Whole-word, compound-token, and colon-prefix verification
             val targetTokens = meaningfulTitleTokens(cleanTarget)
             val candTokens = meaningfulTitleTokens(cleanCand)
             if (targetTokens.isEmpty() || candTokens.isEmpty()) return null
 
-            val candTokenSet = candTokens.toSet()
-            val exactMatch = cleanCand == cleanTarget
-            val startsWithPhrase = Regex("""\b${Regex.escape(cleanTarget)}\b""").containsMatchIn(cleanCand)
+            val candBigrams = if (candTokens.size >= 2) {
+                (0 until candTokens.size - 1).map { i -> candTokens[i] + candTokens[i + 1] }.toSet()
+            } else emptySet()
+            val targetBigrams = if (targetTokens.size >= 2) {
+                (0 until targetTokens.size - 1).map { i -> targetTokens[i] + targetTokens[i + 1] }.toSet()
+            } else emptySet()
 
-            val matchedCount = targetTokens.count { t ->
-                t in candTokenSet || (t.length >= 5 && candTokens.any { c -> c.startsWith(t) || t.startsWith(c) })
+            val candTokenSet = candTokens.toSet()
+            val candLookupSet = candTokenSet + candBigrams
+            val collapsedTarget = targetTokens.joinToString("")
+            val collapsedCand = candTokens.joinToString("")
+
+            val exactMatch = cleanCand == cleanTarget || collapsedCand == collapsedTarget
+            val startsWithPhrase = Regex("""\b${Regex.escape(cleanTarget)}\b""").containsMatchIn(cleanCand) ||
+                (collapsedTarget.length >= 6 && collapsedCand.startsWith(collapsedTarget))
+
+            // Count matched target tokens including compound word merges ("high" + "school" <-> "highschool")
+            var matchedCount = 0
+            var i = 0
+            while (i < targetTokens.size) {
+                val t = targetTokens[i]
+                val next = targetTokens.getOrNull(i + 1)
+                if (t in candLookupSet || (t.length >= 5 && candTokens.any { c -> c.startsWith(t) || t.startsWith(c) })) {
+                    matchedCount++
+                    i++
+                } else if (next != null && (t + next) in candTokenSet) {
+                    // Both tokens of the compound word ("high" + "school" == "highschool") matched!
+                    matchedCount += 2
+                    i += 2
+                } else {
+                    i++
+                }
             }
 
+            // Colon-prefix base title match (e.g. Target = "Monster Musume: Everyday Life with Monster Girls", Cand = "Monster Musume")
+            val corePrefixTokens = if (cleanTargetCorePrefix.isNotBlank()) {
+                meaningfulTitleTokens(cleanTargetCorePrefix)
+            } else emptyList()
+            val collapsedCorePrefix = corePrefixTokens.joinToString("")
+            val isColonCoreMatch = if (corePrefixTokens.isNotEmpty() && corePrefixTokens.size < targetTokens.size) {
+                val allCoreMatched = corePrefixTokens.all { ct ->
+                    ct in candLookupSet || (ct.length >= 5 && candTokens.any { c -> c.startsWith(ct) })
+                } || (collapsedCorePrefix.length >= 5 && collapsedCand == collapsedCorePrefix)
+                val firstCoreMatches = corePrefixTokens.first() == candTokens.first() ||
+                    (corePrefixTokens.size >= 2 && (corePrefixTokens[0] + corePrefixTokens[1]) == candTokens.first()) ||
+                    (candTokens.size >= 2 && corePrefixTokens.first() == (candTokens[0] + candTokens[1]))
+                if (corePrefixTokens.size == 1) {
+                    allCoreMatched && firstCoreMatches && corePrefixTokens.first().length >= 4 && candTokens.size <= 2
+                } else {
+                    allCoreMatched && firstCoreMatches && candTokens.size <= corePrefixTokens.size + 2
+                }
+            } else false
+
+            // Reverse colon-prefix match (e.g. Target = "Monster Musume", Cand = "Monster Musume: Everyday Life with Monster Girls")
+            val candCorePrefixTokens = if (cleanCandCorePrefix.isNotBlank()) {
+                meaningfulTitleTokens(cleanCandCorePrefix)
+            } else emptyList()
+            val isReverseColonCoreMatch = if (candCorePrefixTokens.isNotEmpty() && candCorePrefixTokens.size < candTokens.size) {
+                val collapsedCandCore = candCorePrefixTokens.joinToString("")
+                collapsedCandCore == collapsedTarget ||
+                    (targetTokens.size == candCorePrefixTokens.size && targetTokens.all { it in candCorePrefixTokens })
+            } else false
+
+            val firstCoreTokenMatches = targetTokens.first() in candLookupSet ||
+                (targetTokens.size >= 2 && (targetTokens[0] + targetTokens[1]) in candTokenSet) ||
+                (targetBigrams.isNotEmpty() && candTokens.first() in targetBigrams)
+
             val acceptableTokens = when {
-                exactMatch -> true
+                exactMatch || isColonCoreMatch || isReverseColonCoreMatch -> true
                 targetTokens.size == 1 -> {
                     val only = targetTokens.first()
-                    val hasWord = only in candTokenSet
+                    val hasWord = only in candLookupSet
                     if (!hasWord) false
                     else if (only.length <= 3) candTokens.size <= 2
                     else candTokens.size <= 4 || startsWithPhrase
                 }
-                targetTokens.size == 2 -> matchedCount == 2
+                targetTokens.size == 2 -> matchedCount >= 2
                 else -> {
                     val required = kotlin.math.ceil(targetTokens.size * 0.75).toInt().coerceAtLeast(2)
-                    val firstCoreMatches = targetTokens.first() in candTokenSet
-                    matchedCount >= required && (firstCoreMatches || matchedCount == targetTokens.size)
+                    matchedCount >= required && (firstCoreTokenMatches || matchedCount == targetTokens.size)
                 }
             }
             if (!acceptableTokens) return null
 
             var score = when {
-                exactMatch -> 140
-                startsWithPhrase -> 110
+                exactMatch -> 145
+                isColonCoreMatch || isReverseColonCoreMatch -> 122
+                startsWithPhrase -> 112
                 else -> 60 + (matchedCount * 15)
             }
-            val extraTokenPenalty = (candTokens.size - targetTokens.size).coerceAtLeast(0) * 5
+            val effectiveTargetSize = if (isColonCoreMatch) corePrefixTokens.size else targetTokens.size
+            val extraTokenPenalty = (candTokens.size - effectiveTargetSize).coerceAtLeast(0) * 5
             score -= extraTokenPenalty
 
             if (cleanTargetImdb != null && linkImdb == cleanTargetImdb) {
                 score += 500
             }
-            if (mediaType == MediaType.MOVIE) {
-                if (lowerLink.contains("/movie/") || lowerLink.contains("type=movie")) score += 45
-                if (lowerLink.contains("/series/") || lowerLink.contains("/tv/") || lowerLink.contains("type=series")) score -= 120
-            } else if (mediaType == MediaType.SERIES) {
-                if (lowerLink.contains("/series/") || lowerLink.contains("/tv/") || lowerLink.contains("type=series")) score += 45
-                if (lowerLink.contains("/movie/") || lowerLink.contains("type=movie")) score -= 120
+            if (enforceMediaTypePenalty) {
+                if (mediaType == MediaType.MOVIE) {
+                    if (lowerLink.contains("/movie/") || lowerLink.contains("type=movie")) score += 45
+                    if (lowerLink.contains("/series/") || lowerLink.contains("/tv/") || lowerLink.contains("type=series")) score -= 120
+                } else if (mediaType == MediaType.SERIES) {
+                    if (lowerLink.contains("/series/") || lowerLink.contains("/tv/") || lowerLink.contains("type=series")) score += 45
+                    if (lowerLink.contains("/movie/") || lowerLink.contains("type=movie")) score -= 120
+                }
             }
 
             if (targetYear != null && candYears.any { kotlin.math.abs(it - targetYear) <= 1 }) {
                 score += 30
             }
-            val hasHindiTag = Regex("""\b(hindi|hin|dual[\s\-_]*audio|multi[\s\-_]*audio)\b""", RegexOption.IGNORE_CASE)
-                .containsMatchIn(candidateTitle)
-            if (hasHindiTag) {
+            val hasConfirmedHindi = VegaEngineService.classifyReleaseAudio(candidateTitle).code == "hi"
+            if (hasConfirmedHindi) {
                 score += if (prefersHindi) 35 else 5
             }
             return score.coerceAtLeast(1)
@@ -1660,7 +2239,7 @@ class VegaProviderRepository(
                 .toSet()
         }
 
-        private val TITLE_STOP_WORDS = setOf("the", "a", "an", "of", "and", "in", "on", "at", "to", "for", "by")
+        private val TITLE_STOP_WORDS = setOf("the", "a", "an", "of", "and", "in", "on", "at", "to", "for", "by", "with")
 
         private fun meaningfulTitleTokens(cleanedTitle: String): List<String> {
             val all = cleanedTitle.split(" ").filter { it.isNotBlank() }
@@ -1670,10 +2249,11 @@ class VegaProviderRepository(
 
         private fun detectExplicitLanguageFromTitle(title: String): String {
             val cleaned = title
-                .replace(Regex("""\b(hindi|english|eng|tamil|telugu|japanese|korean)\s*(sub|subs|subtitle|subtitles)\b""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("[_.\\-/|\\[\\]()+]+"), " ")
+                .replace(Regex("""\b(hindi|english|eng|tamil|telugu|japanese|korean|multi|dual)\s*(sub|subs|subtitle|subtitles)\b""", RegexOption.IGNORE_CASE), " ")
                 .lowercase(Locale.US)
             return when {
-                Regex("""\b(hindi|hin|dual[\s\-_]*audio|multi[\s\-_]*audio)\b""").containsMatchIn(cleaned) -> "Hindi"
+                Regex("""\b(hindi|hin|hnd|bollywood)\b""").containsMatchIn(cleaned) -> "Hindi"
                 Regex("""\b(english|eng)\b""").containsMatchIn(cleaned) -> "English"
                 Regex("""\b(tamil|tam)\b""").containsMatchIn(cleaned) -> "Tamil"
                 Regex("""\b(telugu|tel)\b""").containsMatchIn(cleaned) -> "Telugu"
@@ -1714,32 +2294,60 @@ class VegaProviderRepository(
             return matchingSeason + remaining
         }
 
+        private fun isSpecialOrOvaTitle(title: String): Boolean {
+            return Regex("""\b(ova|oad|special|sp\d+|nced|ncop|creditless|preview|pv|trailer|batch|complete\s+zip|pack)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(title)
+        }
+
+        internal fun extractEpisodeNumberFromLabel(title: String): Int? {
+            val sEp = Regex("""\bs(?:eason)?[\s\-_]*\d+[\s\-_.:]*e(?:p(?:isode)?)?[\s\-_]*0?(\d{1,4})\b""", RegexOption.IGNORE_CASE)
+                .find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (sEp != null && sEp > 0) return sEp
+
+            val epMatch = Regex("""\b(?:ep(?:isode)?|e)[\s\-_.:#]*0?(\d{1,4})\b""", RegexOption.IGNORE_CASE)
+                .find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (epMatch != null && epMatch > 0) return epMatch
+
+            val standalone = Regex("""(?:^|[\s\-_\[\(])0?(\d{1,3})(?:[\s\-_\]\)]|$|\.(?:mkv|mp4))""", RegexOption.IGNORE_CASE)
+                .findAll(title)
+                .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
+                .firstOrNull { n -> n in 1..300 && n !in setOf(264, 265, 360, 480, 720, 1080, 2160) }
+            return standalone
+        }
+
         internal fun findAllEpisodeLinksInDirectLinks(
             items: List<VegaDirectLinkItem>,
             seasonNumber: Int,
             episodeNumber: Int
         ): List<Pair<String, String>> {
             if (items.isEmpty()) return emptyList()
+            val regularItems = items.filterNot { isSpecialOrOvaTitle(it.title) }.ifEmpty { items }
             val matched = mutableListOf<Pair<String, String>>()
             if (seasonNumber > 0) {
                 val seasonEpRegex = Regex(
                     """\b(?:s(?:eason)?[\s\-_]*0?$seasonNumber[\s\-_.:]*e(?:p(?:isode)?)?[\s\-_]*0?$episodeNumber)\b""",
                     RegexOption.IGNORE_CASE
                 )
-                items.filter { seasonEpRegex.containsMatchIn(it.title) }.forEach { item ->
+                regularItems.filter { seasonEpRegex.containsMatchIn(it.title) }.forEach { item ->
                     val url = item.link.ifBlank { item.episodesLink }
                     if (url.isNotBlank()) matched.add(url to "${item.title} ${item.quality}".trim())
                 }
             }
             if (matched.isEmpty()) {
-                val epRegex = Regex("""\b(ep(?:isode)?[\s\-_]*0?$episodeNumber|e[\s\-_]*0?$episodeNumber)\b""", RegexOption.IGNORE_CASE)
-                items.filter { epRegex.containsMatchIn(it.title) }.forEach { item ->
+                val epRegex = Regex("""\b(ep(?:isode)?[\s\-_.:#]*0?$episodeNumber|e[\s\-_]*0?$episodeNumber)\b""", RegexOption.IGNORE_CASE)
+                regularItems.filter { epRegex.containsMatchIn(it.title) }.forEach { item ->
                     val url = item.link.ifBlank { item.episodesLink }
                     if (url.isNotBlank()) matched.add(url to "${item.title} ${item.quality}".trim())
                 }
             }
             if (matched.isEmpty()) {
-                val singleFallback = items.getOrNull(episodeNumber - 1) ?: items.firstOrNull()
+                regularItems.filter { extractEpisodeNumberFromLabel(it.title) == episodeNumber }.forEach { item ->
+                    val url = item.link.ifBlank { item.episodesLink }
+                    if (url.isNotBlank()) matched.add(url to "${item.title} ${item.quality}".trim())
+                }
+            }
+            if (matched.isEmpty()) {
+                val singleFallback = regularItems.getOrNull(episodeNumber - 1) ?: regularItems.firstOrNull()
                 val url = singleFallback?.let { it.link.ifBlank { it.episodesLink } }.orEmpty()
                 if (url.isNotBlank()) {
                     matched.add(url to "${singleFallback?.title.orEmpty()} ${singleFallback?.quality.orEmpty()}".trim())
@@ -1762,19 +2370,21 @@ class VegaProviderRepository(
             episodeNumber: Int
         ): String? {
             if (episodes.isEmpty()) return null
+            val regularEpisodes = episodes.filterNot { isSpecialOrOvaTitle(it.title) }.ifEmpty { episodes }
             if (seasonNumber > 0) {
                 val seasonEpRegex = Regex(
                     """\b(?:s(?:eason)?[\s\-_]*0?$seasonNumber[\s\-_.:]*e(?:p(?:isode)?)?[\s\-_]*0?$episodeNumber)\b""",
                     RegexOption.IGNORE_CASE
                 )
-                episodes.firstOrNull { seasonEpRegex.containsMatchIn(it.title) }?.let { matched ->
+                regularEpisodes.firstOrNull { seasonEpRegex.containsMatchIn(it.title) }?.let { matched ->
                     return matched.link
                 }
             }
-            val epRegex = Regex("""\b(ep(?:isode)?[\s\-_]*0?$episodeNumber|e[\s\-_]*0?$episodeNumber)\b""", RegexOption.IGNORE_CASE)
-            val matched = episodes.firstOrNull { epRegex.containsMatchIn(it.title) }
-                ?: episodes.getOrNull(episodeNumber - 1)
-                ?: episodes.firstOrNull()
+            val epRegex = Regex("""\b(ep(?:isode)?[\s\-_.:#]*0?$episodeNumber|e[\s\-_]*0?$episodeNumber)\b""", RegexOption.IGNORE_CASE)
+            val matched = regularEpisodes.firstOrNull { epRegex.containsMatchIn(it.title) }
+                ?: regularEpisodes.firstOrNull { extractEpisodeNumberFromLabel(it.title) == episodeNumber }
+                ?: regularEpisodes.getOrNull(episodeNumber - 1)
+                ?: regularEpisodes.firstOrNull()
             return matched?.link
         }
     }

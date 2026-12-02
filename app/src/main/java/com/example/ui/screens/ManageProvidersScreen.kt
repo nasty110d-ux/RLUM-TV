@@ -89,8 +89,10 @@ fun ManageProvidersScreen(
     isSyncingManifest: Boolean = false,
     testingProviderId: String? = null,
     isTestingAll: Boolean = false,
+    vegaExpandEnabled: Boolean = false,
     onSelectNxshaEngine: () -> Unit = {},
     onToggleVegaMaster: (Boolean) -> Unit = {},
+    onToggleVegaExpand: (Boolean) -> Unit = {},
     onToggleStreaming: (String, Boolean) -> Unit = { _, _ -> },
     onToggleDownloading: (String, Boolean) -> Unit = { _, _ -> },
     onEnableRecommended: () -> Unit = {},
@@ -203,6 +205,69 @@ fun ManageProvidersScreen(
                 modifier = Modifier.testTag("manage_providers_master_switch")
             )
         }
+
+        // Vega Expand Smart Search Card (synced with Search screen)
+        Surface(
+            onClick = { onToggleVegaExpand(!vegaExpandEnabled) },
+            shape = RoundedCornerShape(14.dp),
+            color = if (vegaExpandEnabled) LumGold.copy(alpha = 0.14f) else CardSurface,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (vegaExpandEnabled) LumGold.copy(alpha = 0.65f) else SubtleBorder
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .defaultMinSize(minHeight = 56.dp)
+                .testTag("manage_providers_expand_card")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Extension,
+                    contentDescription = "Vega Expand Smart Search",
+                    tint = if (vegaExpandEnabled) LumGold else TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Vega Expand Smart Search",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = if (vegaExpandEnabled) {
+                            "Separate section per enabled provider during search"
+                        } else {
+                            "Unified deduplicated results across enabled providers"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Switch(
+                    checked = vegaExpandEnabled,
+                    onCheckedChange = onToggleVegaExpand,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = LumGold,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = DeepSurface,
+                        uncheckedBorderColor = SubtleBorder
+                    ),
+                    modifier = Modifier.testTag("manage_providers_expand_switch")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         // Search Field
         OutlinedTextField(

@@ -33,17 +33,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NorthWest
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -82,6 +86,7 @@ import com.example.ui.components.categoryIconFor
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.DeepSurface
 import com.example.ui.theme.ElevatedSurface
+import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.LumCopper
 import com.example.ui.theme.LumGold
 import com.example.ui.theme.ObsidianBlack
@@ -89,6 +94,8 @@ import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vega.VegaExpandProviderStatus
+import com.example.vega.VegaExpandedProviderSection
 
 internal object SearchFilterOptions {
     val types = listOf("All", "Movies", "Web Series")
@@ -166,10 +173,13 @@ fun SearchScreen(
     onSelectCategory: (MediaCategory) -> Unit,
     onItemClick: (MediaItem, String) -> Unit,
     onRecentItemClick: (MediaItem, String) -> Unit,
-    @Suppress("UNUSED_PARAMETER")
     vegaActive: Boolean = false,
-    @Suppress("UNUSED_PARAMETER")
     activeVegaCount: Int = 0,
+    vegaExpandEnabled: Boolean = false,
+    vegaExpandSections: List<VegaExpandedProviderSection> = emptyList(),
+    isVegaExpandSearching: Boolean = false,
+    onToggleVegaExpand: (Boolean) -> Unit = {},
+    onRetryVegaExpandProvider: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
@@ -230,12 +240,78 @@ fun SearchScreen(
                         color = TextPrimary
                     )
                 }
-                if (activeFilterCount > 0) {
-                    TextButton(
-                        onClick = resetAllFilters,
-                        modifier = Modifier.testTag("search_clear_filters_button")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (activeFilterCount > 0) {
+                        TextButton(
+                            onClick = resetAllFilters,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("search_clear_filters_button")
+                        ) {
+                            Text("Reset ($activeFilterCount)", color = LumGold, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    val expandActiveUi = vegaExpandEnabled && vegaActive
+                    Surface(
+                        onClick = { onToggleVegaExpand(!vegaExpandEnabled) },
+                        shape = CircleShape,
+                        color = if (expandActiveUi) {
+                            LumGold.copy(alpha = 0.22f)
+                        } else if (vegaExpandEnabled) {
+                            LumGold.copy(alpha = 0.14f)
+                        } else {
+                            Color(0xFF12141C)
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (expandActiveUi || vegaExpandEnabled) {
+                                LumGold
+                            } else {
+                                Color.White.copy(alpha = 0.12f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("search_vega_expand_toggle")
                     ) {
-                        Text("Reset ($activeFilterCount)", color = LumGold, style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "Toggle Expand Provider Search",
+                                tint = if (expandActiveUi || vegaExpandEnabled) LumGold else TextSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (expandActiveUi && activeVegaCount > 0) {
+                                    "Expand · $activeVegaCount"
+                                } else {
+                                    "Expand"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (expandActiveUi || vegaExpandEnabled) FontWeight.ExtraBold else FontWeight.SemiBold
+                                ),
+                                color = if (expandActiveUi || vegaExpandEnabled) Color.White else TextPrimary
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            expandActiveUi -> SuccessGreen
+                                            vegaExpandEnabled -> LumGold
+                                            else -> TextSecondary.copy(alpha = 0.45f)
+                                        }
+                                    )
+                            )
+                        }
                     }
                 }
             }
@@ -868,6 +944,22 @@ fun SearchScreen(
                         }
                     }
                 }
+            } else if (vegaExpandEnabled && vegaActive) {
+                VegaExpandedSearchResultsView(
+                    query = query,
+                    sections = vegaExpandSections,
+                    isSearching = isVegaExpandSearching,
+                    typeFilter = typeFilter,
+                    languageFilter = languageFilter,
+                    genreFilter = genreFilter,
+                    yearFilter = yearFilter,
+                    fallbackState = searchState,
+                    activeFilterCount = activeFilterCount,
+                    onResetFilters = resetAllFilters,
+                    onRetryAll = { onSubmitQuery(query) },
+                    onRetryProvider = onRetryVegaExpandProvider,
+                    onItemClick = onItemClick
+                )
             } else {
                 when (searchState) {
                     UiState.Loading -> {
@@ -1117,8 +1209,9 @@ private fun SmartSearchHintRow(
         buildList {
             if (hint.releaseYear.isNotBlank()) add(hint.releaseYear)
             add(if (hint.mediaType == MediaType.SERIES) "Series" else "Film")
+            if (hint.sourceProviderName.isNotBlank()) add(hint.sourceProviderName)
             if (hint.isHindiDubbed) add("Hindi")
-            add("★ ${hint.formattedRating}")
+            if (hint.rating > 0.0) add("★ ${hint.formattedRating}")
         }.joinToString(" · ")
     }
 
@@ -1214,3 +1307,351 @@ private fun SearchFilterChipStrip(
         }
     }
 }
+
+@Composable
+private fun VegaExpandedSearchResultsView(
+    query: String,
+    sections: List<VegaExpandedProviderSection>,
+    isSearching: Boolean,
+    typeFilter: String,
+    languageFilter: String,
+    genreFilter: String,
+    yearFilter: String,
+    fallbackState: UiState<List<MediaItem>>,
+    activeFilterCount: Int,
+    onResetFilters: () -> Unit,
+    onRetryAll: () -> Unit,
+    onRetryProvider: (String) -> Unit,
+    onItemClick: (MediaItem, String) -> Unit
+) {
+    if (sections.isEmpty()) {
+        if (isSearching || fallbackState is UiState.Loading) {
+            ShimmerCatalogGridSkeleton()
+            return
+        }
+        val catalogItems = (fallbackState as? UiState.Success)?.data.orEmpty()
+        if (catalogItems.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                ) {
+                    Text(
+                        text = "No results for \"${query.trim()}\"",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Check enabled providers in Manage Providers or try another title",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onRetryAll,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Retry Search", color = LumGold)
+                    }
+                }
+            }
+            return
+        }
+    }
+
+    val totalMatches = remember(sections, typeFilter, languageFilter, genreFilter, yearFilter) {
+        sections.sumOf { section ->
+            filterSearchCatalog(
+                items = section.items,
+                typeFilter = typeFilter,
+                languageFilter = languageFilter,
+                genreFilter = genreFilter,
+                yearFilter = yearFilter
+            ).size
+        }
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("search_expanded_provider_list")
+    ) {
+        item(key = "expand_summary_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isSearching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = LumGold
+                        )
+                    }
+                    Text(
+                        text = "${sections.size} providers · $totalMatches results",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextSecondary
+                    )
+                }
+                if (activeFilterCount > 0) {
+                    TextButton(
+                        onClick = onResetFilters,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Clear Filters", color = LumGold)
+                    }
+                }
+            }
+        }
+
+        items(
+            items = sections,
+            key = { "expand_section_${it.providerId}" }
+        ) { section ->
+            val filteredItems = remember(
+                section.items,
+                typeFilter,
+                languageFilter,
+                genreFilter,
+                yearFilter
+            ) {
+                filterSearchCatalog(
+                    items = section.items,
+                    typeFilter = typeFilter,
+                    languageFilter = languageFilter,
+                    genreFilter = genreFilter,
+                    yearFilter = yearFilter
+                ).distinctBy { it.mediaKey }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(DeepSurface.copy(alpha = 0.72f))
+                    .padding(vertical = 12.dp)
+                    .testTag("expand_provider_section_${section.providerId}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(LumGold.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = section.providerName.take(1).uppercase(),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                color = LumGold
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = section.providerName,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val capSummary = buildList {
+                                if (section.supportsStreaming) add("Stream")
+                                if (section.supportsDownloading) add("Download")
+                            }.joinToString(" · ")
+                            if (capSummary.isNotBlank()) {
+                                Text(
+                                    text = capSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    when (section.status) {
+                        VegaExpandProviderStatus.LOADING -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = LumGold
+                                )
+                                Text(
+                                    text = "Searching",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LumGold
+                                )
+                            }
+                        }
+
+                        VegaExpandProviderStatus.READY -> {
+                            Surface(
+                                shape = CircleShape,
+                                color = SuccessGreen.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = "${filteredItems.size} found",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = SuccessGreen,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        VegaExpandProviderStatus.EMPTY -> {
+                            Text(
+                                text = "0 results",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+
+                        VegaExpandProviderStatus.ERROR -> {
+                            Surface(
+                                shape = CircleShape,
+                                color = ErrorCrimson.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, ErrorCrimson.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = "Offline",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = ErrorCrimson,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                when (section.status) {
+                    VegaExpandProviderStatus.LOADING -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = LumGold
+                            )
+                            Text(
+                                text = "Fetching real-time matches from ${section.providerName}...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+
+                    VegaExpandProviderStatus.ERROR -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = section.errorMessage?.ifBlank { "Unable to reach ${section.providerName}" }
+                                    ?: "Unable to reach ${section.providerName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            OutlinedButton(
+                                onClick = { onRetryProvider(section.providerId) },
+                                border = BorderStroke(1.dp, LumGold),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("retry_expand_provider_${section.providerId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Retry ${section.providerName}",
+                                    tint = LumGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry", color = LumGold, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    VegaExpandProviderStatus.EMPTY -> {
+                        Text(
+                            text = "No matching titles on ${section.providerName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    VegaExpandProviderStatus.READY -> {
+                        if (filteredItems.isEmpty()) {
+                            Text(
+                                text = "Matches hidden by active filters",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        } else {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("expand_provider_row_${section.providerId}")
+                            ) {
+                                items(
+                                    items = filteredItems,
+                                    key = { item -> "expand_${section.providerId}_${item.mediaKey}" }
+                                ) { item ->
+                                    val transitionKey = "poster_expand_${section.providerId}_${item.mediaKey}"
+                                    PosterCard(
+                                        media = item,
+                                        transitionKey = transitionKey,
+                                        showProviderBadge = false,
+                                        modifier = Modifier.width(116.dp),
+                                        onClick = { onItemClick(item, transitionKey) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

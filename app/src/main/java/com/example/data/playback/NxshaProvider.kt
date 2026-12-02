@@ -174,13 +174,15 @@ object NxshaAudioPolicy {
 
     /**
      * Filters out any subtitle/caption entries and returns the index of the best matching audio
-     * track using the automatic cascade sequence:
-     * - When preferred is Hindi (`hi`): 1) Hindi (`hi`/`hin`/`Hindi`), 2) English (`en`/`eng`/`English`) fallback.
-     * - When preferred is English (`en`): 1) English (`en`), 2) Hindi (`hi`) fallback.
+     * track using the automatic 3-tier cascade sequence:
+     * 1. Primary: Hindi (`hi` / `hin` / `Hindi`)
+     * 2. Secondary: English (`en` / `eng` / `English`)
+     * 3. Tertiary: Original source language (if provided) or first valid audio track
      */
     fun findPreferredAudioTrackIndex(
         detectedAudioTracks: List<Pair<Int, String>>,
-        preferredLangCode: String
+        preferredLangCode: String,
+        originalLangCode: String = ""
     ): Int? {
         val cleanTracks = detectedAudioTracks.filterNot { (_, label) -> isSubtitleOrCaptionLabel(label) }
         if (cleanTracks.isEmpty()) return null
@@ -188,11 +190,19 @@ object NxshaAudioPolicy {
         val cascadeCodes = when (targetCode) {
             CODE_HINDI -> listOf(CODE_HINDI, CODE_ENG)
             CODE_ENG -> listOf(CODE_ENG, CODE_HINDI)
-            else -> return null
+            else -> listOf(CODE_HINDI, CODE_ENG)
         }
         for (code in cascadeCodes) {
             val match = cleanTracks.firstOrNull { (_, label) -> normalizeCode(label) == code }
             if (match != null) return match.first
+        }
+        val cleanOrig = originalLangCode.trim().lowercase()
+        if (cleanOrig.isNotBlank() && cleanOrig != "und" && cleanOrig != "default") {
+            val origMatch = cleanTracks.firstOrNull { (_, label) ->
+                val lower = label.trim().lowercase()
+                lower == cleanOrig || lower.startsWith("$cleanOrig-") || lower.contains(cleanOrig)
+            }
+            if (origMatch != null) return origMatch.first
         }
         return null
     }
@@ -498,19 +508,37 @@ class NxshaProvider(
         }
         val autoDlSupported = matchedPinned?.dlSupport ?: liveServers.any { it.dlSupport }
 
+        val mediaHasKnownHindi = media.isHindiDubbed ||
+            media.originalLanguage.equals("Hindi", ignoreCase = true) ||
+            media.spokenLanguages.any { it.contains("Hindi", ignoreCase = true) }
+        val truthfulSupportedLangs = buildList {
+            if (mediaHasKnownHindi) add(NxshaAudioPolicy.LABEL_HINDI)
+            if (media.originalLanguage.isNotBlank() && !media.originalLanguage.equals("Hindi", ignoreCase = true)) {
+                add(media.originalLanguage)
+            }
+            if (none { it.equals(NxshaAudioPolicy.LABEL_DEFAULT, ignoreCase = true) }) {
+                add(NxshaAudioPolicy.LABEL_DEFAULT)
+            }
+        }.distinct()
+        val displayAudioLabel = if (mediaHasKnownHindi || normalizedAudio != NxshaAudioPolicy.CODE_HINDI) {
+            audioLabel
+        } else {
+            media.originalLanguage.ifBlank { NxshaAudioPolicy.LABEL_DEFAULT }
+        }
+
         builtServers.add(
             PlaybackServer(
                 id = if (cleanPreferredServer.isNotBlank()) "nxsha_${sanitizeId(cleanPreferredServer)}" else "nxsha_auto_router_hi",
-                name = effectivePrimaryServer?.let { "Nxsha · $it" } ?: "Nxsha Auto ($audioLabel Priority)",
-                qualityBadge = "${matchedPinned?.quality?.ifBlank { targetResLabel } ?: targetResLabel} · $audioLabel",
+                name = effectivePrimaryServer?.let { "Nxsha · $it" } ?: "Nxsha Auto ($displayAudioLabel)",
+                qualityBadge = "${matchedPinned?.quality?.ifBlank { targetResLabel } ?: targetResLabel} · $displayAudioLabel",
                 providerType = StreamProviderType.WEB_EMBED,
                 streamUrl = autoEmbedUrl,
                 providerGroup = "Nxsha",
                 upstreamGroup = "nxsha_auto",
                 repoId = PROVIDER_ID,
-                audioPriorityLabel = audioLabel,
+                audioPriorityLabel = displayAudioLabel,
                 resolutionLabel = matchedPinned?.quality?.ifBlank { targetResLabel } ?: targetResLabel,
-                supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
+                supportedLanguages = truthfulSupportedLangs,
                 supportedSubtitles = listOf("en", "hi"),
                 availableQualities = listOf("480p", "720p", "1080p"),
                 headers = NxshaNetworkConfig.defaultNxshaHeaders(),
@@ -560,15 +588,15 @@ class NxshaProvider(
                     PlaybackServer(
                         id = "nxsha_${sanitizeId(srv.name)}",
                         name = "Nxsha · ${srv.name}",
-                        qualityBadge = "$srvRes · $audioLabel",
+                        qualityBadge = "$srvRes · $displayAudioLabel",
                         providerType = StreamProviderType.WEB_EMBED,
                         streamUrl = srvUrl,
                         providerGroup = "Nxsha",
                         upstreamGroup = "nxsha_${sanitizeId(srv.scraper.ifBlank { srv.name })}",
                         repoId = PROVIDER_ID,
-                        audioPriorityLabel = audioLabel,
+                        audioPriorityLabel = displayAudioLabel,
                         resolutionLabel = srvRes,
-                        supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
+                        supportedLanguages = truthfulSupportedLangs,
                         supportedSubtitles = listOf("en", "hi"),
                         availableQualities = listOf("480p", "720p", "1080p"),
                         headers = NxshaNetworkConfig.defaultNxshaHeaders(),
@@ -655,8 +683,10 @@ class NxshaProvider(
             }
         }
 
-        val hasHindi = media.isHindiDubbed || media.audioBadge.contains("Hindi", ignoreCase = true) || normalizedAudio == NxshaAudioPolicy.CODE_HINDI
-        val hasEnglish = true
+        // Truthful audio availability: NEVER claim Hindi just because user's preference is Hindi.
+        val hasHindi = mediaHasKnownHindi
+        val hasEnglish = media.originalLanguage.equals("English", ignoreCase = true) ||
+            media.spokenLanguages.any { it.equals("English", ignoreCase = true) }
         val audioOptions = NxshaAudioPolicy.resolveStrictOptions(hasHindi = hasHindi, hasEnglish = hasEnglish)
         val qualityOptions = listOf(
             "auto" to "Auto",

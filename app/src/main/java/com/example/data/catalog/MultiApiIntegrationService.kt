@@ -355,7 +355,8 @@ class MultiApiIntegrationService(
             val originCountries = parseStringArray(obj.optJSONArray("origin_country"))
             val year = (obj.optString("release_date").ifBlank { obj.optString("first_air_date") })
                 .take(4).ifBlank { "2024" }
-            val rating = ((obj.optDouble("vote_average", 7.5) * 10.0).toInt() / 10.0).coerceIn(0.0, 10.0)
+            val rawVote = obj.optDouble("vote_average", 0.0).takeIf { !it.isNaN() && it > 0.0 } ?: 0.0
+            val rating = ((rawVote * 10.0).toInt() / 10.0).coerceIn(0.0, 10.0)
             val audioProfile = AudioLanguageResolver.resolve(
                 title = title,
                 rawLanguage = origLangCode,
@@ -400,7 +401,8 @@ class MultiApiIntegrationService(
         val spokenLangs = parseTmdbSpokenLanguages(json.optJSONArray("spoken_languages"))
         val prodCountries = parseTmdbCountries(json.optJSONArray("production_countries")) +
             parseStringArray(json.optJSONArray("origin_country"))
-        val rating = ((json.optDouble("vote_average", 7.4) * 10.0).toInt() / 10.0).coerceIn(0.0, 10.0)
+        val rawVote = json.optDouble("vote_average", 0.0).takeIf { !it.isNaN() && it > 0.0 } ?: 0.0
+        val rating = ((rawVote * 10.0).toInt() / 10.0).coerceIn(0.0, 10.0)
         val audioProfile = AudioLanguageResolver.resolve(
             rawLanguage = origLang,
             rawCountry = prodCountries.firstOrNull(),
@@ -456,7 +458,8 @@ class MultiApiIntegrationService(
         val spokenLangs = parseTmdbSpokenLanguages(json.optJSONArray("spoken_languages"))
         val prodCountries = parseTmdbCountries(json.optJSONArray("production_countries")) +
             parseStringArray(json.optJSONArray("origin_country"))
-        val rating = ((json.optDouble("vote_average", 7.6) * 10.0).toInt() / 10.0).coerceIn(0.0, 10.0)
+        val rawVote = json.optDouble("vote_average", 0.0).takeIf { !it.isNaN() && it > 0.0 } ?: 0.0
+        val rating = ((rawVote * 10.0).toInt() / 10.0).coerceIn(0.0, 10.0)
         val audioProfile = AudioLanguageResolver.resolve(
             rawLanguage = origLang,
             rawCountry = prodCountries.firstOrNull(),
@@ -671,7 +674,7 @@ class MultiApiIntegrationService(
         )
         if (imageUrl.isBlank()) return null
         val imdbId = json.optJSONObject("externals")?.optString("imdb")?.takeIf { it.startsWith("tt") }
-        val rating = json.optJSONObject("rating")?.optDouble("average", 7.4)?.takeIf { !it.isNaN() } ?: 7.4
+        val rating = json.optJSONObject("rating")?.optDouble("average", 0.0)?.takeIf { !it.isNaN() && it > 0.0 } ?: 0.0
         val genres = mutableListOf<String>()
         val gArr = json.optJSONArray("genres") ?: JSONArray()
         for (i in 0 until gArr.length()) {
@@ -931,7 +934,7 @@ class MultiApiIntegrationService(
                             aniListId = recId.toString(),
                             title = recTitle,
                             posterUrl = recPoster,
-                            averageScore = (recMedia.optInt("averageScore", 75) / 10.0),
+                            averageScore = (recMedia.optInt("averageScore", 0) / 10.0),
                             episodes = recMedia.optInt("episodes", 0).takeIf { it > 0 }
                         )
                     )

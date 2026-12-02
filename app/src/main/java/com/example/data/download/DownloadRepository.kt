@@ -205,7 +205,16 @@ class DownloadRepository(
                     }
                 }
 
-                val totalLen = parseTotalBytesFromResponse(resp.header("Content-Range"), resp.header("Content-Length"))
+                val totalLen = if (isHls) {
+                    // Never treat the few-KB .m3u8 playlist text Content-Length as the full video file size
+                    -1L
+                } else {
+                    parseTotalBytesFromResponse(
+                        httpCode = resp.code,
+                        contentRange = resp.header("Content-Range"),
+                        contentLength = resp.header("Content-Length")
+                    )
+                }
                 healthTracker.recordUrlSuccess(cleanUrl, option.providerRepoId)
                 DownloadProbeResult(
                     isHealthy = true,
@@ -571,12 +580,18 @@ class DownloadRepository(
                 .build()
         }
 
-        private fun parseTotalBytesFromResponse(contentRange: String?, contentLength: String?): Long {
+        private fun parseTotalBytesFromResponse(
+            httpCode: Int,
+            contentRange: String?,
+            contentLength: String?
+        ): Long {
             if (!contentRange.isNullOrBlank()) {
                 val totalStr = contentRange.substringAfter("/", "").trim()
                 totalStr.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
             }
-            return contentLength?.trim()?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+            // For HTTP 206 Partial Content (Range: bytes=0-1023), Content-Length is only the 1 KB slice, never the full video!
+            if (httpCode == 206) return -1L
+            return contentLength?.trim()?.toLongOrNull()?.takeIf { it >= 2L * 1024L * 1024L } ?: -1L
         }
 
         /**

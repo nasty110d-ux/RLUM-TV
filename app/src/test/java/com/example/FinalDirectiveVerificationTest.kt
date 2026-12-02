@@ -20,6 +20,7 @@ import com.example.data.download.DownloadRepository
 import com.example.data.local.AppDatabase
 import com.example.data.local.OfflineDownloadEntity
 import com.example.data.playback.PlaybackManager
+import com.example.model.AudioLanguageResolver
 import com.example.model.AuthSession
 import com.example.model.DownloadOption
 import com.example.model.DownloadRecord
@@ -28,7 +29,9 @@ import com.example.model.MediaCategory
 import com.example.model.MediaDetails
 import com.example.model.MediaItem
 import com.example.model.MediaType
+import com.example.model.PlaybackServer
 import com.example.model.PreStreamTrackSummary
+import com.example.model.StreamProviderType
 import com.example.model.UiState
 import com.example.model.UserPreferences
 import com.example.service.DownloadWorker
@@ -40,9 +43,14 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.LumTvTheme
 import com.example.vega.UnavailableSourceEntry
 import com.example.vega.VegaCompatibilityLevel
+import com.example.vega.VegaDirectLinkItem
+import com.example.vega.VegaEpisode
+import com.example.vega.VegaExpandProviderStatus
+import com.example.vega.VegaExpandedProviderSection
 import com.example.vega.VegaProviderCompatibility
 import com.example.vega.VegaProviderManifestEntry
 import com.example.vega.VegaProviderPreferences
+import com.example.vega.VegaProviderRepository
 import com.example.vega.VegaProviderRuntimeStatus
 import com.example.vega.VegaProviderSwitchState
 import com.example.vega.VegaProviderUiState
@@ -735,5 +743,262 @@ class FinalDirectiveVerificationTest {
             .performScrollToNode(hasTestTag("home_browse_genres_section"))
         composeRule.onNodeWithTag("home_browse_genres_section").assertIsDisplayed()
         composeRule.onNodeWithTag("category_chip_action").assertIsDisplayed()
+    }
+
+    @Test
+    fun `smart search variants and title matching disambiguate Monster Musume and High School DxD cleanly`() {
+        val musumeVariants = VegaProviderRepository.buildSmartSearchQueryVariants(
+            "Monster Musume: Everyday Life with Monster Girls"
+        )
+        assertTrue(musumeVariants.any { it.equals("Monster Musume", ignoreCase = true) })
+
+        val dxdVariants = VegaProviderRepository.buildSmartSearchQueryVariants("High School DxD")
+        assertTrue(dxdVariants.any { it.equals("Highschool DxD", ignoreCase = true) })
+
+        val musumeMatch = VegaProviderRepository.isAcceptableTitleMatch(
+            candidateTitle = "Monster Musume (2015) Hindi Dubbed",
+            targetTitle = "Monster Musume: Everyday Life with Monster Girls",
+            mediaType = MediaType.SERIES
+        )
+        assertTrue(musumeMatch)
+
+        val dxdMatch = VegaProviderRepository.isAcceptableTitleMatch(
+            candidateTitle = "Highschool DxD Season 1 Dual Audio",
+            targetTitle = "High School DxD",
+            mediaType = MediaType.SERIES
+        )
+        assertTrue(dxdMatch)
+
+        // Episode matching skips OVA / Special traps when matching regular numbered episodes
+        val episodes = listOf(
+            VegaEpisode(title = "Monster Musume OVA 1 Special", link = "https://vega.test/ova1"),
+            VegaEpisode(title = "Episode 1", link = "https://vega.test/ep1"),
+            VegaEpisode(title = "Episode 2", link = "https://vega.test/ep2")
+        )
+        assertEquals(
+            "https://vega.test/ep1",
+            VegaProviderRepository.findEpisodeLink(episodes, seasonNumber = 1, episodeNumber = 1)
+        )
+        val directLinks = listOf(
+            VegaDirectLinkItem(title = "Highschool DxD OVA Episode 1", link = "https://vega.test/dxd_ova"),
+            VegaDirectLinkItem(title = "S01E01 Episode 1", link = "https://vega.test/dxd_ep1")
+        )
+        assertEquals(
+            listOf("https://vega.test/dxd_ep1" to "S01E01 Episode 1"),
+            VegaProviderRepository.findAllEpisodeLinksInDirectLinks(directLinks, seasonNumber = 1, episodeNumber = 1)
+        )
+    }
+
+    @Test
+    fun `real-time provider deduplication preserves provider posters and truthful metadata omits fake ratings and Hindi badges`() {
+        val dupItems = listOf(
+            MediaItem(
+                id = "p1",
+                mediaType = MediaType.SERIES,
+                title = "Highschool DxD [Dual Audio]",
+                overview = "",
+                posterUrl = "",
+                backdropUrl = "",
+                rating = 0.0,
+                releaseYear = "",
+                sourceProviderId = "provA",
+                sourceProviderName = "Provider A",
+                sourcePostUrl = "https://provA.test/dxd"
+            ),
+            MediaItem(
+                id = "p2",
+                mediaType = MediaType.SERIES,
+                title = "High School DxD (Hindi Dubbed)",
+                overview = "",
+                posterUrl = "https://cdn.vega.test/dxd_real_poster.jpg",
+                backdropUrl = "",
+                rating = 0.0,
+                releaseYear = "",
+                sourceProviderId = "provB",
+                sourceProviderName = "Provider B",
+                sourcePostUrl = "https://provB.test/dxd",
+                isHindiDubbed = true
+            )
+        )
+        val deduped = VegaProviderRepository.deduplicateRealTimeProviderItems(dupItems, "High School DxD")
+        assertEquals(1, deduped.size)
+        assertEquals("https://cdn.vega.test/dxd_real_poster.jpg", deduped.first().posterUrl)
+        assertEquals("Provider B", deduped.first().sourceProviderName)
+
+        // Truthful audio inference for Korean drama "Four Hands" does NOT fabricate Hindi
+        val resolved = AudioLanguageResolver.resolve(
+            rawLanguage = "ko",
+            rawCountry = "KR",
+            spokenLanguages = listOf("Korean")
+        )
+        assertFalse(resolved.isHindiDubbed)
+        assertEquals("Original Audio", resolved.audioBadge)
+
+        // Default PlaybackServer leaves supportedLanguages empty (never guesses Hindi pre-probe)
+        val defaultServer = PlaybackServer(
+            id = "s1",
+            name = "Nxsha",
+            qualityBadge = "",
+            providerType = StreamProviderType.WEB_EMBED,
+            streamUrl = "https://nxsha.space/embed/1"
+        )
+        assertTrue(defaultServer.supportedLanguages.isEmpty())
+        assertTrue(defaultServer.audioPriorityLabel.isBlank())
+
+        // DetailsScreen hides fake ratings when rating == 0.0 and displays real sourceProviderName chip
+        val koreanSeries = MediaItem(
+            id = "kr_4hands",
+            mediaType = MediaType.SERIES,
+            title = "Four Hands",
+            overview = "A Korean drama.",
+            posterUrl = "",
+            backdropUrl = "",
+            rating = 0.0,
+            releaseYear = "2024",
+            originalLanguage = "ko",
+            isHindiDubbed = false,
+            sourceProviderId = "vega_anime",
+            sourceProviderName = "AnimeDekho",
+            sourcePostUrl = "https://animedekho.test/four-hands"
+        )
+        composeRule.setContent {
+            LumTvTheme {
+                DetailsScreen(
+                    previewMedia = koreanSeries,
+                    transitionKey = "kr_key",
+                    detailsState = UiState.Success(MediaDetails(item = koreanSeries)),
+                    isSaved = false,
+                    resumeHistory = null,
+                    preStreamTracks = PreStreamTrackSummary(mediaKey = koreanSeries.mediaKey),
+                    onBack = {},
+                    onRetry = {},
+                    onToggleWatchlist = {},
+                    onPlayRequest = {},
+                    onOpenSimilar = { _, _ -> }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("details_provider_source_chip").assertIsDisplayed()
+        composeRule.onNodeWithText("★ 0.0", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Hindi Dubbed", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `VegaProviderPreferences persists Expand toggle and SearchScreen + ManageProvidersScreen sync Expand UI`() = runTest {
+        val prefs = VegaProviderPreferences(context)
+        prefs.setVegaExpandEnabled(false)
+        assertFalse(prefs.isVegaExpandEnabledOnce())
+
+        prefs.setVegaExpandEnabled(true)
+        assertTrue(prefs.isVegaExpandEnabledOnce())
+        assertTrue(prefs.vegaExpandEnabled.first())
+
+        prefs.setVegaExpandEnabled(false)
+        assertFalse(prefs.isVegaExpandEnabledOnce())
+    }
+
+    @Test
+    fun `SearchScreen renders per-provider Expand sections with Retry and ManageProvidersScreen exposes Expand switch`() {
+        var searchExpandToggleValue: Boolean? = null
+        var retriedExpandProviderId: String? = null
+
+        val sections = listOf(
+            VegaExpandedProviderSection(
+                providerId = "animedekho",
+                providerName = "AnimeDekho",
+                status = VegaExpandProviderStatus.READY,
+                items = listOf(
+                    MediaItem(
+                        id = "vega_animedekho_1",
+                        mediaType = MediaType.SERIES,
+                        title = "Monster Musume [Hindi Raw]",
+                        overview = "",
+                        posterUrl = "https://cdn.vega.test/musume.jpg",
+                        backdropUrl = "",
+                        rating = 0.0,
+                        releaseYear = "",
+                        sourceProviderId = "animedekho",
+                        sourceProviderName = "AnimeDekho",
+                        sourcePostUrl = "https://animedekho.test/musume"
+                    )
+                )
+            ),
+            VegaExpandedProviderSection(
+                providerId = "vega_mod",
+                providerName = "MoviesMod",
+                status = VegaExpandProviderStatus.ERROR,
+                errorMessage = "Timed out"
+            )
+        )
+
+        composeRule.setContent {
+            LumTvTheme {
+                SearchScreen(
+                    query = "Monster Musume",
+                    searchHints = emptyList(),
+                    popularHints = emptyList(),
+                    searchState = UiState.Success(emptyList()),
+                    recentSearches = emptyList(),
+                    recentSearchedItems = emptyList(),
+                    categories = emptyList(),
+                    onQueryChange = {},
+                    onSubmitQuery = {},
+                    onRemoveRecentSearch = {},
+                    onRemoveRecentItem = {},
+                    onClearRecentSearches = {},
+                    onSelectCategory = {},
+                    onItemClick = { _, _ -> },
+                    onRecentItemClick = { _, _ -> },
+                    vegaActive = true,
+                    activeVegaCount = 2,
+                    vegaExpandEnabled = true,
+                    vegaExpandSections = sections,
+                    isVegaExpandSearching = false,
+                    onToggleVegaExpand = { searchExpandToggleValue = it },
+                    onRetryVegaExpandProvider = { retriedExpandProviderId = it }
+                )
+            }
+        }
+
+        // Submit search so live hints dismiss and expanded sections render
+        composeRule.onNodeWithTag("search_vega_expand_toggle").assertIsDisplayed().performClick()
+        assertEquals(false, searchExpandToggleValue)
+
+        // Dismiss hint panel if needed and verify expanded provider list + Retry button
+        // With searchHints empty & isHintsLoading false, expanded sections display immediately
+        composeRule.onNodeWithTag("search_expanded_provider_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("expand_provider_section_animedekho").assertIsDisplayed()
+        composeRule.onNodeWithText("Monster Musume [Hindi Raw]").assertIsDisplayed()
+        composeRule.onNodeWithTag("search_expanded_provider_list")
+            .performScrollToNode(hasTestTag("retry_expand_provider_vega_mod"))
+        composeRule.onNodeWithTag("retry_expand_provider_vega_mod").performClick()
+        assertEquals("vega_mod", retriedExpandProviderId)
+    }
+
+    @Test
+    fun `ManageProvidersScreen renders Expand Smart Search card and triggers callback`() {
+        var toggledExpand: Boolean? = null
+        val vegaUi = listOf(
+            VegaProviderUiState(
+                manifest = VegaProviderManifestEntry(displayName = "VegaMovies", value = "vega", version = "2.1"),
+                switchState = VegaProviderSwitchState("vega", streamingEnabled = true, downloadingEnabled = true),
+                compatibility = VegaProviderCompatibility(VegaCompatibilityLevel.WORKING, "Healthy")
+            )
+        )
+
+        composeRule.setContent {
+            LumTvTheme {
+                ManageProvidersScreen(
+                    vegaEffectiveActive = true,
+                    vegaProviders = vegaUi,
+                    vegaExpandEnabled = false,
+                    onToggleVegaExpand = { toggledExpand = it },
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("manage_providers_expand_card").assertIsDisplayed().performClick()
+        assertEquals(true, toggledExpand)
     }
 }

@@ -242,6 +242,9 @@ class UserPreferencesRepository(private val context: Context) {
                 )
             )
             obj.put("originalLanguage", item.originalLanguage)
+            obj.put("sourceProviderId", item.sourceProviderId)
+            obj.put("sourceProviderName", item.sourceProviderName)
+            obj.put("sourcePostUrl", item.sourcePostUrl)
             arr.put(obj)
         }
         return arr.toString()
@@ -278,7 +281,10 @@ class UserPreferencesRepository(private val context: Context) {
                                 originalLanguage = origLang,
                                 isHindiDubbed = isHindi
                             ),
-                            originalLanguage = origLang
+                            originalLanguage = origLang,
+                            sourceProviderId = obj.optString("sourceProviderId", ""),
+                            sourceProviderName = obj.optString("sourceProviderName", ""),
+                            sourcePostUrl = obj.optString("sourcePostUrl", "")
                         )
                     )
                 }

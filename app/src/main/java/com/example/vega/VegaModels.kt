@@ -1,6 +1,7 @@
 package com.example.vega
 
 import com.example.model.DownloadOption
+import com.example.model.MediaItem
 import com.example.model.PlaybackServer
 import com.example.model.SubtitleCandidate
 import java.security.MessageDigest
@@ -208,3 +209,21 @@ data class VegaProviderUiState(
     val isCompatibleForSelection: Boolean
         get() = !manifest.disabled && compatibility.level != VegaCompatibilityLevel.DISABLED_UPSTREAM
 }
+
+enum class VegaExpandProviderStatus {
+    LOADING,
+    READY,
+    EMPTY,
+    ERROR
+}
+
+data class VegaExpandedProviderSection(
+    val providerId: String,
+    val providerName: String,
+    val providerIconUrl: String = "",
+    val status: VegaExpandProviderStatus = VegaExpandProviderStatus.LOADING,
+    val items: List<MediaItem> = emptyList(),
+    val errorMessage: String? = null,
+    val supportsStreaming: Boolean = true,
+    val supportsDownloading: Boolean = false
+)

@@ -238,6 +238,23 @@ class PlaybackProvider {
         // Do NOT downgrade Hindi to English based on incomplete catalog metadata.
         val requestedAudioCode = NxshaAudioPolicy.normalizeCode(preferredLang ?: DEFAULT_AUDIO_LANG)
         val audioLabel = resolveAudioTrackLabel(requestedAudioCode)
+        val mediaHasKnownHindi = media.isHindiDubbed ||
+            media.originalLanguage.equals("Hindi", ignoreCase = true) ||
+            media.spokenLanguages.any { it.contains("Hindi", ignoreCase = true) }
+        val displayAudioLabel = if (mediaHasKnownHindi || requestedAudioCode != NxshaAudioPolicy.CODE_HINDI) {
+            audioLabel
+        } else {
+            media.originalLanguage.ifBlank { NxshaAudioPolicy.LABEL_DEFAULT }
+        }
+        val truthfulSupportedLangs = buildList {
+            if (mediaHasKnownHindi) add(NxshaAudioPolicy.LABEL_HINDI)
+            if (media.originalLanguage.isNotBlank() && !media.originalLanguage.equals("Hindi", ignoreCase = true)) {
+                add(media.originalLanguage)
+            }
+            if (none { it.equals(NxshaAudioPolicy.LABEL_DEFAULT, ignoreCase = true) }) {
+                add(NxshaAudioPolicy.LABEL_DEFAULT)
+            }
+        }.distinct()
         val langParam = NxshaAudioPolicy.toNxshaLangQueryValue(requestedAudioCode)
         val subParam = preferredSub?.trim()?.takeIf {
             it.isNotBlank() && !it.equals("off", true) && !it.equals("auto", true) && !it.equals("none", true)
@@ -306,14 +323,14 @@ class PlaybackProvider {
             PlaybackServer(
                 id = "nxsha_0_${sanitizeId(effectivePrimaryServer)}",
                 name = "Nxsha · $effectivePrimaryServer",
-                qualityBadge = "$qualityShort · $audioLabel",
+                qualityBadge = "$qualityShort · $displayAudioLabel",
                 providerType = StreamProviderType.WEB_EMBED,
                 providerGroup = "Nxsha",
                 upstreamGroup = "nxsha_${sanitizeId(effectivePrimaryServer)}",
                 repoId = NxshaProvider.PROVIDER_ID,
                 audioPriorityLabel = audioLabel,
                 resolutionLabel = qualityShort,
-                supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
+                supportedLanguages = truthfulSupportedLangs,
                 supportedSubtitles = listOf("en", "hi"),
                 availableQualities = listOf("480p", "720p", "1080p"),
                 streamUrl = primaryUrl,
@@ -351,15 +368,15 @@ class PlaybackProvider {
             servers.add(
                 PlaybackServer(
                     id = "nxsha_0_router_hi",
-                    name = "Nxsha Auto ($audioLabel Priority)",
-                    qualityBadge = "$qualityShort · $audioLabel",
+                    name = "Nxsha Auto ($displayAudioLabel)",
+                    qualityBadge = "$qualityShort · $displayAudioLabel",
                     providerType = StreamProviderType.WEB_EMBED,
                     providerGroup = "Nxsha",
                     upstreamGroup = "nxsha_router_hi",
                     repoId = NxshaProvider.PROVIDER_ID,
                     audioPriorityLabel = audioLabel,
                     resolutionLabel = qualityShort,
-                    supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
+                    supportedLanguages = truthfulSupportedLangs,
                     supportedSubtitles = listOf("en", "hi"),
                     availableQualities = listOf("480p", "720p", "1080p"),
                     streamUrl = autoRouterUrl,
@@ -405,14 +422,14 @@ class PlaybackProvider {
                     PlaybackServer(
                         id = "nxsha_${idx + 1}_${sanitizeId(srvName)}",
                         name = "Nxsha · $srvName",
-                        qualityBadge = "$qualityShort · $audioLabel",
+                        qualityBadge = "$qualityShort · $displayAudioLabel",
                         providerType = StreamProviderType.WEB_EMBED,
                         providerGroup = "Nxsha",
                         upstreamGroup = "nxsha_${sanitizeId(srvName)}",
                         repoId = NxshaProvider.PROVIDER_ID,
                         audioPriorityLabel = audioLabel,
                         resolutionLabel = qualityShort,
-                        supportedLanguages = listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG, NxshaAudioPolicy.LABEL_DEFAULT),
+                        supportedLanguages = truthfulSupportedLangs,
                         supportedSubtitles = listOf("en", "hi"),
                         availableQualities = listOf("480p", "720p", "1080p"),
                         streamUrl = url,
@@ -666,7 +683,7 @@ class PlaybackProvider {
         const val DEFAULT_AUDIO_LANG = "hi"
         const val DEFAULT_SUBTITLE_LANG = "en"
         const val DEFAULT_QUALITY_CODE = "480p"
-        const val DEFAULT_QUALITY_PREF = "480p"
+        const val DEFAULT_QUALITY_PREF = "auto"
         const val PRIORITY_AUTO_HINDI_FIRST = "auto_hindi_first"
 
         val DEFAULT_NXSHA_SERVERS = listOf(

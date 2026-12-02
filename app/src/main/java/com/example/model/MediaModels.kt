@@ -21,12 +21,15 @@ enum class MediaType(val wireValue: String, val displayLabel: String) {
  * Never claims Hindi audio is active or available without real verification.
  */
 enum class AudioTrackStatus(val displayLabel: String) {
-    HINDI_SELECTED("Hindi Audio Selected"),
-    HINDI_AVAILABLE("Hindi Audio Available"),
+    HINDI_SELECTED("Hindi Audio"),
+    HINDI_AVAILABLE("Hindi Track Available"),
     HINDI_DUBBED("Hindi Dubbed"),
     HINDI_UNAVAILABLE("Hindi Audio Unavailable"),
     ORIGINAL_AUDIO("Original Audio"),
-    HINDI_PREFERRED("Hindi Preferred")
+    HINDI_PREFERRED("Hindi Preferred");
+
+    val isHindiConfirmed: Boolean
+        get() = this == HINDI_SELECTED || this == HINDI_AVAILABLE || this == HINDI_DUBBED
 }
 
 data class ResolvedAudioMetadata(
@@ -285,8 +288,13 @@ data class MediaItem(
     val isHindiDubbed: Boolean = false,
     val audioBadge: String = "Original Audio",
     val originalLanguage: String = "",
-    val spokenLanguages: List<String> = emptyList()
+    val spokenLanguages: List<String> = emptyList(),
+    val sourceProviderId: String = "",
+    val sourceProviderName: String = "",
+    val sourcePostUrl: String = ""
 ) {
+    val isFromVegaProvider: Boolean
+        get() = sourceProviderId.isNotBlank() && sourcePostUrl.isNotBlank()
     /**
      * Strict Nxsha provider ID resolution:
      * Only TMDb numeric IDs or IMDb (`tt...`) IDs are valid for Nxsha Embed API:
@@ -395,11 +403,11 @@ data class PlaybackServer(
     val providerGroup: String = "Auto",
     val upstreamGroup: String = "independent",
     val repoId: String = "nxsha",
-    val audioPriorityLabel: String = "Hindi",
-    val resolutionLabel: String = "480p",
-    val supportedLanguages: List<String> = listOf("Hindi", "English"),
-    val supportedSubtitles: List<String> = listOf("hi", "en"),
-    val availableQualities: List<String> = listOf("480p", "720p", "1080p"),
+    val audioPriorityLabel: String = "",
+    val resolutionLabel: String = "",
+    val supportedLanguages: List<String> = emptyList(),
+    val supportedSubtitles: List<String> = emptyList(),
+    val availableQualities: List<String> = emptyList(),
     val subtitleUrl: String? = null,
     val headers: Map<String, String> = emptyMap(),
     val isAuthorized: Boolean = true,
@@ -546,7 +554,7 @@ data class DownloadRecord(
     val episodeNumber: Int = 0,
     val episodeTitle: String = "",
     val resolution: String = "480p",
-    val audioLabel: String = "Hindi",
+    val audioLabel: String = "Original Audio",
     val providerName: String = "Nxsha",
     val downloadUrl: String = "",
     val fallbackUrl: String = "",

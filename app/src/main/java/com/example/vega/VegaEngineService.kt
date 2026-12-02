@@ -167,9 +167,17 @@ class VegaEngineService(
             )
         }
         val releaseAudio = if (!preferredAudioLabelOverride.isNullOrBlank()) {
-            classifyReleaseAudio(preferredAudioLabelOverride, preferredAudioLabelOverride)
+            classifyReleaseAudio(
+                title = preferredAudioLabelOverride,
+                fallbackOriginalLang = "Original Audio",
+                providerId = providerEntry.value
+            )
         } else {
-            classifyReleaseAudio(releaseTitle, "Original Audio")
+            classifyReleaseAudio(
+                title = releaseTitle,
+                fallbackOriginalLang = "Original Audio",
+                providerId = providerEntry.value
+            )
         }
         val extracted = jsRuntime.executeGetStream(
             providerId = providerEntry.value,
@@ -237,22 +245,31 @@ class VegaEngineService(
         val candidateGroups = if (manualReleaseIndex != null && manualReleaseIndex in meta.linkList.indices) {
             listOf(meta.linkList[manualReleaseIndex])
         } else {
-            // Keep up to 6 release groups covering Hindi, English, and distinct resolutions
-            yearFilteredGroups.take(6)
+            // Keep up to 8 release groups covering Hindi, English, Original, and 480p/720p/1080p/4K resolutions
+            yearFilteredGroups.take(8)
         }
 
         val tasks = mutableListOf<CandidateLinkTask>()
         for (selectedGroup in candidateGroups) {
-            if (tasks.size >= 6) break
+            if (tasks.size >= 8) break
             val nonBlankDirects = selectedGroup.directLinks.filter { it.link.isNotBlank() }
             if (nonBlankDirects.isNotEmpty()) {
-                val targetCode = normalizeResolutionCode(preferredQuality)
-                val sortedDirects = nonBlankDirects.sortedBy { item ->
-                    val token = detectResolutionToken("${item.quality} ${item.title}") ?: targetCode
-                    if (token == targetCode) 0 else NxshaResolutionPolicy.rankNear480pOrMore(token) + 1
-                }
-                for (item in sortedDirects.take(4)) {
-                    if (tasks.size >= 6) break
+                val prefCode = NxshaAudioPolicy.normalizeCode(preferredAudioLang)
+                val sortedDirects = nonBlankDirects.sortedWith(
+                    compareBy<VegaDirectLinkItem> { item ->
+                        val cls = classifyReleaseAudio("${selectedGroup.title} ${selectedGroup.quality} ${item.title} ${item.quality}")
+                        when (prefCode) {
+                            NxshaAudioPolicy.CODE_ENG -> when (cls.priorityRank) { 1 -> 0; 0 -> 1; else -> 2 }
+                            NxshaAudioPolicy.CODE_DEFAULT -> 0
+                            else -> cls.priorityRank
+                        }
+                    }.thenBy { item ->
+                        val token = detectResolutionToken("${item.quality} ${item.title}") ?: "480p"
+                        com.example.data.playback.NetworkQualityAdvisor.resolutionLadderRank(token)
+                    }
+                )
+                for (item in sortedDirects.take(5)) {
+                    if (tasks.size >= 8) break
                     val ctxText = listOf(selectedGroup.title, selectedGroup.quality, item.title, item.quality)
                         .filter { it.isNotBlank() }
                         .joinToString(" ")
@@ -304,14 +321,16 @@ class VegaEngineService(
                     linkSemaphore.withPermit {
                         val specificAudio = classifyReleaseAudio(
                             title = task.releaseContextText,
-                            fallbackOriginalLang = "Original Audio"
+                            fallbackOriginalLang = "Original Audio",
+                            providerId = providerEntry.value
                         )
                         val releaseAudio = if (specificAudio.isSeparateDubbedRelease) {
                             specificAudio
                         } else {
                             classifyReleaseAudio(
                                 title = "${meta.title} ${task.releaseContextText}",
-                                fallbackOriginalLang = "Original Audio"
+                                fallbackOriginalLang = "Original Audio",
+                                providerId = providerEntry.value
                             )
                         }
                         val extractedResult = jsRuntime.executeGetStream(
@@ -462,25 +481,41 @@ class VegaEngineService(
                 "2160p" -> "4K"
                 else -> effectiveResCode
             }
-            val combinedTitleText = "${stream.server} ${stream.releaseTitle}".lowercase(Locale.US)
-            val isDualOrMultiAudio = Regex("""\b(dual[\s\-_]*audio|multi[\s\-_]*audio)\b""").containsMatchIn(combinedTitleText)
-            val effectiveAudio = if (releaseAudio.isSeparateDubbedRelease) {
-                releaseAudio
-            } else {
-                classifyReleaseAudio("${stream.server} ${stream.releaseTitle}", releaseAudio.label)
+            // Inspect human-readable server/release metadata plus explicit Hindi filename keyword only
+            // (never inspect opaque CDN paths for short tokens like "multi", "dual", or "hi").
+            val filenameHint = stream.link.substringBefore('?').substringAfterLast('/')
+                .takeIf { Regex("""\b(hindi|dubbed)\b""", RegexOption.IGNORE_CASE).containsMatchIn(it.replace(Regex("[_.\\-]+"), " ")) }
+                .orEmpty()
+            val humanAudioText = "${stream.server} ${stream.releaseTitle} $filenameHint".trim()
+            val streamSpecificAudio = classifyReleaseAudio(
+                title = humanAudioText,
+                fallbackOriginalLang = releaseAudio.label,
+                providerId = providerEntry.value
+            )
+            val effectiveAudio = when {
+                streamSpecificAudio.isSeparateDubbedRelease && streamSpecificAudio.code == NxshaAudioPolicy.CODE_HINDI -> streamSpecificAudio
+                releaseAudio.isSeparateDubbedRelease -> releaseAudio
+                else -> streamSpecificAudio
             }
+            val normalizedHuman = humanAudioText.replace(Regex("[_.\\-/|\\[\\]()+]+"), " ").lowercase(Locale.US)
+            val hasExplicitEnglishToo = Regex("""\b(english|eng)\b""").containsMatchIn(normalizedHuman)
             val verifiedAudioList = when {
-                isDualOrMultiAudio -> listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG)
                 effectiveAudio.isSeparateDubbedRelease && effectiveAudio.code == NxshaAudioPolicy.CODE_HINDI ->
-                    listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG)
+                    if (hasExplicitEnglishToo) listOf(NxshaAudioPolicy.LABEL_HINDI, NxshaAudioPolicy.LABEL_ENG)
+                    else listOf(NxshaAudioPolicy.LABEL_HINDI)
                 effectiveAudio.isSeparateDubbedRelease -> listOf(effectiveAudio.label)
-                providerType == StreamProviderType.ADAPTIVE_HLS -> listOf(effectiveAudio.label.ifBlank { NxshaAudioPolicy.LABEL_HINDI }, NxshaAudioPolicy.LABEL_ENG).distinct()
-                else -> listOfNotNull(effectiveAudio.label.takeIf { it.isNotBlank() })
+                else -> listOfNotNull(
+                    releaseAudio.label.takeIf {
+                        it.isNotBlank() &&
+                            !it.equals(NxshaAudioPolicy.LABEL_DEFAULT, ignoreCase = true) &&
+                            !it.equals("Original Audio", ignoreCase = true)
+                    }
+                )
             }
-            val audioBadgeText = if (effectiveAudio.isSeparateDubbedRelease) {
-                effectiveAudio.label
-            } else {
-                releaseAudio.label.ifBlank { NxshaAudioPolicy.LABEL_DEFAULT }
+            val audioBadgeText = when {
+                effectiveAudio.isSeparateDubbedRelease -> effectiveAudio.label
+                releaseAudio.label.isNotBlank() -> releaseAudio.label
+                else -> NxshaAudioPolicy.LABEL_DEFAULT
             }
             val streamQualities = when {
                 detectedRes != null && providerType == StreamProviderType.DIRECT_MP4 -> listOf(detectedRes)
@@ -606,34 +641,57 @@ class VegaEngineService(
             }
         }
 
+        private val INDIAN_DUB_PROVIDER_IDS = setOf(
+            "moviesmod", "moviesdrive", "hdhub4u", "vegamovies", "vmovies",
+            "bollyflix", "uhdmovies", "luxmovies", "filmyfly", "worldfree4u",
+            "topmovies", "vega", "katmoviehd", "mkvcinemas", "extramovies"
+        )
+
         /**
          * Classifies a separate dubbed release title strictly for spoken audio:
          * `Hindi > English > Original/Source audio`.
-         * Never mistakes Hindi subtitles (`Hindi Sub`, `ESub`, `Subtitles`) for Hindi audio.
+         * Never mistakes Hindi subtitles (`Hindi Sub`, `ESub`, `Subtitles`), `Multi-Sub`,
+         * or global non-Hindi `Dual/Multi` releases for Hindi audio.
          */
         fun classifyReleaseAudio(
             title: String,
-            fallbackOriginalLang: String = "Original Audio"
+            fallbackOriginalLang: String = "Original Audio",
+            providerId: String = ""
         ): VegaAudioClassification {
-            val cleanedWithoutSubtitles = title
-                .replace(Regex("""\b(hindi|english|eng|hi|tamil|telugu|japanese|korean)\s*(sub|subs|subtitle|subtitles|cc)\b""", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("""\b(e-?sub|esub|hc\s*sub|hardsub)\b""", RegexOption.IGNORE_CASE), " ")
+            // Normalize underscores, dots, slashes, brackets so filenames like Movie_2025_Hindi_720p match cleanly
+            val normalizedText = title
+                .replace(Regex("[_.\\-/|\\[\\]()+]+"), " ")
+                .replace(Regex("""\b(hindi|english|eng|hi|tamil|telugu|japanese|korean|multi|dual)\s*(sub|subs|subtitle|subtitles|cc|quality|server|cdn)\b""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""\b(e\s*sub|esub|hc\s*sub|hardsub|msub|msubs|multisub|multisubs)\b""", RegexOption.IGNORE_CASE), " ")
                 .lowercase(Locale.US)
 
-            val hasHindi = Regex("""\b(hindi|hin|dual[\s\-_]*audio|multi[\s\-_]*audio)\b""")
-                .containsMatchIn(cleanedWithoutSubtitles)
+            val hasExplicitHindi = Regex("""\b(hindi|hin|hnd|hind|bollywood|hi\s*in|hin\s*eng|eng\s*hin)\b""")
+                .containsMatchIn(normalizedText) ||
+                title.contains("हिन्दी") ||
+                title.contains("हिंदी")
+            val hasExplicitDualOrMultiAudio = Regex("""\b(dual\s*audio|multi\s*audio)\b""")
+                .containsMatchIn(normalizedText)
+            val isIndianDubProvider = providerId.lowercase(Locale.US).let { pid ->
+                pid.isNotBlank() && INDIAN_DUB_PROVIDER_IDS.any { pid.contains(it) }
+            }
+            val hasNonHindiAsianOrEuroLang = Regex("""\b(korean|kor|japanese|jpn|chinese|mandarin|cantonese|thai|spanish|french|german|italian|turkish|russian)\b""")
+                .containsMatchIn(normalizedText)
+            // Only treat "Dual Audio" / "Multi Audio" as Hindi when it comes from an Indian dub catalog
+            // AND does not name a foreign-only non-Hindi language without explicitly mentioning Hindi.
+            val hasHindi = hasExplicitHindi ||
+                (hasExplicitDualOrMultiAudio && isIndianDubProvider && !hasNonHindiAsianOrEuroLang)
             val hasEnglish = Regex("""\b(english|eng)\b""")
-                .containsMatchIn(cleanedWithoutSubtitles)
+                .containsMatchIn(normalizedText)
             val regionalOrForeign: Pair<String, String>? = when {
-                Regex("""\b(tamil|tam)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "ta" to "Tamil"
-                Regex("""\b(telugu|tel)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "te" to "Telugu"
-                Regex("""\b(malayalam|mal)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "ml" to "Malayalam"
-                Regex("""\b(kannada|kan)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "kn" to "Kannada"
-                Regex("""\b(japanese|jpn)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "ja" to "Japanese"
-                Regex("""\b(korean|kor)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "ko" to "Korean"
-                Regex("""\b(bengali|bangla)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "bn" to "Bengali"
-                Regex("""\b(marathi)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "mr" to "Marathi"
-                Regex("""\b(punjabi)\b""").containsMatchIn(cleanedWithoutSubtitles) -> "pa" to "Punjabi"
+                Regex("""\b(tamil|tam)\b""").containsMatchIn(normalizedText) -> "ta" to "Tamil"
+                Regex("""\b(telugu|tel)\b""").containsMatchIn(normalizedText) -> "te" to "Telugu"
+                Regex("""\b(malayalam|mal)\b""").containsMatchIn(normalizedText) -> "ml" to "Malayalam"
+                Regex("""\b(kannada|kan)\b""").containsMatchIn(normalizedText) -> "kn" to "Kannada"
+                Regex("""\b(japanese|jpn)\b""").containsMatchIn(normalizedText) -> "ja" to "Japanese"
+                Regex("""\b(korean|kor)\b""").containsMatchIn(normalizedText) -> "ko" to "Korean"
+                Regex("""\b(bengali|bangla)\b""").containsMatchIn(normalizedText) -> "bn" to "Bengali"
+                Regex("""\b(marathi)\b""").containsMatchIn(normalizedText) -> "mr" to "Marathi"
+                Regex("""\b(punjabi)\b""").containsMatchIn(normalizedText) -> "pa" to "Punjabi"
                 else -> null
             }
 
@@ -671,7 +729,14 @@ class VegaEngineService(
         ): List<Pair<VegaLinkGroup, VegaAudioClassification>> {
             val pref = preferredAudioLang.trim().lowercase(Locale.US)
             return groups.map { grp ->
-                val cls = classifyReleaseAudio(grp.title)
+                val fullGroupText = buildString {
+                    append(grp.title).append(' ')
+                    append(grp.quality).append(' ')
+                    grp.directLinks.take(6).forEach { dl ->
+                        append(dl.title).append(' ').append(dl.quality).append(' ')
+                    }
+                }
+                val cls = classifyReleaseAudio(fullGroupText)
                 grp to cls
             }.sortedWith(compareBy { (_, cls) ->
                 when (pref) {

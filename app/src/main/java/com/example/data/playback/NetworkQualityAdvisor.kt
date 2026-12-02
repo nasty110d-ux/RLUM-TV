@@ -57,8 +57,26 @@ object NetworkQualityAdvisor {
         )
     }
 
+    /**
+     * Ranks resolutions in strict primary focus order:
+     *   480p -> 540p -> 720p -> 1080p -> 1440p -> 2160p (4K) -> 360p/lower
+     */
+    fun resolutionLadderRank(codeOrLabel: String?): Int {
+        val h = NxshaResolutionPolicy.parseHeight(codeOrLabel) ?: return 50
+        return when {
+            h in 460..510 -> 0   // 480p primary focus
+            h in 511..620 -> 1   // 540p
+            h in 621..820 -> 2   // 720p secondary focus
+            h in 821..1200 -> 3  // 1080p tertiary focus
+            h in 1201..1600 -> 4 // 1440p higher
+            h > 1600 -> 5        // 2160p / 4K higher
+            h in 320..459 -> 100 // 360p fallback only when no 480p+ exists
+            else -> 200
+        }
+    }
+
     fun resolveDecision(
-        requestedQuality: String = "480p",
+        requestedQuality: String = "auto",
         dataSaverEnabled: Boolean = false,
         preferredMaxQuality: String = "1080p",
         network: NetworkSnapshot = NetworkSnapshot(),
@@ -72,10 +90,11 @@ object NetworkQualityAdvisor {
             if (dataSaverEnabled) {
                 480
             } else {
+                // Auto ladder starts fast at 480p and smoothly steps up 480p -> 720p -> 1080p -> higher
                 val netTarget = when {
-                    network.connectionKind == ConnectionKind.CELLULAR_SLOW || network.downstreamKbps < 3_000 -> 480
+                    network.connectionKind == ConnectionKind.CELLULAR_SLOW || network.downstreamKbps < 2_500 -> 480
                     network.connectionKind == ConnectionKind.CELLULAR_FAST || network.isMetered -> 720
-                    network.downstreamKbps >= 30_000 && maxCapHeight >= 2160 -> 2160
+                    network.downstreamKbps >= 25_000 && maxCapHeight >= 2160 -> 2160
                     else -> 1080
                 }
                 minOf(netTarget, maxCapHeight).coerceAtLeast(480)
@@ -94,11 +113,13 @@ object NetworkQualityAdvisor {
             val qualified480Plus = availableHeights.filter { it >= 480 }
             val pool = qualified480Plus.ifEmpty { availableHeights }
             if (isAuto) {
-                pool.filter { it <= rawTargetHeight }.maxOrNull()
+                // Primary focus 480p -> 720p -> 1080p -> higher within capability ceiling
+                pool.firstOrNull { it >= 480 && it <= rawTargetHeight }
                     ?: pool.minOrNull()
                     ?: rawTargetHeight
             } else {
-                pool.filter { it <= rawTargetHeight }.maxOrNull()
+                pool.firstOrNull { it == rawTargetHeight }
+                    ?: pool.filter { it <= rawTargetHeight }.maxOrNull()
                     ?: pool.minOrNull()
                     ?: rawTargetHeight
             }
@@ -108,9 +129,9 @@ object NetworkQualityAdvisor {
 
         val code = codeFor(chosenHeight)
         val reason = if (isAuto) {
-            "Auto selected $code (Near 480p+)"
+            "Auto (480p → 720p → 1080p+)"
         } else if (chosenHeight != rawTargetHeight) {
-            "Fallback to available $code (Near 480p+)"
+            "Switched to available $code"
         } else {
             "Selected $code"
         }
@@ -141,6 +162,7 @@ object NetworkQualityAdvisor {
 
     fun codeFor(height: Int): String = when {
         height >= 2160 -> "2160p"
+        height >= 1440 -> "1440p"
         height >= 1080 -> "1080p"
         height >= 720 -> "720p"
         height >= 540 -> "540p"

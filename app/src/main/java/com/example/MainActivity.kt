@@ -498,6 +498,9 @@ private fun LumTvMainScaffold(
     val isTestingAllVegaProviders by viewModel.isTestingAllVegaProviders.collectAsStateWithLifecycle()
     val vegaRuntimeHealth by viewModel.vegaRuntimeHealth.collectAsStateWithLifecycle()
     val unavailableVegaProviders by viewModel.unavailableVegaProviders.collectAsStateWithLifecycle()
+    val vegaExpandEnabled by viewModel.vegaExpandEnabled.collectAsStateWithLifecycle()
+    val vegaExpandSections by viewModel.vegaExpandSections.collectAsStateWithLifecycle()
+    val isVegaExpandSearching by viewModel.isVegaExpandSearching.collectAsStateWithLifecycle()
 
     LaunchedEffect(preferences) {
         prefsHolder.set(preferences)
@@ -700,8 +703,10 @@ private fun LumTvMainScaffold(
                             isSyncingManifest = isSyncingVegaManifest,
                             testingProviderId = testingVegaProviderId,
                             isTestingAll = isTestingAllVegaProviders,
+                            vegaExpandEnabled = vegaExpandEnabled,
                             onSelectNxshaEngine = { viewModel.setNxshaEngineEnabled(true) },
                             onToggleVegaMaster = { viewModel.setVegaMasterEnabled(it) },
+                            onToggleVegaExpand = { viewModel.setVegaExpandEnabled(it) },
                             onToggleStreaming = { id, enabled -> viewModel.setVegaProviderStreaming(id, enabled) },
                             onToggleDownloading = { id, enabled -> viewModel.setVegaProviderDownloading(id, enabled) },
                             onEnableRecommended = { viewModel.enableRecommendedVegaProviders() },
@@ -882,7 +887,12 @@ private fun LumTvMainScaffold(
                                                         openDetails(item, key)
                                                     },
                                                     vegaActive = vegaEffectiveActive,
-                                                    activeVegaCount = activeVegaCount
+                                                    activeVegaCount = activeVegaCount,
+                                                    vegaExpandEnabled = vegaExpandEnabled,
+                                                    vegaExpandSections = vegaExpandSections,
+                                                    isVegaExpandSearching = isVegaExpandSearching,
+                                                    onToggleVegaExpand = { viewModel.setVegaExpandEnabled(it) },
+                                                    onRetryVegaExpandProvider = { viewModel.retryVegaExpandProvider(it) }
                                                 )
                                             }
 
@@ -1055,6 +1065,7 @@ private fun LumTvMainScaffold(
                 dataSaverEnabled = preferences.dataSaverEnabled,
                 preferredMaxQuality = preferences.preferredMaxQuality,
                 autoProviderFallback = preferences.autoProviderFallback,
+                vegaActive = vegaEffectiveActive,
                 pipEnabledByDefault = preferences.pipEnabledByDefault,
                 isInPipMode = isInPipMode,
                 autoPlayNextEpisode = preferences.autoPlayNextEpisode,

@@ -675,19 +675,20 @@ class DownloadWorker(
                                 val elapsed = now - lastReportMs
                                 if (elapsed >= 350L) {
                                     val speed = if (elapsed > 0L) (bytesSinceReport * 1000L) / elapsed else 0L
-                                    val remaining = (totalBytes - downloaded).coerceAtLeast(0L)
+                                    val effectiveTotal = if (bodyLen > 0L) totalBytes else maxOf(totalBytes, downloaded + 256L * 1024L)
+                                    val remaining = (effectiveTotal - downloaded).coerceAtLeast(0L)
                                     val eta = if (speed > 0L) remaining / speed else 0L
-                                    val pct = ((downloaded * 100L) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
+                                    val pct = ((downloaded * 100L) / effectiveTotal.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
                                     dao.updateProgress(
                                         downloadKey = entity.downloadKey,
                                         status = OfflineDownloadEntity.STATUS_DOWNLOADING,
                                         bytesDownloaded = downloaded,
-                                        totalBytes = totalBytes,
+                                        totalBytes = effectiveTotal,
                                         speedBytesPerSec = speed,
                                         etaSeconds = eta,
                                         errorMessage = null
                                     )
-                                    onProgressReport?.invoke(downloaded, totalBytes, pct, speed)
+                                    onProgressReport?.invoke(downloaded, effectiveTotal, pct, speed)
                                     lastReportMs = now
                                     bytesSinceReport = 0L
                                 }
@@ -824,6 +825,8 @@ class DownloadWorker(
             var totalBytesDownloaded = 0L
             val buffer = ByteArray(32 * 1024)
             val totalSegs = segmentTasks.size
+            val transferStartMs = System.currentTimeMillis()
+            var newlyDownloadedBytes = 0L
 
             segmentTasks.forEachIndexed { idx, (segUrl, segFile) ->
                 // Segment-level resume: skip existing valid non-HTML segment files
@@ -832,37 +835,62 @@ class DownloadWorker(
                     totalBytesDownloaded += segFile.length()
                 } else {
                     val tempSeg = File("${segFile.absolutePath}.tmp")
-                    executeRequestWithRecovery(client, segUrl, candidate.headers).use { resp ->
-                        if (!resp.isSuccessful) {
-                            val retrySec = VegaProviderHealthTracker.parseRetryAfterSeconds(resp.header("Retry-After"))
-                            throw DownloadHttpException(
-                                httpCode = resp.code,
-                                retryAfterSeconds = retrySec,
-                                message = "HLS segment $idx failed with HTTP ${resp.code}"
-                            )
-                        }
-                        val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
-                        if (ct.contains("text/html") || ct.contains("application/json")) {
-                            throw DownloadHttpException(resp.code, message = "HLS segment returned HTML/JSON ($ct)")
-                        }
-                        val body = resp.body ?: throw IOException("Empty HLS segment $idx")
-                        var checkedMagic = false
-                        FileOutputStream(tempSeg, false).use { out ->
-                            body.byteStream().use { input ->
-                                while (true) {
-                                    val r = input.read(buffer)
-                                    if (r == -1) break
-                                    if (!checkedMagic) {
-                                        checkedMagic = true
-                                        if (looksLikeHtmlOrErrorPayload(buffer, r)) {
-                                            throw DownloadHttpException(resp.code, message = "HLS segment returned HTML wall")
+                    var segSuccess = false
+                    var lastSegErr: Exception? = null
+                    for (attempt in 1..3) {
+                        try {
+                            var segBytesThisTry = 0L
+                            executeRequestWithRecovery(client, segUrl, candidate.headers).use { resp ->
+                                if (!resp.isSuccessful) {
+                                    val retrySec = VegaProviderHealthTracker.parseRetryAfterSeconds(resp.header("Retry-After"))
+                                    throw DownloadHttpException(
+                                        httpCode = resp.code,
+                                        retryAfterSeconds = retrySec,
+                                        message = "HLS segment $idx failed with HTTP ${resp.code}"
+                                    )
+                                }
+                                val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                                if (ct.contains("text/html") || ct.contains("application/json")) {
+                                    throw DownloadHttpException(resp.code, message = "HLS segment returned HTML/JSON ($ct)")
+                                }
+                                val body = resp.body ?: throw IOException("Empty HLS segment $idx")
+                                var checkedMagic = false
+                                FileOutputStream(tempSeg, false).use { out ->
+                                    body.byteStream().use { input ->
+                                        while (true) {
+                                            val r = input.read(buffer)
+                                            if (r == -1) break
+                                            if (!checkedMagic) {
+                                                checkedMagic = true
+                                                if (looksLikeHtmlOrErrorPayload(buffer, r)) {
+                                                    throw DownloadHttpException(resp.code, message = "HLS segment returned HTML wall")
+                                                }
+                                            }
+                                            out.write(buffer, 0, r)
+                                            segBytesThisTry += r
                                         }
                                     }
-                                    out.write(buffer, 0, r)
-                                    totalBytesDownloaded += r
                                 }
                             }
+                            if (segBytesThisTry <= 0L) {
+                                throw IOException("Empty HLS segment $idx")
+                            }
+                            totalBytesDownloaded += segBytesThisTry
+                            newlyDownloadedBytes += segBytesThisTry
+                            segSuccess = true
+                            break
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            lastSegErr = e
+                            runCatching { tempSeg.delete() }
+                            if (attempt < 3) {
+                                kotlinx.coroutines.delay(attempt * 700L)
+                            }
                         }
+                    }
+                    if (!segSuccess) {
+                        throw (lastSegErr ?: IOException("HLS segment $idx failed"))
                     }
                     if (segFile.exists()) segFile.delete()
                     if (!tempSeg.renameTo(segFile)) {
@@ -876,16 +904,20 @@ class DownloadWorker(
                 } else {
                     totalBytesDownloaded
                 }
+                val elapsedMs = (System.currentTimeMillis() - transferStartMs).coerceAtLeast(1L)
+                val speed = (newlyDownloadedBytes * 1000L) / elapsedMs
+                val remaining = (estTotal - totalBytesDownloaded).coerceAtLeast(0L)
+                val eta = if (speed > 0L) remaining / speed else 0L
                 dao.updateProgress(
                     downloadKey = entity.downloadKey,
                     status = OfflineDownloadEntity.STATUS_DOWNLOADING,
                     bytesDownloaded = totalBytesDownloaded,
                     totalBytes = estTotal,
-                    speedBytesPerSec = 0L,
-                    etaSeconds = 0L,
+                    speedBytesPerSec = speed,
+                    etaSeconds = eta,
                     errorMessage = null
                 )
-                onProgressReport?.invoke(totalBytesDownloaded, estTotal, pct, 0L)
+                onProgressReport?.invoke(totalBytesDownloaded, estTotal, pct, speed)
             }
 
             if (totalBytesDownloaded <= 0L) {

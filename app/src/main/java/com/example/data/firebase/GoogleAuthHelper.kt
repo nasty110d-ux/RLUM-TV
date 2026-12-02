@@ -45,6 +45,15 @@ tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private fun resolveDefaultWebClientId(context: Context): String = runCatching {
+    val resId = context.resources.getIdentifier(
+        "default_web_client_id",
+        "string",
+        context.packageName
+    )
+    if (resId != 0) context.getString(resId).trim() else ""
+}.getOrDefault("")
+
 /**
  * Silent startup auto sign-in using ONLY GetGoogleIdOption (one credential option per request).
  */
@@ -55,13 +64,11 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
-    if (Firebase.auth.currentUser != null) {
+    if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
         onAuthSuccess()
         return
     }
-    val clientId = runCatching {
-        context.getString(R.string.default_web_client_id)
-    }.getOrDefault("")
+    val clientId = resolveDefaultWebClientId(context)
     if (clientId.isBlank()) {
         onUnauthenticated()
         return
@@ -114,11 +121,9 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    val clientId = runCatching {
-        context.getString(R.string.default_web_client_id)
-    }.getOrDefault("")
+    val clientId = resolveDefaultWebClientId(context)
     if (clientId.isBlank()) {
-        onAuthError("Google Sign-In is not configured. Please use Continue as Guest.")
+        onAuthError("Google Sign-In is not configured in this build. Please use Continue as Guest.")
         return
     }
 
@@ -172,7 +177,7 @@ fun signOutGoogleAccount(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }

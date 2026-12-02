@@ -48,6 +48,7 @@ class InMemoryVegaKvStorage : VegaKvStorage {
 class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
 
     private val masterEnabledKey = booleanPreferencesKey("vega_poc_enabled")
+    private val expandEnabledKey = booleanPreferencesKey("vega_expand_search_enabled")
     private val switchesJsonKey = stringPreferencesKey("vega_provider_switches_json")
     private val kvStoreJsonKey = stringPreferencesKey("vega_provider_kv_json")
     private val manifestCacheJsonKey = stringPreferencesKey("vega_manifest_cache_json")
@@ -59,6 +60,14 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
      */
     val vegaMasterEnabled: Flow<Boolean> = context.vegaPocDataStore.data.map { prefs ->
         prefs[masterEnabledKey] ?: false
+    }
+
+    /**
+     * Vega Expand Smart Search Toggle (synchronized across Search screen and Manage Providers).
+     * When ON, displays separate sections per enabled Vega provider with smart matching.
+     */
+    val vegaExpandEnabled: Flow<Boolean> = context.vegaPocDataStore.data.map { prefs ->
+        prefs[expandEnabledKey] ?: false
     }
 
     /** Backwards-compatible alias used by POC verification tests. */
@@ -89,8 +98,17 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
         return prefs?.get(masterEnabledKey) ?: false
     }
 
+    suspend fun isVegaExpandEnabledOnce(): Boolean {
+        val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull()
+        return prefs?.get(expandEnabledKey) ?: false
+    }
+
     suspend fun setVegaMasterEnabled(enabled: Boolean) {
         context.vegaPocDataStore.edit { it[masterEnabledKey] = enabled }
+    }
+
+    suspend fun setVegaExpandEnabled(enabled: Boolean) {
+        context.vegaPocDataStore.edit { it[expandEnabledKey] = enabled }
     }
 
     suspend fun setVegaPocEnabled(enabled: Boolean) = setVegaMasterEnabled(enabled)

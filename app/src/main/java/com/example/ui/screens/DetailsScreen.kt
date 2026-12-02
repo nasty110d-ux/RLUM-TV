@@ -98,10 +98,12 @@ import androidx.work.WorkManager
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.download.DownloadRepository
+import com.example.data.playback.NetworkQualityAdvisor
 import com.example.data.playback.NxshaAudioPolicy
 import com.example.data.playback.NxshaResolutionPolicy
 import com.example.data.playback.PlaybackProvider
 import com.example.model.AudioLanguageResolver
+import java.util.Locale
 import com.example.vega.UnavailableSourceEntry
 import com.example.model.CastMember
 import com.example.model.DownloadOption
@@ -147,7 +149,7 @@ fun DetailsScreen(
     downloads: List<DownloadRecord> = emptyList(),
     defaultAudioLanguage: String = PlaybackProvider.DEFAULT_AUDIO_LANG,
     defaultStreamQuality: String = PlaybackProvider.DEFAULT_QUALITY_PREF,
-    dataSaverEnabled: Boolean = true,
+    dataSaverEnabled: Boolean = false,
     resolveDownloadOptions: (MediaItem, Int, Int, String) -> List<DownloadOption> = { _, _, _, _ -> emptyList() },
     resolveDownloadOptionsAsync: (suspend (MediaItem, Int, Int, String) -> List<DownloadOption>)? = null,
     resolveVerifiedDownloadCandidates: (suspend (MediaItem, Int, Int, String) -> Pair<List<DownloadOption>, List<UnavailableSourceEntry>>)? = null,
@@ -242,13 +244,11 @@ fun DetailsScreen(
                     label.contains("eng", ignoreCase = true)
             }
     }
-    val effectiveAudioBadge = remember(effectiveHasHindi, effectiveHasEnglish, media.originalLanguage) {
+    val effectiveAudioBadge = remember(effectiveHasHindi, media.originalLanguage, isStreamMetadataVerified) {
         when {
-            effectiveHasHindi || effectiveHasEnglish -> AudioLanguageResolver.resolveStrictAudioBadge(
-                hasHindi = effectiveHasHindi,
-                hasEnglish = effectiveHasEnglish
-            )
-            media.originalLanguage.isNotBlank() -> media.originalLanguage
+            effectiveHasHindi -> AudioLanguageResolver.resolveStrictAudioBadge(hasHindi = true)
+            media.originalLanguage.isNotBlank() -> "${media.originalLanguage} Audio"
+            isStreamMetadataVerified -> AudioLanguageResolver.resolveStrictAudioBadge(hasHindi = false)
             else -> ""
         }
     }
@@ -271,7 +271,13 @@ fun DetailsScreen(
         )
     }
     var selectedResolutionCode by remember(media.mediaKey, defaultStreamQuality) {
-        mutableStateOf(qualityHelper.resolveResolutionCode(defaultStreamQuality))
+        mutableStateOf(
+            if (qualityHelper.isAutoQuality(defaultStreamQuality)) {
+                "auto"
+            } else {
+                qualityHelper.resolveResolutionCode(defaultStreamQuality)
+            }
+        )
     }
 
     LaunchedEffect(genuineAudioOptions, activePreStream?.isLiveSynced, activePreStream?.activeAudioLabel) {
@@ -302,12 +308,15 @@ fun DetailsScreen(
             } else {
                 null
             }
-            if (liveMatch != null && !userManuallyPickedQuality) {
+            if (liveMatch != null && !userManuallyPickedQuality && !selectedResolutionCode.equals("auto", ignoreCase = true)) {
                 selectedResolutionCode = liveMatch.first
-            } else if (!userManuallyPickedQuality && genuineQualityOptions.none { it.first.equals(selectedResolutionCode, ignoreCase = true) }) {
+            } else if (!userManuallyPickedQuality &&
+                !selectedResolutionCode.equals("auto", ignoreCase = true) &&
+                genuineQualityOptions.none { it.first.equals(selectedResolutionCode, ignoreCase = true) }
+            ) {
                 val concreteNearest480Plus = genuineQualityOptions
                     .filter { (code, _) -> !code.equals("auto", ignoreCase = true) }
-                    .minByOrNull { (code, _) -> NxshaResolutionPolicy.rankNear480pOrMore(code) }
+                    .minByOrNull { (code, _) -> NetworkQualityAdvisor.resolutionLadderRank(code) }
                 selectedResolutionCode = (concreteNearest480Plus ?: genuineQualityOptions.first()).first
             }
         }
@@ -536,30 +545,48 @@ fun DetailsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Star,
-                                    contentDescription = null,
-                                    tint = RatingGold,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = media.formattedRating,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = TextPrimary
-                                )
+                                if (media.rating > 0.0) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Star,
+                                        contentDescription = null,
+                                        tint = RatingGold,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = media.formattedRating,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = TextPrimary
+                                    )
+                                }
                                 if (media.releaseYear.isNotBlank()) {
                                     Text(
-                                        text = "· ${media.releaseYear}",
+                                        text = if (media.rating > 0.0) "· ${media.releaseYear}" else media.releaseYear,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = TextPrimary.copy(alpha = 0.88f)
                                     )
                                 }
                                 media.runtimeMinutes?.let { runtime ->
                                     Text(
-                                        text = "· ${runtime}m",
+                                        text = if (media.rating > 0.0 || media.releaseYear.isNotBlank()) "· ${runtime}m" else "${runtime}m",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = TextSecondary
                                     )
+                                }
+                                if (media.sourceProviderName.isNotBlank()) {
+                                    Surface(
+                                        color = Color.White.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.testTag("details_provider_source_chip")
+                                    ) {
+                                        Text(
+                                            text = media.sourceProviderName,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = LumYellow,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1798,9 +1825,10 @@ private fun MultiResolutionDownloadSheet(
             }
         }
     }
-    val chosenAudioLabel = remember(chosenAudioLang, audioPool) {
+    val chosenAudioLabel = remember(chosenAudioLang, audioPool, media.originalLanguage) {
         audioPool.firstOrNull { it.first.equals(chosenAudioLang, ignoreCase = true) }?.second
-            ?: helper.resolveAudioTrackLabel(chosenAudioLang)
+            ?: media.originalLanguage.takeIf { it.isNotBlank() }
+            ?: NxshaAudioPolicy.LABEL_DEFAULT
     }
     val syncOptions = remember(media.mediaKey, targetSeason, targetEpisode, chosenAudioLang, preStreamTracksKey, vegaActive) {
         resolveOptions(media, targetSeason, targetEpisode, chosenAudioLang)
@@ -2089,22 +2117,19 @@ private fun MultiResolutionDownloadSheet(
                         streamingServers.forEachIndexed { idx, srv ->
                             val realAudios = srv.supportedLanguages
                                 .filter { it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true) }
-                                .ifEmpty {
-                                    listOfNotNull(
-                                        srv.audioPriorityLabel.takeIf {
-                                            it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true)
-                                        }
-                                    )
-                                }
                                 .distinct()
                             val realQualities = srv.availableQualities
                                 .filter { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
                                 .ifEmpty {
-                                    listOfNotNull(
-                                        srv.resolutionLabel.takeIf {
-                                            it.isNotBlank() && !it.equals("auto", ignoreCase = true)
-                                        }
-                                    )
+                                    if (srv.providerType != com.example.model.StreamProviderType.WEB_EMBED) {
+                                        listOfNotNull(
+                                            srv.resolutionLabel.takeIf {
+                                                it.isNotBlank() && !it.equals("auto", ignoreCase = true)
+                                            }
+                                        )
+                                    } else {
+                                        emptyList()
+                                    }
                                 }
                                 .distinct()
                             Surface(
@@ -2632,11 +2657,27 @@ private fun MultiResolutionDownloadSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                downloadOptions.filter { it.isAuthorizedDirect }.forEach { option ->
+                val deduplicatedOptions = remember(downloadOptions) {
+                    downloadOptions
+                        .filter { it.isAuthorizedDirect }
+                        .distinctBy { opt ->
+                            "${opt.resolutionCode.lowercase(Locale.US)}|${opt.providerRepoName.ifBlank { opt.providerRepoId }.lowercase(Locale.US)}|${opt.audioLabel.lowercase(Locale.US)}"
+                        }
+                        .sortedWith(
+                            compareBy<DownloadOption> {
+                                NetworkQualityAdvisor.resolutionLadderRank(it.resolutionCode)
+                            }.thenBy { it.providerRepoName.lowercase(Locale.US) }
+                        )
+                }
+                deduplicatedOptions.forEach { option ->
                     val isPreferred = option.resolutionCode.equals(preferredQualityCode, ignoreCase = true)
                     val enabled = option.isAuthorizedDirect
                     val activeOptionDownload = matchingDownloads.firstOrNull { rec ->
-                        rec.resolution.equals(option.resolutionCode, ignoreCase = true)
+                        rec.downloadUrl.equals(option.downloadUrl, ignoreCase = true) ||
+                            (rec.resolution.equals(option.resolutionCode, ignoreCase = true) &&
+                                rec.providerName.equals(option.providerRepoName.ifBlank { option.providerServerName }, ignoreCase = true) &&
+                                (rec.audioLabel.isBlank() || option.audioLabel.isBlank() ||
+                                    rec.audioLabel.equals(option.audioLabel, ignoreCase = true)))
                     }
                     val optionPercent = activeOptionDownload?.let { rec ->
                         val wmPct = workProgressMap[rec.id]?.first ?: 0
