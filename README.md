@@ -34,7 +34,7 @@ LUMTV is an Android OTT streaming and offline download application built with Ko
 
 ### Option 2: GitHub Actions Artifact (Backup Download)
 1. Open the **Actions** tab at the top of this GitHub repository.
-2. Click the latest completed **Build and Release Debug APK** workflow run.
+2. Click the latest completed **Build and Release Debug APK** workflow run (runs automatically on every push to `main`, or can be triggered manually via **Run workflow**).
 3. Scroll down to the **Artifacts** section and download **`app-debug-apk`** (extract the ZIP to obtain `app-debug.apk`).
 
 ### Installing on an Android Device
@@ -43,7 +43,7 @@ LUMTV is an Android OTT streaming and offline download application built with Ko
 3. If prompted, allow installation from unknown sources for your browser or file manager.
 4. Tap **Install** and launch **LUMTV**.
 
-> **Note:** GitHub Actions debug APKs are signed with a temporary debug certificate for testing and preview purposes only. They are not Google Play production builds.
+> **Note:** GitHub Actions debug APKs are signed with a temporary debug keystore for testing and preview purposes only. They are not Google Play Store production releases.
 
 ---
 
@@ -99,11 +99,10 @@ LUMTV is an Android OTT streaming and offline download application built with Ko
 LUMTV integrates Firebase Authentication, Cloud Firestore, and Google Sign-In via Jetpack Credential Manager for application ID `com.aistudio.lumtv.xacjho`.
 
 - **Guest Mode Works Out of the Box:** Users can tap **Continue as Guest** to browse, stream, download, and maintain a local Watchlist and Continue Watching history without signing in.
-- **Important Limitation for CI-Built Debug APKs:** The GitHub Actions workflow generates a **fresh temporary debug keystore** on every runner, so the APK's **SHA-1** and **SHA-256** signing fingerprints change with every CI build. In addition, the repository's current `app/google-services.json` contains placeholder project values (`project_id: "remixed-project-id"`).
-- **Enabling Google Sign-In on Your Own Build:**
-  1. Create or open a Firebase project and add an Android app with package name `com.aistudio.lumtv.xacjho`.
-  2. Register the **SHA-1** and **SHA-256** fingerprints of a **stable** debug or release keystore in **Firebase Console → Project Settings → Your Apps** (and ensure the corresponding OAuth Web Client ID is enabled in Google Cloud Console).
-  3. Replace `app/google-services.json` locally with your project's downloaded configuration file before building with that stable keystore.
+- **Important Limitation for CI-Built Debug APKs:** The GitHub Actions workflow generates a **fresh temporary debug keystore** on every runner, so the APK's **SHA-1** and **SHA-256** signing fingerprints change with every CI build. Google Sign-In requires an APK signed with a keystore whose SHA-1/SHA-256 fingerprints are registered in Firebase Console.
+- **Enabling Google Sign-In on Custom Builds:**
+  1. Register the **SHA-1** and **SHA-256** fingerprints of your **stable** debug or release keystore in **Firebase Console → Project Settings → Your Apps** for `com.aistudio.lumtv.xacjho` (and ensure the OAuth Web Client ID is enabled in Google Cloud Console).
+  2. Build locally with that stable keystore and matching `app/google-services.json` configuration.
 
 ---
 
