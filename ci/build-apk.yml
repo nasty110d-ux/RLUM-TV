@@ -5,6 +5,10 @@ on:
     branches:
       - main
       - master
+  pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
@@ -58,40 +62,82 @@ jobs:
       - name: Set up Android SDK 36.1 and accept licenses
         run: |
           set -euo pipefail
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          DEFAULT_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDK_ROOT="$DEFAULT_SDK"
 
-          SDKMANAGER_BIN=""
-          for candidate in \
-            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
-            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
-            "$SDK_ROOT/tools/bin/sdkmanager"; do
-            if [ -x "$candidate" ]; then
-              SDKMANAGER_BIN="$candidate"
-              break
-            fi
-          done
-
-          if [ -z "$SDKMANAGER_BIN" ]; then
-            SDKMANAGER_BIN=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)
+          # If preinstalled SDK root does not exist or is not writable, bootstrap a clean user-owned SDK
+          if [ ! -d "$SDK_ROOT" ] || [ ! -w "$SDK_ROOT" ]; then
+            echo "Preinstalled Android SDK at '$SDK_ROOT' is missing or read-only; bootstrapping into $HOME/android-sdk..."
+            SDK_ROOT="$HOME/android-sdk"
+            mkdir -p "$SDK_ROOT/cmdline-tools"
           fi
 
+          find_sdkmanager() {
+            local root="$1"
+            for candidate in \
+              "$root/cmdline-tools/latest/bin/sdkmanager" \
+              "$root/cmdline-tools/bin/sdkmanager" \
+              "$root/tools/bin/sdkmanager"; do
+              if [ -x "$candidate" ]; then
+                echo "$candidate"
+                return 0
+              fi
+            done
+            find "$root/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true
+          }
+
+          SDKMANAGER_BIN=$(find_sdkmanager "$SDK_ROOT")
           if [ -z "$SDKMANAGER_BIN" ] || [ ! -x "$SDKMANAGER_BIN" ]; then
-            echo "::error::Android sdkmanager not found under $SDK_ROOT."
+            echo "Downloading latest Android command-line tools..."
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            TMP_CMDLINE=$(mktemp -d)
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_CMDLINE/cmdline.zip"
+            unzip -q "$TMP_CMDLINE/cmdline.zip" -d "$TMP_CMDLINE"
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv "$TMP_CMDLINE/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$TMP_CMDLINE"
+            SDKMANAGER_BIN="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          if [ ! -x "$SDKMANAGER_BIN" ]; then
+            echo "::error::Android sdkmanager could not be initialized under $SDK_ROOT."
             exit 1
           fi
 
+          # Ensure licenses directory and standard Android license hashes exist before invoking sdkmanager
+          mkdir -p "$SDK_ROOT/licenses"
+          for hash in 24333f8a63b6825ea9c5514f83c2829b004d1fee d56f5187479451eabf01fb78af6dfcb131a6481e 8933bad161af4178b1185d1a37fbf41ea5269c55; do
+            touch "$SDK_ROOT/licenses/android-sdk-license"
+            grep -qxF "$hash" "$SDK_ROOT/licenses/android-sdk-license" || printf "\n%s\n" "$hash" >> "$SDK_ROOT/licenses/android-sdk-license"
+          done
+          touch "$SDK_ROOT/licenses/android-sdk-preview-license"
+          grep -qxF "84831b9409646a918e30573bab4c9c91346d8abd" "$SDK_ROOT/licenses/android-sdk-preview-license" || printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" >> "$SDK_ROOT/licenses/android-sdk-preview-license"
+          touch "$SDK_ROOT/licenses/google-gdk-license"
+          grep -qxF "33b6a2b64607f11b759f320ef9dff4ae5c47d97a" "$SDK_ROOT/licenses/google-gdk-license" || printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" >> "$SDK_ROOT/licenses/google-gdk-license"
+
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "Using sdkmanager: $SDKMANAGER_BIN"
+
           set +o pipefail
-          yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          # Update cmdline-tools;latest first so newer platforms;android-36.1 metadata parses cleanly
+          yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_ROOT" --install "cmdline-tools;latest" >/dev/null 2>&1 || true
+          set -o pipefail
+
+          UPDATED_SDKMANAGER=$(find_sdkmanager "$SDK_ROOT")
+          if [ -n "$UPDATED_SDKMANAGER" ] && [ -x "$UPDATED_SDKMANAGER" ]; then
+            SDKMANAGER_BIN="$UPDATED_SDKMANAGER"
+          fi
+
+          set +o pipefail
           yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
             "platforms;android-36" \
             "platforms;android-36.1" \
             "build-tools;36.0.0"
           SDK_INSTALL_STATUS=${PIPESTATUS[1]}
+          yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
           set -o pipefail
 
           if [ "$SDK_INSTALL_STATUS" -ne 0 ]; then
@@ -99,27 +145,36 @@ jobs:
             exit 1
           fi
 
-          set +o pipefail
-          yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          set -o pipefail
-
-          echo "Android SDK 36 / 36.1 and licenses verified."
-
-      - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
-
-      - name: Verify Gradle version
-        run: |
-          set -euo pipefail
-          GRADLE_VERSION_OUTPUT=$(gradle --version)
-          echo "$GRADLE_VERSION_OUTPUT"
-          if ! echo "$GRADLE_VERSION_OUTPUT" | grep -q "Gradle 9.3.1"; then
-            echo "::error::Expected Gradle 9.3.1, but a different version is active."
+          if [ ! -f "$SDK_ROOT/platforms/android-36.1/android.jar" ]; then
+            echo "::error::Expected $SDK_ROOT/platforms/android-36.1/android.jar after SDK installation."
             exit 1
           fi
-          echo "Verified active Gradle version is 9.3.1."
+
+          if [ ! -f "$SDK_ROOT/build-tools/36.0.0/apksigner" ]; then
+            echo "::error::Expected $SDK_ROOT/build-tools/36.0.0/apksigner after SDK installation."
+            exit 1
+          fi
+
+          echo "Android SDK 36 / 36.1 and build-tools 36.0.0 verified at $SDK_ROOT."
+
+      - name: Set up Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify Gradle Wrapper (9.3.1)
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          if ! grep -q "gradle-9.3.1" gradle/wrapper/gradle-wrapper.properties; then
+            echo "::error::gradle-wrapper.properties does not point to Gradle 9.3.1."
+            exit 1
+          fi
+          GRADLE_VERSION_OUTPUT=$(./gradlew --version --no-daemon)
+          echo "$GRADLE_VERSION_OUTPUT"
+          if ! echo "$GRADLE_VERSION_OUTPUT" | grep -q "Gradle 9.3.1"; then
+            echo "::error::Expected Gradle 9.3.1 from wrapper, but a different version ran."
+            exit 1
+          fi
+          echo "Verified Gradle wrapper version is 9.3.1."
 
       - name: Restore debug keystore and verify Firebase SHA-1 parity
         id: verify_keystore
@@ -151,7 +206,14 @@ jobs:
             exit 1
           fi
 
-          tr -d '\r\n ' < "$KEYSTORE_B64" | base64 -d > "$REPO_KEYSTORE"
+          python3 - "$KEYSTORE_B64" "$REPO_KEYSTORE" <<'PY'
+          import base64, pathlib, sys
+          b64_text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          cleaned = "".join(b64_text.split())
+          raw = base64.b64decode(cleaned, validate=True)
+          pathlib.Path(sys.argv[2]).write_bytes(raw)
+          PY
+
           if [ ! -f "$REPO_KEYSTORE" ] || [ ! -s "$REPO_KEYSTORE" ]; then
             echo "::error::Decoded ./debug.keystore is missing or empty."
             exit 1
@@ -222,21 +284,20 @@ jobs:
       - name: Run Unit Tests
         id: run_tests
         run: |
-          gradle :app:testDebugUnitTest --no-configuration-cache --no-daemon --stacktrace
+          ./gradlew :app:testDebugUnitTest --no-configuration-cache --no-daemon --stacktrace
 
       - name: Build Debug APK
         id: build_apk
         run: |
-          gradle :app:assembleDebug --no-configuration-cache --no-daemon --stacktrace
+          ./gradlew :app:assembleDebug --no-configuration-cache --no-daemon --stacktrace
 
       - name: Verify Debug APK, Google Sign-In Resources, and Signing SHA-1
         id: verify_apk
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          GS_VALUES_XML="app/build/generated/res/processDebugGoogleServices/values/values.xml"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
           EXPECTED_SHA1="${{ steps.verify_keystore.outputs.expected_sha1_hex }}"
-          KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
 
           if [ ! -f "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
             echo "::error::Expected debug APK not found or empty at $APK_PATH"
@@ -246,25 +307,38 @@ jobs:
             exit 1
           fi
 
-          if [ ! -f "$GS_VALUES_XML" ] || ! grep -q 'name="default_web_client_id".*\.apps\.googleusercontent\.com' "$GS_VALUES_XML"; then
+          GS_VALUES_XML=""
+          for candidate in \
+            "app/build/generated/res/processDebugGoogleServices/values/values.xml" \
+            "app/build/generated/res/google-services/debug/values/values.xml"; do
+            if [ -f "$candidate" ]; then
+              GS_VALUES_XML="$candidate"
+              break
+            fi
+          done
+          if [ -z "$GS_VALUES_XML" ] && [ -d "app/build/generated/res" ]; then
+            GS_VALUES_XML=$(find app/build/generated/res -type f -name "values.xml" | head -n 1 || true)
+          fi
+
+          if [ -z "$GS_VALUES_XML" ] || [ ! -f "$GS_VALUES_XML" ] || ! grep -q 'name="default_web_client_id".*\.apps\.googleusercontent\.com' "$GS_VALUES_XML"; then
             echo "::error::Generated Google Services values.xml is missing default_web_client_id; Google Sign-In would fail."
             exit 1
           fi
-          echo "Verified default_web_client_id was generated by google-services plugin."
+          echo "Verified default_web_client_id in $GS_VALUES_XML."
 
           unzip -tq "$APK_PATH"
           APK_SIZE=$(stat -c%s "$APK_PATH")
           echo "Verified debug APK archive ($APK_SIZE bytes): $APK_PATH"
 
-          APKSIGNER_BIN=$(find "${ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$APKSIGNER_BIN" ] && [ -x "$APKSIGNER_BIN" ]; then
-            APK_SHA1_HEX=$("$APKSIGNER_BIN" verify --print-certs "$APK_PATH" | awk -F'SHA-1 digest: ' '/SHA-1 digest:/ {print $2; exit}' | tr -d '\r\n :' | tr '[:upper:]' '[:lower:]')
-          else
-            APK_SHA1_HEX=$("$KEYTOOL_BIN" -printcert -jarfile "$APK_PATH" | awk -F'SHA1: ' '/SHA1:/ {print $2; exit}' | tr -d '\r\n :' | tr '[:upper:]' '[:lower:]')
+          APKSIGNER_BIN=$(find "${SDK_ROOT}/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$APKSIGNER_BIN" ] || [ ! -x "$APKSIGNER_BIN" ]; then
+            echo "::error::apksigner not found under ${SDK_ROOT}/build-tools; cannot verify APK v2/v3 signing certificate."
+            exit 1
           fi
 
+          APK_SHA1_HEX=$("$APKSIGNER_BIN" verify --print-certs "$APK_PATH" | awk -F'SHA-1 digest: ' '/SHA-1 digest:/ {print $2; exit}' | tr -d '\r\n :' | tr '[:upper:]' '[:lower:]')
           if [ -z "$APK_SHA1_HEX" ]; then
-            echo "::error::Could not extract signing certificate SHA-1 from $APK_PATH"
+            echo "::error::Could not extract signing certificate SHA-1 from $APK_PATH using $APKSIGNER_BIN"
             exit 1
           fi
 

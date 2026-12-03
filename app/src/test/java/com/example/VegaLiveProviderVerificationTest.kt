@@ -12,6 +12,7 @@ import okhttp3.Request
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -44,6 +45,10 @@ class VegaLiveProviderVerificationTest {
 
     @Test
     fun liveVegaManifestProbe_fetchesOfficialRepositoryCatalog() = runTest {
+        Assume.assumeFalse(
+            "Skipping live external network probe on CI runner",
+            System.getenv("CI").equals("true", ignoreCase = true)
+        )
         val shortClient = OkHttpClient.Builder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
@@ -59,6 +64,10 @@ class VegaLiveProviderVerificationTest {
 
     @Test
     fun realVegaProvider_internetArchive_loadsSearchesFetchesMetaExtractsAndResolvesPlayableStream() = runTest {
+        Assume.assumeFalse(
+            "Skipping live external network probe on CI runner",
+            System.getenv("CI").equals("true", ignoreCase = true)
+        )
         val client = VegaJsRuntime.defaultVegaOkHttpClient().newBuilder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
@@ -179,6 +188,10 @@ class VegaLiveProviderVerificationTest {
 
     @Test
     fun realVegaProvider_movieBoxWeb_loadsSearchesFetchesMetaAndResolvesStreams() = runTest {
+        Assume.assumeFalse(
+            "Skipping live external network probe on CI runner",
+            System.getenv("CI").equals("true", ignoreCase = true)
+        )
         val client = VegaJsRuntime.defaultVegaOkHttpClient().newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
@@ -310,6 +323,10 @@ class VegaLiveProviderVerificationTest {
 
     @Test
     fun auditAllOfficialVegaProviders_scriptBundleAndResolution() = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+        Assume.assumeFalse(
+            "Skipping live multi-provider streaming audit on CI datacenter runner",
+            System.getenv("CI").equals("true", ignoreCase = true)
+        )
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val client = VegaJsRuntime.defaultVegaOkHttpClient().newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)

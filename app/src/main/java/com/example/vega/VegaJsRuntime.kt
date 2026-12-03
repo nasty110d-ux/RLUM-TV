@@ -5,6 +5,8 @@ import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.define
 import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -35,6 +37,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -188,12 +191,14 @@ class VegaJsRuntime(
         providerId: String,
         scriptSource: String
     ): String = withContext(Dispatchers.IO) {
-        withTimeout(maxExecutionMs) {
-            val domSession = JsoupDomRegistry()
-            val quickJs = QuickJs.create(Dispatchers.IO)
-            val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
-            try {
-                installQuickJsBridge(quickJs, providerId, domSession, activeCalls)
+        val domSession = JsoupDomRegistry()
+        val quickJs = QuickJs.create(Dispatchers.IO)
+        val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
+        val isDisposed = AtomicBoolean(false)
+        val inFlightAsync = AtomicInteger(0)
+        try {
+            withTimeout(maxExecutionMs) {
+                installQuickJsBridge(quickJs, providerId, domSession, activeCalls, isDisposed, inFlightAsync)
                 val catalogBootstrap = buildBootstrapJs(
                     providerId = providerId,
                     scriptSource = scriptSource,
@@ -203,11 +208,19 @@ class VegaJsRuntime(
                 val result = quickJs.evaluate<String>(catalogBootstrap)
                 coroutineContext.ensureActive()
                 result
-            } finally {
+            }
+        } finally {
+            withContext(NonCancellable) {
+                isDisposed.set(true)
                 activeCalls.values.forEach { runCatching { it.cancel() } }
                 activeCalls.clear()
+                val deadlineMs = System.currentTimeMillis() + 3_000L
+                while (inFlightAsync.get() > 0 && System.currentTimeMillis() < deadlineMs) {
+                    delay(15L)
+                }
+                delay(25L)
                 domSession.clear()
-                quickJs.close()
+                runCatching { quickJs.close() }
             }
         }
     }
@@ -218,12 +231,14 @@ class VegaJsRuntime(
         functionName: String,
         argsJson: String
     ): String = withContext(Dispatchers.IO) {
-        withTimeout(maxExecutionMs) {
-            val domSession = JsoupDomRegistry()
-            val quickJs = QuickJs.create(Dispatchers.IO)
-            val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
-            try {
-                installQuickJsBridge(quickJs, providerId, domSession, activeCalls)
+        val domSession = JsoupDomRegistry()
+        val quickJs = QuickJs.create(Dispatchers.IO)
+        val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
+        val isDisposed = AtomicBoolean(false)
+        val inFlightAsync = AtomicInteger(0)
+        try {
+            withTimeout(maxExecutionMs) {
+                installQuickJsBridge(quickJs, providerId, domSession, activeCalls, isDisposed, inFlightAsync)
                 val bootstrapScript = buildBootstrapJs(
                     providerId = providerId,
                     scriptSource = scriptSource,
@@ -233,11 +248,19 @@ class VegaJsRuntime(
                 val result = quickJs.evaluate<String>(bootstrapScript)
                 coroutineContext.ensureActive()
                 result
-            } finally {
+            }
+        } finally {
+            withContext(NonCancellable) {
+                isDisposed.set(true)
                 activeCalls.values.forEach { runCatching { it.cancel() } }
                 activeCalls.clear()
+                val deadlineMs = System.currentTimeMillis() + 3_000L
+                while (inFlightAsync.get() > 0 && System.currentTimeMillis() < deadlineMs) {
+                    delay(15L)
+                }
+                delay(25L)
                 domSession.clear()
-                quickJs.close()
+                runCatching { quickJs.close() }
             }
         }
     }
@@ -246,13 +269,21 @@ class VegaJsRuntime(
         quickJs: QuickJs,
         providerId: String,
         domSession: JsoupDomRegistry,
-        activeCalls: ConcurrentHashMap<String, okhttp3.Call>
+        activeCalls: ConcurrentHashMap<String, okhttp3.Call>,
+        isDisposed: AtomicBoolean,
+        inFlightAsync: AtomicInteger
     ) {
         quickJs.define("__lumtvBridge") {
             asyncFunction("httpRequest") { args ->
-                coroutineContext.ensureActive()
-                val reqJson = args.getOrNull(0)?.toString().orEmpty()
-                performHttpRequest(reqJson, activeCalls)
+                if (isDisposed.get()) return@asyncFunction """{"status":0,"ok":false,"url":"","headers":{},"dataText":""}"""
+                inFlightAsync.incrementAndGet()
+                try {
+                    coroutineContext.ensureActive()
+                    val reqJson = args.getOrNull(0)?.toString().orEmpty()
+                    performHttpRequest(reqJson, activeCalls)
+                } finally {
+                    inFlightAsync.decrementAndGet()
+                }
             }
             function("cancelHttp") { args ->
                 val callId = args.getOrNull(0)?.toString().orEmpty()
@@ -260,23 +291,47 @@ class VegaJsRuntime(
                 Unit
             }
             asyncFunction("kvGet") { args ->
-                val key = args.getOrNull(0)?.toString().orEmpty()
-                kvStorage.getString(providerId, key)
+                if (isDisposed.get()) return@asyncFunction null
+                inFlightAsync.incrementAndGet()
+                try {
+                    val key = args.getOrNull(0)?.toString().orEmpty()
+                    kvStorage.getString(providerId, key)
+                } finally {
+                    inFlightAsync.decrementAndGet()
+                }
             }
             asyncFunction("kvSet") { args ->
-                val key = args.getOrNull(0)?.toString().orEmpty()
-                val value = args.getOrNull(1)?.toString().orEmpty()
-                kvStorage.setString(providerId, key, value)
-                true
+                if (isDisposed.get()) return@asyncFunction false
+                inFlightAsync.incrementAndGet()
+                try {
+                    val key = args.getOrNull(0)?.toString().orEmpty()
+                    val value = args.getOrNull(1)?.toString().orEmpty()
+                    kvStorage.setString(providerId, key, value)
+                    true
+                } finally {
+                    inFlightAsync.decrementAndGet()
+                }
             }
             asyncFunction("kvDelete") { args ->
-                val key = args.getOrNull(0)?.toString().orEmpty()
-                kvStorage.deleteKey(providerId, key)
-                true
+                if (isDisposed.get()) return@asyncFunction false
+                inFlightAsync.incrementAndGet()
+                try {
+                    val key = args.getOrNull(0)?.toString().orEmpty()
+                    kvStorage.deleteKey(providerId, key)
+                    true
+                } finally {
+                    inFlightAsync.decrementAndGet()
+                }
             }
             asyncFunction("getBaseUrl") { args ->
-                val targetId = args.getOrNull(0)?.toString()?.takeIf { it.isNotBlank() } ?: providerId
-                baseUrlResolver(targetId)
+                if (isDisposed.get()) return@asyncFunction ""
+                inFlightAsync.incrementAndGet()
+                try {
+                    val targetId = args.getOrNull(0)?.toString()?.takeIf { it.isNotBlank() } ?: providerId
+                    baseUrlResolver(targetId)
+                } finally {
+                    inFlightAsync.decrementAndGet()
+                }
             }
             function("domLoad") { args ->
                 val html = args.getOrNull(0)?.toString().orEmpty()

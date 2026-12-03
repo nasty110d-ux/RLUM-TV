@@ -2139,6 +2139,7 @@ class LumTvViewModel(
         }
     }
 
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearAppCache(context: Context) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
