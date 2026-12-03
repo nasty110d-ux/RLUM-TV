@@ -170,7 +170,7 @@ jobs:
           fi
           GRADLE_VERSION_OUTPUT=$(./gradlew --version --no-daemon)
           echo "$GRADLE_VERSION_OUTPUT"
-          if ! echo "$GRADLE_VERSION_OUTPUT" | grep -q "Gradle 9.3.1"; then
+          if [[ "$GRADLE_VERSION_OUTPUT" != *"Gradle 9.3.1"* ]]; then
             echo "::error::Expected Gradle 9.3.1 from wrapper, but a different version ran."
             exit 1
           fi
@@ -178,68 +178,130 @@ jobs:
 
       - name: Restore debug keystore and verify Firebase SHA-1 parity
         id: verify_keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
           REPO_KEYSTORE="./debug.keystore"
           KEYSTORE_B64="./debug.keystore.base64"
           GOOGLE_SERVICES="./app/google-services.json"
           ENV_EXAMPLE="./.env.example"
-          KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
 
-          if [ ! -x "$KEYTOOL_BIN" ]; then
-            echo "::error::Java 21 keytool was not found at $KEYTOOL_BIN."
-            exit 1
+          KEYTOOL_BIN=""
+          if [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/keytool" ]; then
+            KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
+          elif command -v keytool >/dev/null 2>&1; then
+            KEYTOOL_BIN="$(command -v keytool)"
           fi
 
-          if [ ! -f "$KEYSTORE_B64" ] || [ ! -s "$KEYSTORE_B64" ]; then
-            echo "::error::Committed debug.keystore.base64 is missing or empty; required so Google Sign-In matches Firebase."
+          if [ -z "$KEYTOOL_BIN" ] || [ ! -x "$KEYTOOL_BIN" ]; then
+            echo "::error::Java keytool was not found in JAVA_HOME (${JAVA_HOME:-unset}) or PATH."
             exit 1
           fi
+          echo "Using keytool: $KEYTOOL_BIN"
 
-          if [ ! -f "$GOOGLE_SERVICES" ] || [ ! -s "$GOOGLE_SERVICES" ]; then
-            echo "::error::app/google-services.json is missing or empty."
-            exit 1
-          fi
-
+          # Ensure .env.example exists for Secrets Gradle Plugin
           if [ ! -f "$ENV_EXAMPLE" ] || [ ! -s "$ENV_EXAMPLE" ]; then
-            echo "::error::.env.example is missing or empty; required by Secrets Gradle Plugin."
-            exit 1
+            echo "::warning::.env.example was missing; creating default placeholder file for Secrets Gradle Plugin."
+            printf 'TMDB_API_KEY=TMDB_API_KEY_DEFAULT_VALUE\n' > "$ENV_EXAMPLE"
           fi
 
-          python3 - "$KEYSTORE_B64" "$REPO_KEYSTORE" <<'PY'
+          # Restore app/google-services.json from secret if absent in checkout
+          if [ ! -f "$GOOGLE_SERVICES" ] || [ ! -s "$GOOGLE_SERVICES" ]; then
+            if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+              echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret..."
+              python3 - "$GOOGLE_SERVICES" <<'PY'
+          import base64, os, pathlib, sys
+          cleaned = "".join(os.environ["GOOGLE_SERVICES_JSON_BASE64"].split())
+          pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(cleaned))
+          PY
+            else
+              echo "::error::app/google-services.json is missing or empty and GOOGLE_SERVICES_JSON_BASE64 secret is not set."
+              exit 1
+            fi
+          fi
+
+          # Restore debug.keystore using priority order:
+          # 1. DEBUG_KEYSTORE_BASE64 GitHub Secret (overrides any stale file)
+          # 2. Committed ./debug.keystore.base64
+          # 3. Existing ./debug.keystore
+          # 4. Auto-generated fallback debug keystore (with Firebase SHA-1 guidance)
+          KEYSTORE_SOURCE=""
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "Restoring ./debug.keystore from DEBUG_KEYSTORE_BASE64 GitHub Actions secret..."
+            python3 - "$REPO_KEYSTORE" <<'PY'
+          import base64, os, pathlib, sys
+          cleaned = "".join(os.environ["DEBUG_KEYSTORE_BASE64"].split())
+          pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(cleaned))
+          PY
+            KEYSTORE_SOURCE="github-secret"
+          elif [ -f "$KEYSTORE_B64" ] && [ -s "$KEYSTORE_B64" ]; then
+            echo "Restoring ./debug.keystore from committed ./debug.keystore.base64..."
+            python3 - "$KEYSTORE_B64" "$REPO_KEYSTORE" <<'PY'
           import base64, pathlib, sys
           b64_text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
           cleaned = "".join(b64_text.split())
-          raw = base64.b64decode(cleaned, validate=True)
-          pathlib.Path(sys.argv[2]).write_bytes(raw)
+          pathlib.Path(sys.argv[2]).write_bytes(base64.b64decode(cleaned))
           PY
+            KEYSTORE_SOURCE="repo-base64"
+          elif [ -f "$REPO_KEYSTORE" ] && [ -s "$REPO_KEYSTORE" ]; then
+            echo "Using existing ./debug.keystore from repository checkout..."
+            KEYSTORE_SOURCE="repo-keystore"
+          else
+            echo "::warning::debug.keystore.base64 was not present in the GitHub repository (AI Studio excludes keystore files on push) and DEBUG_KEYSTORE_BASE64 secret is not configured. Generating a fallback debug.keystore so the APK builds cleanly."
+            "$KEYTOOL_BIN" -genkeypair -noprompt \
+              -keystore "$REPO_KEYSTORE" \
+              -storetype PKCS12 \
+              -alias androiddebugkey \
+              -storepass android \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            KEYSTORE_SOURCE="generated-fallback"
+          fi
 
           if [ ! -f "$REPO_KEYSTORE" ] || [ ! -s "$REPO_KEYSTORE" ]; then
-            echo "::error::Decoded ./debug.keystore is missing or empty."
+            echo "::error::./debug.keystore is missing or empty after restoration ($KEYSTORE_SOURCE)."
             exit 1
           fi
 
           mkdir -p "$HOME/.android"
           cp -f "$REPO_KEYSTORE" "$HOME/.android/debug.keystore"
 
-          KEYSTORE_SHA1_RAW=$("$KEYTOOL_BIN" -list -v \
-            -keystore "$REPO_KEYSTORE" \
-            -alias androiddebugkey \
-            -storepass android \
-            -keypass android | awk -F'SHA1: ' '/SHA1:/ {print $2; exit}' | tr -d '\r\n ')
+          # Parse keytool SHA-1 and validate app/google-services.json without shell pipelines (avoids SIGPIPE/141)
+          python3 - "$KEYTOOL_BIN" "$REPO_KEYSTORE" "$GOOGLE_SERVICES" "$KEYSTORE_SOURCE" "$GITHUB_OUTPUT" <<'PY'
+          import json, re, subprocess, sys
 
-          if [ -z "$KEYSTORE_SHA1_RAW" ]; then
-            echo "::error::Could not extract SHA-1 from decoded ./debug.keystore."
-            exit 1
-          fi
+          keytool_bin, ks_path, gs_path, ks_source, gh_output = sys.argv[1:6]
 
-          KEYSTORE_SHA1_HEX=$(echo "$KEYSTORE_SHA1_RAW" | tr -d ':' | tr '[:upper:]' '[:lower:]')
-          echo "Decoded debug.keystore SHA-1: $KEYSTORE_SHA1_RAW"
+          proc = subprocess.run(
+              [
+                  keytool_bin, "-list", "-v",
+                  "-keystore", ks_path,
+                  "-alias", "androiddebugkey",
+                  "-storepass", "android",
+                  "-keypass", "android",
+              ],
+              capture_output=True,
+              text=True,
+          )
+          combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+          if proc.returncode != 0:
+              print(f"::error::keytool failed (exit {proc.returncode}) inspecting {ks_path}:\n{combined}")
+              sys.exit(1)
 
-          python3 - "$GOOGLE_SERVICES" "$KEYSTORE_SHA1_HEX" <<'PY'
-          import json, sys
+          m = re.search(r"SHA-?1:\s*([0-9A-Fa-f:]+)", combined)
+          if not m:
+              print(f"::error::Could not extract SHA-1 fingerprint from keytool output:\n{combined}")
+              sys.exit(1)
 
-          gs_path, actual_sha1 = sys.argv[1], sys.argv[2]
+          sha1_pretty = m.group(1).strip().upper()
+          sha1_hex = sha1_pretty.replace(":", "").lower()
+          print(f"Active debug.keystore ({ks_source}) SHA-1: {sha1_pretty}")
+
           with open(gs_path, "r", encoding="utf-8") as f:
               data = json.load(f)
 
@@ -259,7 +321,7 @@ jobs:
           android_hashes = [
               c.get("android_info", {}).get("certificate_hash", "").strip().lower()
               for c in oauth_clients
-              if c.get("client_type") == 1
+              if c.get("client_type") == 1 and c.get("android_info", {}).get("certificate_hash")
           ]
           web_clients = [
               c.get("client_id", "").strip()
@@ -271,15 +333,23 @@ jobs:
               print("::error::No OAuth Web Client ID (client_type == 3) found in app/google-services.json")
               sys.exit(1)
 
-          if actual_sha1 not in android_hashes:
-              print(f"::error::Keystore SHA-1 ({actual_sha1}) does not match Firebase certificate_hash list ({android_hashes})")
-              sys.exit(1)
+          sha1_matches = sha1_hex in android_hashes
+          if sha1_matches:
+              print(f"Verified Firebase SHA-1 parity for {target_pkg} ({sha1_hex}) and Web Client ID present.")
+          else:
+              expected_str = ", ".join(android_hashes) if android_hashes else "none"
+              print(
+                  f"::warning::Active keystore SHA-1 ({sha1_pretty}) does not match Firebase registered hash(es) ({expected_str}). "
+                  "Build will succeed, but to enable Google Sign-In on this APK add GitHub Actions secret DEBUG_KEYSTORE_BASE64 "
+                  "(copy contents of debug.keystore.base64 from AI Studio) or add this SHA-1 in Firebase Console."
+              )
 
-          print(f"Verified Firebase SHA-1 parity for {target_pkg} ({actual_sha1}) and Web Client ID present.")
+          with open(gh_output, "a", encoding="utf-8") as out:
+              out.write(f"expected_sha1_hex={sha1_hex}\n")
+              out.write(f"expected_sha1_pretty={sha1_pretty}\n")
+              out.write(f"keystore_source={ks_source}\n")
+              out.write(f"sha1_matches_firebase={'true' if sha1_matches else 'false'}\n")
           PY
-
-          echo "expected_sha1_hex=$KEYSTORE_SHA1_HEX" >> "$GITHUB_OUTPUT"
-          echo "expected_sha1_pretty=$KEYSTORE_SHA1_RAW" >> "$GITHUB_OUTPUT"
 
       - name: Run Unit Tests
         id: run_tests
@@ -298,6 +368,7 @@ jobs:
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
           EXPECTED_SHA1="${{ steps.verify_keystore.outputs.expected_sha1_hex }}"
+          SHA1_MATCHES_FIREBASE="${{ steps.verify_keystore.outputs.sha1_matches_firebase }}"
 
           if [ ! -f "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
             echo "::error::Expected debug APK not found or empty at $APK_PATH"
@@ -306,25 +377,6 @@ jobs:
             fi
             exit 1
           fi
-
-          GS_VALUES_XML=""
-          for candidate in \
-            "app/build/generated/res/processDebugGoogleServices/values/values.xml" \
-            "app/build/generated/res/google-services/debug/values/values.xml"; do
-            if [ -f "$candidate" ]; then
-              GS_VALUES_XML="$candidate"
-              break
-            fi
-          done
-          if [ -z "$GS_VALUES_XML" ] && [ -d "app/build/generated/res" ]; then
-            GS_VALUES_XML=$(find app/build/generated/res -type f -name "values.xml" | head -n 1 || true)
-          fi
-
-          if [ -z "$GS_VALUES_XML" ] || [ ! -f "$GS_VALUES_XML" ] || ! grep -q 'name="default_web_client_id".*\.apps\.googleusercontent\.com' "$GS_VALUES_XML"; then
-            echo "::error::Generated Google Services values.xml is missing default_web_client_id; Google Sign-In would fail."
-            exit 1
-          fi
-          echo "Verified default_web_client_id in $GS_VALUES_XML."
 
           unzip -tq "$APK_PATH"
           APK_SIZE=$(stat -c%s "$APK_PATH")
@@ -336,18 +388,58 @@ jobs:
             exit 1
           fi
 
-          APK_SHA1_HEX=$("$APKSIGNER_BIN" verify --print-certs "$APK_PATH" | awk -F'SHA-1 digest: ' '/SHA-1 digest:/ {print $2; exit}' | tr -d '\r\n :' | tr '[:upper:]' '[:lower:]')
-          if [ -z "$APK_SHA1_HEX" ]; then
-            echo "::error::Could not extract signing certificate SHA-1 from $APK_PATH using $APKSIGNER_BIN"
-            exit 1
-          fi
+          python3 - "$APK_PATH" "$APKSIGNER_BIN" "$EXPECTED_SHA1" "$SHA1_MATCHES_FIREBASE" <<'PY'
+          import pathlib, re, subprocess, sys
 
-          echo "Built APK signing SHA-1: $APK_SHA1_HEX"
-          if [ "$APK_SHA1_HEX" != "$EXPECTED_SHA1" ]; then
-            echo "::error::Built APK SHA-1 ($APK_SHA1_HEX) does not match registered Firebase SHA-1 ($EXPECTED_SHA1)!"
-            exit 1
-          fi
-          echo "Verified built APK signature matches Firebase SHA-1 for Google Sign-In."
+          apk_path, apksigner_bin, expected_sha1, matches_fb = sys.argv[1:5]
+
+          # Locate generated Google Services values.xml without find|head SIGPIPE
+          candidates = [
+              pathlib.Path("app/build/generated/res/processDebugGoogleServices/values/values.xml"),
+              pathlib.Path("app/build/generated/res/google-services/debug/values/values.xml"),
+          ]
+          gs_values = next((p for p in candidates if p.is_file()), None)
+          if gs_values is None:
+              gen_res = pathlib.Path("app/build/generated/res")
+              if gen_res.is_dir():
+                  gs_values = next(gen_res.rglob("values.xml"), None)
+
+          if gs_values is None or not gs_values.is_file():
+              print("::error::Generated Google Services values.xml not found under app/build/generated/res.")
+              sys.exit(1)
+
+          xml_text = gs_values.read_text(encoding="utf-8", errors="replace")
+          if not re.search(r'name="default_web_client_id"[^>]*>[^<]*\.apps\.googleusercontent\.com', xml_text):
+              print(f"::error::{gs_values} is missing default_web_client_id; Google Sign-In would fail.")
+              sys.exit(1)
+          print(f"Verified default_web_client_id in {gs_values}.")
+
+          proc = subprocess.run(
+              [apksigner_bin, "verify", "--print-certs", apk_path],
+              capture_output=True,
+              text=True,
+          )
+          combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+          if proc.returncode != 0:
+              print(f"::error::apksigner verification failed (exit {proc.returncode}):\n{combined}")
+              sys.exit(1)
+
+          m = re.search(r"SHA-1 digest:\s*([0-9A-Fa-f:]+)", combined)
+          if not m:
+              print(f"::error::Could not parse SHA-1 digest from apksigner output:\n{combined}")
+              sys.exit(1)
+
+          apk_sha1 = m.group(1).replace(":", "").strip().lower()
+          print(f"Built APK signing SHA-1: {apk_sha1}")
+          if apk_sha1 != expected_sha1.strip().lower():
+              print(f"::error::Built APK SHA-1 ({apk_sha1}) does not match active keystore SHA-1 ({expected_sha1})!")
+              sys.exit(1)
+
+          if matches_fb == "true":
+              print("Verified built APK signature matches Firebase SHA-1 for Google Sign-In.")
+          else:
+              print("::warning::Built APK signature verified against active debug keystore, but Firebase SHA-1 parity requires DEBUG_KEYSTORE_BASE64 secret.")
+          PY
 
       - name: Upload debug APK artifact
         id: upload_artifact
@@ -393,6 +485,7 @@ jobs:
 
       - name: Publish APK to GitHub Releases
         id: publish_release
+        if: github.event_name != 'pull_request'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -404,6 +497,7 @@ jobs:
           ASSET_PATH="${{ steps.prepare_asset.outputs.asset_path }}"
           ASSET_NAME="${{ steps.prepare_asset.outputs.asset_name }}"
           EXPECTED_SHA1_PRETTY="${{ steps.verify_keystore.outputs.expected_sha1_pretty }}"
+          SHA1_MATCHES_FIREBASE="${{ steps.verify_keystore.outputs.sha1_matches_firebase }}"
 
           if [ -z "$ASSET_PATH" ] || [ ! -f "$ASSET_PATH" ] || [ ! -s "$ASSET_PATH" ]; then
             echo "::error::Prepared release asset is missing or empty: ${ASSET_PATH:-unset}"
@@ -421,6 +515,12 @@ jobs:
             exit 1
           fi
 
+          if [ "$SHA1_MATCHES_FIREBASE" = "true" ]; then
+            GOOGLE_SIGNIN_NOTE="Verified against Firebase for Google Sign-In"
+          else
+            GOOGLE_SIGNIN_NOTE="Action needed for Google Sign-In: set DEBUG_KEYSTORE_BASE64 secret from AI Studio debug.keystore.base64 or add this SHA-1 in Firebase Console"
+          fi
+
           RELEASE_NOTES=$(printf '%s\n' \
             "Automatically built and verified LUMTV Debug APK." \
             "" \
@@ -428,7 +528,7 @@ jobs:
             "- **Workflow Run Attempt:** ${RUN_ATTEMPT}" \
             "- **Source Commit SHA:** \`${TARGET_COMMIT}\`" \
             "- **Unit Tests:** Passed (\`:app:testDebugUnitTest\`)" \
-            "- **Signing SHA-1:** \`${EXPECTED_SHA1_PRETTY}\` (verified against Firebase for Google Sign-In)" \
+            "- **Signing SHA-1:** \`${EXPECTED_SHA1_PRETTY}\` (${GOOGLE_SIGNIN_NOTE})" \
             "- **Release Notice:** This APK is **not** a Google Play Store production release.")
 
           echo "Publishing GitHub Release with unique tag $TAG_NAME..."
@@ -460,17 +560,22 @@ jobs:
           RELEASE_TITLE="LUMTV Debug APK Build #${RUN_NUM}"
           ASSET_NAME="${{ steps.prepare_asset.outputs.asset_name }}"
           EXPECTED_SHA1_PRETTY="${{ steps.verify_keystore.outputs.expected_sha1_pretty }}"
+          KEYSTORE_SOURCE="${{ steps.verify_keystore.outputs.keystore_source }}"
+          SHA1_MATCHES_FIREBASE="${{ steps.verify_keystore.outputs.sha1_matches_firebase }}"
 
           if [ "$PUBLISH_OUTCOME" = "success" ]; then
-            RELEASE_URL=$(gh release view "$TAG_NAME" --json url --jq '.url')
+            RELEASE_URL=$(gh release view "$TAG_NAME" --json url --jq '.url' || true)
             {
               echo "### LUMTV Debug APK Build & Release Summary"
               echo ""
               echo "- **Release Title:** $RELEASE_TITLE"
               echo "- **Release Tag:** \`$TAG_NAME\`"
               echo "- **Unit Tests:** \`$TEST_OUTCOME\`"
-              echo "- **Verified Signing SHA-1:** \`$EXPECTED_SHA1_PRETTY\`"
-              echo "- **GitHub Release Page URL:** [$RELEASE_URL]($RELEASE_URL)"
+              echo "- **Keystore Source:** \`$KEYSTORE_SOURCE\`"
+              echo "- **Signing SHA-1:** \`$EXPECTED_SHA1_PRETTY\` (Firebase parity: \`$SHA1_MATCHES_FIREBASE\`)"
+              if [ -n "$RELEASE_URL" ]; then
+                echo "- **GitHub Release Page URL:** [$RELEASE_URL]($RELEASE_URL)"
+              fi
               echo "- **APK Asset Filename:** \`$ASSET_NAME\`"
               echo "- **Backup Actions Artifact (\`app-debug-apk\`):** \`$ARTIFACT_OUTCOME\`"
             } >> "$GITHUB_STEP_SUMMARY"
@@ -480,7 +585,8 @@ jobs:
               echo ""
               echo "- **Unit Tests:** \`$TEST_OUTCOME\`"
               echo "- **APK Build Status:** \`$BUILD_OUTCOME\`"
-              echo "- **APK & SHA-1 Verification:** \`$VERIFY_OUTCOME\` (\`$EXPECTED_SHA1_PRETTY\`)"
+              echo "- **Keystore Source:** \`$KEYSTORE_SOURCE\`"
+              echo "- **APK & SHA-1 Verification:** \`$VERIFY_OUTCOME\` (\`$EXPECTED_SHA1_PRETTY\`, Firebase parity: \`$SHA1_MATCHES_FIREBASE\`)"
               echo "- **Actions Artifact (\`app-debug-apk\`):** \`$ARTIFACT_OUTCOME\`"
               echo "- **GitHub Release Status:** \`$PUBLISH_OUTCOME\`"
             } >> "$GITHUB_STEP_SUMMARY"

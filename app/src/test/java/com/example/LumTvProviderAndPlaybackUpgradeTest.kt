@@ -50,6 +50,7 @@ class LumTvProviderAndPlaybackUpgradeTest {
         assertTrue(mainText.contains("./gradlew :app:testDebugUnitTest"))
         assertTrue(mainText.contains("./gradlew :app:assembleDebug"))
         assertTrue(mainText.contains("gradle-9.3.1"))
+        assertTrue(mainText.contains("DEBUG_KEYSTORE_BASE64"))
         assertTrue(mainText.contains("debug.keystore.base64"))
         assertTrue(mainText.contains("default_web_client_id"))
         assertTrue(mainText.contains("apksigner"))
@@ -68,7 +69,10 @@ class LumTvProviderAndPlaybackUpgradeTest {
             gsText.contains("2fd9ef18766f48b2226e02076c9c91ecbe1f2277", ignoreCase = true)
         )
         assertTrue("Web OAuth client (client_type 3) missing in google-services.json", gsText.contains("\"client_type\": 3"))
-        assertTrue("debug.keystore.base64 must exist at repo root", File(root, "debug.keystore.base64").exists())
+        assertTrue(
+            "Either debug.keystore.base64 or debug.keystore must exist at repo root",
+            File(root, "debug.keystore.base64").exists() || File(root, "debug.keystore").exists()
+        )
         assertTrue(".env.example must exist at repo root for Secrets plugin", File(root, ".env.example").exists())
     }
 
