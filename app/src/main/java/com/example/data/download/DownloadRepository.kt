@@ -20,6 +20,7 @@ import com.example.model.PlaybackServer
 import com.example.service.DownloadActionReceiver
 import com.example.service.DownloadFallbackCandidate
 import com.example.service.DownloadNotificationHelper
+import com.example.core.LumTvDiagnostics
 import com.example.service.DownloadWorker
 import com.example.vega.VegaProviderHealthTracker
 import kotlinx.coroutines.Dispatchers
@@ -332,6 +333,8 @@ class DownloadRepository(
                 }
             }
             if (healthyChoice == null) {
+                val errMsg = lastProbeErr.ifBlank { "No healthy Vega download source available." }
+                LumTvDiagnostics.recordDownloadError("${media.title}: $errMsg")
                 return@withContext DownloadRecord(
                     id = recordId,
                     mediaKey = media.mediaKey,
@@ -349,7 +352,7 @@ class DownloadRepository(
                     downloadUrl = selectedOption.downloadUrl,
                     isDirectFile = true,
                     state = DownloadState.FAILED,
-                    errorMessage = lastProbeErr.ifBlank { "No healthy Vega download source available." },
+                    errorMessage = errMsg,
                     statusLabel = "Unavailable"
                 )
             }
@@ -367,6 +370,7 @@ class DownloadRepository(
         }.getOrDefault(Long.MAX_VALUE)
         val requiredBytes = if (probedSizeBytes > 0L) probedSizeBytes else 50L * 1024L * 1024L
         if (!isStorageSufficient(availBytes, requiredBytes)) {
+            LumTvDiagnostics.recordDownloadError("${media.title}: Insufficient storage space on device.")
             return@withContext DownloadRecord(
                 id = recordId,
                 mediaKey = media.mediaKey,
@@ -440,7 +444,12 @@ class DownloadRepository(
             totalBytes = probedSizeBytes.coerceAtLeast(0L)
         )
         dao.upsert(entity)
-        runCatching { DownloadWorker.enqueueOrQueue(appContext, recordId) }
+        val limit = DownloadWorker.maxConcurrentDownloads.coerceIn(1, 3)
+        if (dao.countCurrentlyDownloading() < limit) {
+            runCatching { DownloadWorker.enqueueOrQueue(appContext, recordId) }
+        } else {
+            runCatching { DownloadWorker.pumpQueue(appContext, limit) }
+        }
         entity.toDownloadRecord(storageTargetProvider())
     }
 
@@ -464,15 +473,18 @@ class DownloadRepository(
             }
         if (interrupted.isEmpty()) return@withContext 0
         var reQueued = 0
+        val limit = DownloadWorker.maxConcurrentDownloads.coerceIn(1, 3)
         interrupted.forEach { entity ->
             if (!entity.providerId.equals("nxsha", ignoreCase = true) && entity.sourceUrl.isNotBlank()) {
                 dao.updateStatus(entity.downloadKey, OfflineDownloadEntity.STATUS_QUEUED, null)
-                runCatching {
-                    DownloadWorker.enqueueOrQueue(
-                        appContext,
-                        entity.downloadKey,
-                        ExistingWorkPolicy.KEEP
-                    )
+                if (reQueued < limit) {
+                    runCatching {
+                        DownloadWorker.enqueueOrQueue(
+                            appContext,
+                            entity.downloadKey,
+                            ExistingWorkPolicy.KEEP
+                        )
+                    }
                 }
                 reQueued++
             } else {
@@ -483,6 +495,7 @@ class DownloadRepository(
                 )
             }
         }
+        runCatching { DownloadWorker.pumpQueue(appContext, limit) }
         reQueued
     }
 
@@ -497,14 +510,24 @@ class DownloadRepository(
         val existing = dao.getByKey(recordId) ?: return@withContext
         healthTracker.clearProviderCooldown(existing.providerId)
         dao.updateStatus(recordId, OfflineDownloadEntity.STATUS_QUEUED, null)
-        runCatching { DownloadWorker.enqueueOrQueue(appContext, recordId) }
+        val limit = DownloadWorker.maxConcurrentDownloads.coerceIn(1, 3)
+        if (dao.countCurrentlyDownloading() < limit) {
+            runCatching { DownloadWorker.enqueueOrQueue(appContext, recordId) }
+        } else {
+            runCatching { DownloadWorker.pumpQueue(appContext, limit) }
+        }
     }
 
     suspend fun retryDownload(recordId: String) = withContext(Dispatchers.IO) {
         val existing = dao.getByKey(recordId) ?: return@withContext
         healthTracker.clearProviderCooldown(existing.providerId)
         dao.updateStatus(recordId, OfflineDownloadEntity.STATUS_QUEUED, null)
-        runCatching { DownloadWorker.enqueueOrQueue(appContext, recordId) }
+        val limit = DownloadWorker.maxConcurrentDownloads.coerceIn(1, 3)
+        if (dao.countCurrentlyDownloading() < limit) {
+            runCatching { DownloadWorker.enqueueOrQueue(appContext, recordId) }
+        } else {
+            runCatching { DownloadWorker.pumpQueue(appContext, limit) }
+        }
     }
 
     suspend fun cancelDownload(recordId: String, @Suppress("UNUSED_PARAMETER") downloadManagerId: Long = -1L) =

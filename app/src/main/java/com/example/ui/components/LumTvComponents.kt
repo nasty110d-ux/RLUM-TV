@@ -1069,27 +1069,6 @@ fun PosterCard(
                     )
                 }
             }
-
-            // Available resolution badge (480p | 720p | 1080p)
-            Surface(
-                color = ObsidianBlack.copy(alpha = 0.85f),
-                shape = RoundedCornerShape(7.dp),
-                border = BorderStroke(0.5.dp, LumGold.copy(alpha = 0.4f)),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = "480p | 720p | 1080p",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 8.5.sp
-                    ),
-                    color = LumGold,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))

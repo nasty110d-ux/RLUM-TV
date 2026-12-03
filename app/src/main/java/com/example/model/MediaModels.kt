@@ -760,6 +760,8 @@ data class UserPreferences(
     val nxshaDisableAppAd: Boolean = true,
     val subtitlesDefaultEnabled: Boolean = true,
     val darkThemeMode: String = "dark",
+    val preferredPlaybackSpeed: Float = 1.0f,
+    val maxConcurrentDownloads: Int = 2,
     val recentSearches: List<String> = emptyList(),
     val recentSearchedItems: List<MediaItem> = emptyList()
 )

@@ -35,7 +35,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -127,6 +126,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -235,6 +235,7 @@ fun PlayerScreen(
     autoAudioSelectionEnabled: Boolean = true,
     defaultStreamQuality: String = PlaybackProvider.DEFAULT_QUALITY_PREF,
     defaultServerPriority: String = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
+    defaultPlaybackSpeed: Float = 1.0f,
     dataSaverEnabled: Boolean = false,
     preferredMaxQuality: String = "1080p",
     autoProviderFallback: Boolean = true,
@@ -247,10 +248,12 @@ fun PlayerScreen(
     onSelectSubtitleLanguage: (String) -> Unit = {},
     onSelectStreamQuality: (String) -> Unit = {},
     onSelectServerPriority: (String) -> Unit = {},
+    onSelectPlaybackSpeed: (Float) -> Unit = {},
     onReportServerHealth: (serverId: String, succeeded: Boolean, httpCode: Int) -> Unit = { _, _, _ -> },
     probeServers: suspend (List<PlaybackServer>) -> List<ServerProbeResult> = { emptyList() },
     resolveServers: (PlayerLaunchRequest, String, String, String?, String) -> List<PlaybackServer>,
     resolveServersAsync: (suspend (PlayerLaunchRequest, String, String, String?, String) -> List<PlaybackServer>)? = null,
+    resolveFailoverServersAsync: (suspend (PlayerLaunchRequest, String, String, String?, String) -> List<PlaybackServer>)? = null,
     onProgressUpdate: (
         request: PlayerLaunchRequest,
         positionMs: Long,
@@ -345,7 +348,9 @@ fun PlayerScreen(
     var qualityPresetMode by remember(request, isAutoQualityMode, dataSaverEnabled) {
         mutableStateOf(if (isAutoQualityMode || dataSaverEnabled) "auto_saver" else "manual")
     }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var playbackSpeed by remember(defaultPlaybackSpeed) {
+        mutableFloatStateOf(defaultPlaybackSpeed.coerceIn(0.5f, 2.0f))
+    }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var isDisposed by remember { mutableStateOf(false) }
 
@@ -418,6 +423,7 @@ fun PlayerScreen(
 
     var linkRefreshNonce by remember(request) { mutableIntStateOf(0) }
     var hasRefreshedSignedLinks by remember(request) { mutableStateOf(false) }
+    var hasAttemptedCrossEngineFailover by remember(request) { mutableStateOf(false) }
     var retryPlaybackNonce by remember(request) { mutableIntStateOf(0) }
 
     LaunchedEffect(
@@ -754,7 +760,7 @@ fun PlayerScreen(
     var isBuffering by remember(request) { mutableStateOf(true) }
     var currentPositionMs by remember(request) { mutableLongStateOf(request.resumePositionMs) }
     var durationMs by remember(request) {
-        mutableLongStateOf((request.media.runtimeMinutes ?: 90) * 60_000L)
+        mutableLongStateOf(request.media.runtimeMinutes?.let { (it * 60_000L).takeIf { d -> d > 0L } } ?: 0L)
     }
     var playbackError by remember(request) { mutableStateOf<String?>(null) }
     var pendingSeekPositionMs by remember(request) { mutableLongStateOf(request.resumePositionMs) }
@@ -837,6 +843,7 @@ fun PlayerScreen(
             }
             autoProviderFallback &&
                 !hasRefreshedSignedLinks &&
+                !hasAttemptedCrossEngineFailover &&
                 resolveServersAsync != null &&
                 request.media.previewStreamUrl?.startsWith("file://") != true -> {
                 val livePos = (exoPositionProvider.get()?.invoke() ?: currentPositionMs)
@@ -854,9 +861,17 @@ fun PlayerScreen(
                 true
             }
             else -> {
-                // Inject emergency Nxsha backup ONLY when Vega is OFF (strict single-engine isolation).
+                // Strict One-Way Failover: VEGA -> ALL SUITABLE VEGA SOURCES -> VEGA EXHAUSTED -> NXSHA -> SUCCESS OR CLEAR FAILURE.
+                // Never restart Vega discovery or loop back once Nxsha fallback has begun.
                 val hasEmbedInPool = servers.any { it.providerType == StreamProviderType.WEB_EMBED }
-                val emergencyNxsha = if (!vegaActive && !hasEmbedInPool && request.media.hasNxshaPlayableId && request.media.previewStreamUrl?.startsWith("file://") != true) {
+                val emergencyNxsha = if (
+                    autoProviderFallback &&
+                    !hasAttemptedCrossEngineFailover &&
+                    !hasEmbedInPool &&
+                    request.media.hasNxshaPlayableId &&
+                    request.media.previewStreamUrl?.startsWith("file://") != true
+                ) {
+                    hasAttemptedCrossEngineFailover = true
                     val livePos = (exoPositionProvider.get()?.invoke() ?: currentPositionMs)
                     if (livePos > 1500L) pendingSeekPositionMs = livePos
                     playbackProvider.resolveServers(
@@ -877,10 +892,15 @@ fun PlayerScreen(
                     asyncResolvedServers = (asyncResolvedServers.orEmpty() + emergencyNxsha).distinctBy { it.id }
                     playbackError = null
                     isBuffering = true
-                    autoSwitchNotice = "Connecting backup stream..."
+                    autoSwitchNotice = if (vegaActive) {
+                        "Vega unavailable · Switched to Nxsha backup"
+                    } else {
+                        "Connecting backup stream..."
+                    }
                     activeServerId = emergencyNxsha.first().id
                     true
                 } else {
+                    com.example.core.LumTvDiagnostics.recordPlaybackError(reason)
                     playbackError = reason
                     false
                 }
@@ -1039,6 +1059,7 @@ fun PlayerScreen(
             .build()
             .apply {
                 volume = 1f
+                playbackParameters = PlaybackParameters(playbackSpeed)
                 playWhenReady = true
             }
     }
@@ -1634,30 +1655,41 @@ fun PlayerScreen(
         }
     }
 
-    // Automatic instantaneous background failover when playbackError is set so error card is never shown
+    // Bounded Unified Auto cross-engine failover: attempts Nxsha failover once when all Vega
+    // streams fail before presenting the calm user recovery card (never loops endlessly).
     LaunchedEffect(playbackError) {
-        if (playbackError != null && !isDisposed && !isClosingPlayer) {
-            delay(200L)
-            if (playbackError != null && !isDisposed && !isClosingPlayer) {
+        if (playbackError != null &&
+            !isDisposed &&
+            !isClosingPlayer &&
+            autoProviderFallback &&
+            !hasAttemptedCrossEngineFailover &&
+            resolveFailoverServersAsync != null &&
+            request.media.hasNxshaPlayableId &&
+            request.media.previewStreamUrl?.startsWith("file://") != true
+        ) {
+            hasAttemptedCrossEngineFailover = true
+            val existingIds = servers.map { it.id }.toSet()
+            val backupServers = runCatching {
+                resolveFailoverServersAsync(
+                    request,
+                    selectedLangCode,
+                    selectedSubCode,
+                    selectedQualityCode ?: effectiveResolutionCode,
+                    activeServerPriority
+                )
+            }.getOrDefault(emptyList()).filter { it.id !in existingIds }
+
+            if (backupServers.isNotEmpty() && !isDisposed && !isClosingPlayer) {
+                asyncResolvedServers = (asyncResolvedServers.orEmpty() + backupServers).distinctBy { it.id }
                 playbackError = null
-                failedServerIds = emptySet()
-                autoFailoverAttempts = 0
-                hasRefreshedSignedLinks = false
                 isBuffering = true
-                val nextCandidate = servers.firstOrNull { it.id !in failedServerIds && it.id != activeServer?.id }
-                if (nextCandidate != null) {
-                    activeServerId = nextCandidate.id
-                    autoSwitchNotice = "Switched to ${nextCandidate.name}"
-                } else if (isEmbedMode) {
-                    embedVideoDetected = false
-                    embedReloadNonce++
-                } else if (resolveServersAsync != null && request.media.previewStreamUrl?.startsWith("file://") != true) {
-                    asyncResolutionCompleted = false
-                    linkRefreshNonce++
-                } else {
-                    retryPlaybackNonce++
-                }
+                autoSwitchNotice = "Switched to backup streaming engine"
+                activeServerId = backupServers.first().id
+            } else {
+                isBuffering = false
             }
+        } else if (playbackError != null) {
+            isBuffering = false
         }
     }
 
@@ -2692,51 +2724,6 @@ fun PlayerScreen(
                             }
                         )
                     }
-                    .pointerInput(isScreenLocked, isInPipMode, activity, audioManager) {
-                        if (isScreenLocked || isInPipMode) return@pointerInput
-                        var dragIsLeft = true
-                        var dragStartVolume = 0f
-                        var dragMaxVolume = 15
-                        var dragAccumulatedDelta = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { startOffset ->
-                                dragIsLeft = startOffset.x < size.width / 2f
-                                dragAccumulatedDelta = 0f
-                                if (!dragIsLeft && audioManager != null) {
-                                    dragMaxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                    dragStartVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
-                                }
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                val heightPx = size.height.coerceAtLeast(1).toFloat()
-                                val deltaFraction = -dragAmount / (heightPx * 0.65f)
-                                if (dragIsLeft) {
-                                    val nextBrightness = (currentBrightness + deltaFraction).coerceIn(0.05f, 1.0f)
-                                    currentBrightness = nextBrightness
-                                    activity?.window?.let { win ->
-                                        runCatching {
-                                            win.attributes = win.attributes.apply {
-                                                screenBrightness = nextBrightness
-                                            }
-                                        }
-                                    }
-                                    gestureHudKind = "brightness"
-                                    gestureHudPercent = (nextBrightness * 100f).roundToInt().coerceIn(5, 100)
-                                    gestureHudTick++
-                                } else if (audioManager != null) {
-                                    dragAccumulatedDelta += deltaFraction * dragMaxVolume
-                                    val nextVol = (dragStartVolume + dragAccumulatedDelta).roundToInt().coerceIn(0, dragMaxVolume)
-                                    runCatching {
-                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
-                                    }
-                                    gestureHudKind = "volume"
-                                    gestureHudPercent = ((nextVol * 100f) / dragMaxVolume).roundToInt().coerceIn(0, 100)
-                                    gestureHudTick++
-                                }
-                            }
-                        )
-                    }
             )
 
             // Native ExoPlayer Controls Overlay (hidden in PiP or when locked)
@@ -3009,9 +2996,17 @@ fun PlayerScreen(
                                             )
                                         }
                                         item {
+                                            val sourceChipLabel = remember(activeServer?.name, servers.size) {
+                                                val base = activeServer?.name?.trim().orEmpty()
+                                                    .takeIf { it.isNotBlank() }
+                                                    ?.let { if (it.length > 16) it.take(15) + "…" else it }
+                                                    ?: "Source"
+                                                if (servers.size > 1) "$base (${servers.size})" else base
+                                            }
                                             PlayerActionChip(
                                                 icon = Icons.Rounded.SwapHoriz,
-                                                label = "Source",
+                                                label = sourceChipLabel,
+                                                highlighted = servers.size > 1,
                                                 onClick = { activeSheet = PlayerSheetType.SERVERS },
                                                 testTag = "player_server_priority_button"
                                             )
@@ -3244,8 +3239,8 @@ fun PlayerScreen(
             )
         }
 
-        // Playback Error Recovery Card suppressed (handled silently in background)
-        if (false) {
+        // Clean Playback Recovery Card (shown ONLY after all automatic failovers are exhausted)
+        if (!isInPipMode && playbackError != null) {
             Surface(
                 color = DeepSurface.copy(alpha = 0.96f),
                 shape = RoundedCornerShape(20.dp),
@@ -3255,27 +3250,30 @@ fun PlayerScreen(
                     .padding(24.dp)
                     .widthIn(max = 400.dp)
                     .fillMaxWidth()
+                    .testTag("player_error_recovery_card")
             ) {
                 Column(
                     modifier = Modifier.padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    CircularProgressIndicator(
-                        color = LumGold,
-                        strokeWidth = 3.dp,
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = "Stream unavailable",
+                        tint = LumGold,
                         modifier = Modifier.size(34.dp)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Reconnecting Stream",
+                        text = "Unable to Play Stream",
                         style = MaterialTheme.typography.titleLarge,
                         color = TextPrimary
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = playbackError.orEmpty().ifBlank { "Finding the best available stream..." },
+                        text = playbackError.orEmpty().ifBlank { "All available sources failed to connect. Try another source or check your connection." },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
+                        textAlign = TextAlign.Center,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -4158,6 +4156,7 @@ fun PlayerScreen(
                         onSelectIndex = { idx ->
                             speeds.getOrNull(idx)?.let { spd ->
                                 playbackSpeed = spd
+                                onSelectPlaybackSpeed(spd)
                                 if (isEmbedMode) {
                                     embedCommandInvoker?.invoke("speed:$spd")
                                     autoSwitchNotice = "Speed ${spd}x"
@@ -6654,6 +6653,7 @@ private fun extractSubtitleOptions(tracks: Tracks, player: ExoPlayer): List<Trac
 }
 
 private fun formatDurationMs(ms: Long): String {
+    if (ms <= 0L) return "--:--"
     val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
     val hours = totalSeconds / 3600L
     val minutes = (totalSeconds % 3600L) / 60L

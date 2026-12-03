@@ -54,10 +54,15 @@ import androidx.compose.material.icons.rounded.Recommend
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Whatshot
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -138,6 +143,8 @@ fun HomeScreen(
     onToggleWatchlist: (MediaItem) -> Unit,
     onNavigateSearch: () -> Unit,
     onOpenSettings: () -> Unit,
+    isOnline: Boolean = true,
+    onOpenDownloads: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
@@ -244,26 +251,55 @@ fun HomeScreen(
                 }
 
                 is UiState.Error -> {
-                    val feed = HomeFeedData(
-                        featured = emptyList(),
-                        trendingNow = emptyList(),
-                        horrorUnexplained = emptyList(),
-                        highAdrenaline = emptyList(),
-                        popularMovies = emptyList(),
-                        seriesSpotlight = emptyList(),
-                        recentlyReleased = emptyList()
-                    )
-                    // Render clean empty feed instead of error card
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ObsidianBlack)
+                    ) {
                         LumTvTopBar(
                             authSession = authSession,
                             guestAvatarId = guestAvatarId,
                             onSearchClick = onNavigateSearch,
                             onProfileClick = onOpenSettings
                         )
-                        Spacer(modifier = Modifier.height(24.dp))
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Exploring catalog...", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            LumTvErrorCard(
+                                message = if (!isOnline) {
+                                    "You appear to be offline. Connect to browse the catalog or play your saved downloads."
+                                } else {
+                                    homeState.message.ifBlank { "Unable to load the catalog right now. Please try again." }
+                                },
+                                onRetry = onRetry,
+                                modifier = Modifier.testTag("home_error_recovery_card")
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            OutlinedButton(
+                                onClick = onOpenDownloads,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, LumGold.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("home_offline_downloads_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DownloadDone,
+                                    contentDescription = null,
+                                    tint = LumGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Open Offline Downloads",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = PearlWhite
+                                )
+                            }
                         }
                     }
                 }
@@ -310,6 +346,70 @@ fun HomeScreen(
                                     onSearchClick = onNavigateSearch,
                                     onProfileClick = onOpenSettings
                                 )
+                            }
+                        }
+
+                        if (!isOnline) {
+                            item(key = "home_offline_banner") {
+                                Surface(
+                                    color = DeepSurface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .testTag("home_offline_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CloudOff,
+                                                contentDescription = "Offline mode",
+                                                tint = LumGold,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = "Offline mode",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = PearlWhite
+                                                )
+                                                Text(
+                                                    text = "Showing cached catalog · Saved titles play offline",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextSecondary
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = onOpenDownloads,
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = LumGold,
+                                                contentColor = Color.White
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 36.dp)
+                                                .testTag("home_offline_banner_downloads")
+                                        ) {
+                                            Text(
+                                                text = "Downloads",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 

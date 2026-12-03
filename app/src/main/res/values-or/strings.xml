@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">LUMTV</string>
+    <string name="nav_home">ହୋମ୍</string>
+    <string name="nav_search">ସନ୍ଧାନ</string>
+    <string name="nav_downloads">ଡାଉନଲୋଡ୍</string>
+    <string name="nav_my_list">ମୋ ତାଲିକା</string>
+    <string name="nav_settings">ସେଟିଂସ୍</string>
+    <string name="discover_movies">ଚଳଚ୍ଚିତ୍ର</string>
+    <string name="discover_series">ସିରିଜ୍</string>
+    <string name="continue_watching">ଦେଖିବା ଜାରି ରଖନ୍ତୁ</string>
+    <string name="watch_now">ଏବେ ଦେଖନ୍ତୁ</string>
+    <string name="resume_playback">ପୁଣି ଚଲାନ୍ତୁ</string>
+    <string name="episode_watched">ଦେଖାଯାଇଛି</string>
+    <string name="search_placeholder">ଚଳଚ୍ଚିତ୍ର, ସିରିଜ୍, ଆନିମେ ସନ୍ଧାନ କରନ୍ତୁ…</string>
+    <string name="search_sort_by">ସଜାନ୍ତୁ</string>
+    <string name="search_sort_relevance">ପ୍ରାସଙ୍ଗିକତା</string>
+    <string name="search_sort_rating">ରେଟିଂ</string>
+    <string name="search_sort_newest">ନୂତନତମ</string>
+    <string name="search_sort_title_az">ଶୀର୍ଷକ A-Z</string>
+    <string name="player_source">ଉତ୍ସ</string>
+    <string name="player_audio">ଅଡିଓ</string>
+    <string name="player_subtitles">ସବଟାଇଟଲ୍</string>
+    <string name="player_quality">ଗୁଣବତ୍ତା</string>
+    <string name="player_speed">ପ୍ଲେବ୍ୟାକ୍ ଗତି</string>
+    <string name="player_next_episode">ପରବର୍ତ୍ତୀ ଏପିସୋଡ୍</string>
+    <string name="downloads_title">ଅଫଲାଇନ୍ ଡାଉନଲୋଡ୍</string>
+    <string name="downloads_simultaneous_limit">ଏକକାଳୀନ ଡାଉନଲୋଡ୍</string>
+    <string name="offline_banner_title">ଆପଣ ଅଫଲାଇନ୍ ଅଛନ୍ତି</string>
+    <string name="offline_banner_action">ଡାଉନଲୋଡ୍ ଖୋଲନ୍ତୁ</string>
+    <string name="settings_backup_restore">ଲାଇବ୍ରେରୀ ବ୍ୟାକଅପ୍ ଓ ପୁନରୁଦ୍ଧାର</string>
+    <string name="settings_diagnostics">ଡାଇଗ୍ନୋଷ୍ଟିକ୍ସ ଓ ସମସ୍ୟା ସମାଧାନ</string>
+    <string name="settings_clear_cache">କ୍ୟାସ୍ ସଫା କରନ୍ତୁ</string>
+    <string name="settings_clear_history">ଇତିହାସ ସଫା କରନ୍ତୁ</string>
+</resources>

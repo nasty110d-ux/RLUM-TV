@@ -146,6 +146,7 @@ fun DetailsScreen(
     detailsState: UiState<MediaDetails>,
     isSaved: Boolean,
     resumeHistory: WatchHistoryItem?,
+    episodeProgressMap: Map<String, WatchHistoryItem> = emptyMap(),
     downloads: List<DownloadRecord> = emptyList(),
     defaultAudioLanguage: String = PlaybackProvider.DEFAULT_AUDIO_LANG,
     defaultStreamQuality: String = PlaybackProvider.DEFAULT_QUALITY_PREF,
@@ -1267,19 +1268,26 @@ fun DetailsScreen(
                             "${it.seasonNumber}_${it.episodeNumber}_${it.id}"
                         }
                         items(uniqueEpisodes, key = { "${it.seasonNumber}_${it.episodeNumber}_${it.id}" }) { ep ->
+                            val epKey = com.example.data.local.ContinueWatchingRepository.buildEpisodeKey(
+                                media.mediaKey,
+                                ep.seasonNumber,
+                                ep.episodeNumber
+                            )
+                            val epProgress = episodeProgressMap[epKey] ?: resumeHistory?.takeIf {
+                                it.seasonNumber == ep.seasonNumber && it.episodeNumber == ep.episodeNumber
+                            }
                             val epResumeMs = if (
-                                resumeHistory != null &&
-                                !resumeHistory.completed &&
-                                resumeHistory.positionMs > 0L &&
-                                resumeHistory.seasonNumber == ep.seasonNumber &&
-                                resumeHistory.episodeNumber == ep.episodeNumber
+                                epProgress != null &&
+                                !epProgress.completed &&
+                                epProgress.positionMs > 0L
                             ) {
-                                resumeHistory.positionMs
+                                epProgress.positionMs
                             } else {
                                 0L
                             }
                             EpisodeCard(
                                 episode = ep,
+                                resumeItem = epProgress,
                                 onPlay = {
                                     if (!isPlayableStreamResolved) {
                                         Toast.makeText(
@@ -1646,12 +1654,24 @@ private fun CastPortraitCard(member: CastMember) {
 private fun EpisodeCard(
     episode: EpisodeItem,
     onPlay: () -> Unit,
-    onDownload: () -> Unit = {}
+    onDownload: () -> Unit = {},
+    resumeItem: WatchHistoryItem? = null
 ) {
+    val hasProgress = resumeItem != null && resumeItem.positionMs > 0L
+    val isWatched = resumeItem?.completed == true
+    val progressFraction = when {
+        isWatched -> 1f
+        hasProgress -> resumeItem!!.progressFraction.coerceIn(0.04f, 0.96f)
+        else -> 0f
+    }
+
     Surface(
         color = CardSurface,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, SubtleBorder),
+        border = BorderStroke(
+            1.dp,
+            if (hasProgress && !isWatched) LumGold.copy(alpha = 0.55f) else SubtleBorder
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 6.dp)
@@ -1677,7 +1697,7 @@ private fun EpisodeCard(
                     modifier = Modifier.fillMaxSize()
                 )
                 Surface(
-                    color = LumGold,
+                    color = if (isWatched) SuccessGreen else LumGold,
                     shape = CircleShape,
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -1685,12 +1705,23 @@ private fun EpisodeCard(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
+                            imageVector = if (isWatched) Icons.Rounded.Check else Icons.Rounded.PlayArrow,
                             contentDescription = "Play ${episode.title}",
                             tint = Color.White,
                             modifier = Modifier.size(20.dp)
                         )
                     }
+                }
+                if (progressFraction > 0f) {
+                    LinearProgressIndicator(
+                        progress = { progressFraction },
+                        color = if (isWatched) SuccessGreen else LumGold,
+                        trackColor = ObsidianBlack.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                    )
                 }
             }
 
@@ -1702,12 +1733,31 @@ private fun EpisodeCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (episode.runtimeMinutes != null) {
-                    Text(
-                        text = "${episode.runtimeMinutes}m",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LumYellow
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (episode.runtimeMinutes != null) {
+                        Text(
+                            text = "${episode.runtimeMinutes}m",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LumYellow
+                        )
+                    }
+                    if (isWatched) {
+                        Text(
+                            text = "Watched",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = SuccessGreen
+                        )
+                    } else if (hasProgress && resumeItem != null) {
+                        val remMins = resumeItem.remainingMinutes
+                        Text(
+                            text = if (remMins > 0) "Resume · ${remMins}m left" else "Resume",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = LumGold
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(

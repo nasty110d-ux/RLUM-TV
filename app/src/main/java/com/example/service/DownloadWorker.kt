@@ -299,12 +299,22 @@ class DownloadWorker(
             )
         }
 
-        suspend fun pumpQueue(context: Context) = withContext(Dispatchers.IO) {
+        @Volatile
+        var maxConcurrentDownloads: Int = 2
+            set(value) {
+                field = value.coerceIn(1, 3)
+            }
+
+        suspend fun pumpQueue(
+            context: Context,
+            maxConcurrent: Int = maxConcurrentDownloads
+        ) = withContext(Dispatchers.IO) {
+            val limit = maxConcurrent.coerceIn(1, 3)
             val appCtx = context.applicationContext
             val dao = AppDatabase.getInstance(appCtx).offlineDownloadDao()
             val activeCount = dao.countCurrentlyDownloading()
-            if (activeCount >= 2) return@withContext
-            val slots = (2 - activeCount).coerceAtLeast(1)
+            if (activeCount >= limit) return@withContext
+            val slots = (limit - activeCount).coerceAtLeast(1)
             val nextQueued = dao.getOldestQueued(slots)
             nextQueued.forEach { item ->
                 enqueueOrQueue(appCtx, item.downloadKey, ExistingWorkPolicy.KEEP)
@@ -500,6 +510,7 @@ class DownloadWorker(
                 }
 
                 val friendlyMsg = formatFriendlyDownloadFailure(lastFailure)
+                com.example.core.LumTvDiagnostics.recordDownloadError("${entity.title}: $friendlyMsg")
                 val nextFailCount = entity.failureCount + 1
                 dao.updateFailureState(
                     downloadKey = downloadKey,
@@ -514,6 +525,7 @@ class DownloadWorker(
                 throw ce
             } catch (e: Exception) {
                 val friendlyMsg = formatFriendlyDownloadFailure(e)
+                com.example.core.LumTvDiagnostics.recordDownloadError("${entity.title}: $friendlyMsg")
                 dao.updateFailureState(
                     downloadKey = downloadKey,
                     status = OfflineDownloadEntity.STATUS_FAILED,

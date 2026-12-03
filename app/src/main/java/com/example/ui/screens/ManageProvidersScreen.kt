@@ -184,7 +184,7 @@ fun ManageProvidersScreen(
                 )
                 Text(
                     text = if (vegaEffectiveActive) {
-                        "$healthyActiveCount active · Nxsha disabled"
+                        "$healthyActiveCount active · Unified Auto with Nxsha failover"
                     } else {
                         "Vega OFF · Nxsha active for streaming"
                     },

@@ -1,5 +1,7 @@
 package com.example.data.playback
 
+import com.example.core.ContentIdentityMatcher
+import com.example.core.ProviderCapabilityProfile
 import com.example.domain.provider.ProviderOrchestrator
 import com.example.model.MediaItem
 import com.example.model.MediaType
@@ -140,6 +142,14 @@ class CentralProviderManager(
     }
 
     /**
+     * Returns the explicit capability profile for a provider ID (`nxsha` or `vega:<id>`),
+     * ensuring unsupported capabilities (such as Nxsha downloads) are never invoked.
+     */
+    fun getProviderCapabilities(providerId: String, displayName: String = providerId): ProviderCapabilityProfile {
+        return ContentIdentityMatcher.capabilityProfileFor(providerId, displayName)
+    }
+
+    /**
      * Non-blocking candidate resolution strictly scoped to:
      * 1. Verified local offline `file://` downloads
      * 2. Cached Nxsha (`nxsha`) servers & direct streams
@@ -258,6 +268,7 @@ class CentralProviderManager(
 
             val tracker = vegaProviderRepository?.healthTracker
             val vegaServers = vegaBundles.flatMap { it.playbackServers }
+                .filter { srv -> ContentIdentityMatcher.isServerAccurateForRequest(srv, media, seasonNumber, episodeNumber) }
                 .filterNot { srv -> tracker?.isUrlOrProviderUnavailable(srv.streamUrl, srv.repoId) == true }
             val rankedVega = if (manualProviderId != null) {
                 val (preferred, others) = vegaServers.partition { srv ->
@@ -286,11 +297,87 @@ class CentralProviderManager(
                 )
             }
 
-            // Nxsha is strictly disabled when Vega is ON — return Vega + offline files only.
-            return@withContext deduplicateSources(localOffline + rankedVega)
+            // When Vega returns playable streams, prioritize Vega direct streams first.
+            if (rankedVega.isNotEmpty() || !allowAutoFailover || !media.hasNxshaPlayableId) {
+                return@withContext deduplicateSources(localOffline + rankedVega)
+            }
+            // Unified Auto Failover: Vega returned zero playable streams for this title,
+            // so automatically fail over to Nxsha streaming (strictly streaming-only).
         }
 
-        // Vega is OFF -> Nxsha Engine is active exclusively
+        // Resolve Nxsha streaming candidates (primary when Vega is OFF, or Unified Auto failover when Vega yields none)
+        val nxshaCandidates = resolveNxshaCandidatesInternal(
+            media = media,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            preferredAudioLang = preferredAudioLang,
+            preferredSub = preferredSub,
+            effectiveResolutionCode = effectiveResolutionCode,
+            serverPriority = serverPriority,
+            syncedHubs = syncedHubs,
+            forceRefresh = forceRefresh,
+            preferredNxshaServer = preferredNxshaServer,
+            nxshaOneServerOnly = nxshaOneServerOnly,
+            nxshaDisableDownloadButton = nxshaDisableDownloadButton,
+            nxshaDisableAppAd = nxshaDisableAppAd
+        )
+        deduplicateSources(localOffline + nxshaCandidates)
+    }
+
+    /**
+     * Explicit Unified Auto runtime failover: invoked by PlayerScreen when all resolved Vega
+     * streams fail during playback (e.g., expired CDN links or HTTP 403/5xx) and the title has
+     * a valid Nxsha ID so playback continues seamlessly without dead-ending.
+     */
+    suspend fun resolveNxshaFailoverCandidatesAsync(
+        media: MediaItem,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0,
+        preferredAudioLang: String = PlaybackProvider.DEFAULT_AUDIO_LANG,
+        preferredSub: String = PlaybackProvider.DEFAULT_SUBTITLE_LANG,
+        effectiveResolutionCode: String = PlaybackProvider.DEFAULT_QUALITY_CODE,
+        serverPriority: String = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
+        syncedHubs: List<ProviderHubState> = ApiHubManager.defaultInitialHubs(),
+        preferredNxshaServer: String = "",
+        nxshaOneServerOnly: Boolean = false,
+        nxshaDisableDownloadButton: Boolean = true,
+        nxshaDisableAppAd: Boolean = true
+    ): List<PlaybackServer> = withContext(Dispatchers.IO) {
+        if (!media.hasNxshaPlayableId) return@withContext emptyList()
+        deduplicateSources(
+            resolveNxshaCandidatesInternal(
+                media = media,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                preferredAudioLang = preferredAudioLang,
+                preferredSub = preferredSub,
+                effectiveResolutionCode = effectiveResolutionCode,
+                serverPriority = serverPriority,
+                syncedHubs = syncedHubs,
+                forceRefresh = true,
+                preferredNxshaServer = preferredNxshaServer,
+                nxshaOneServerOnly = nxshaOneServerOnly,
+                nxshaDisableDownloadButton = nxshaDisableDownloadButton,
+                nxshaDisableAppAd = nxshaDisableAppAd
+            )
+        )
+    }
+
+    private suspend fun resolveNxshaCandidatesInternal(
+        media: MediaItem,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        preferredAudioLang: String,
+        preferredSub: String,
+        effectiveResolutionCode: String,
+        serverPriority: String,
+        syncedHubs: List<ProviderHubState>,
+        forceRefresh: Boolean,
+        preferredNxshaServer: String,
+        nxshaOneServerOnly: Boolean,
+        nxshaDisableDownloadButton: Boolean,
+        nxshaDisableAppAd: Boolean
+    ): List<PlaybackServer> {
         val orchestrated = withTimeoutOrNull(12_000L) {
             providerOrchestrator?.resolvePlayback(
                 media = media,
@@ -326,13 +413,12 @@ class CentralProviderManager(
         } else {
             emptyList()
         }
-        val rankedNxsha = rankCompatibleSources(
+        return rankCompatibleSources(
             servers = orchestratedServers + fallbackNxsha,
             probesById = emptyMap(),
             requestedAudioLang = preferredAudioLang,
             targetResolutionCode = effectiveResolutionCode
         )
-        deduplicateSources(localOffline + rankedNxsha)
     }
 
     private fun resolveLocalOfflineServer(

@@ -182,7 +182,7 @@ class ResilientOkHttpDataSource(
             )
         }
 
-        if (responseCode == 200 && dataSpec.position != 0L) {
+        val bytesSkipped = if (responseCode == 200 && dataSpec.position != 0L) {
             val bytesToSkip = dataSpec.position
             try {
                 skipFully(bytesToSkip, dataSpec)
@@ -190,13 +190,16 @@ class ResilientOkHttpDataSource(
                 closeConnectionQuietly()
                 throw e
             }
+            bytesToSkip
+        } else {
+            0L
         }
 
         val contentLength = body.contentLength()
         bytesToRead = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
             dataSpec.length
         } else if (contentLength != -1L) {
-            contentLength
+            (contentLength - bytesSkipped).coerceAtLeast(0L)
         } else {
             C.LENGTH_UNSET.toLong()
         }

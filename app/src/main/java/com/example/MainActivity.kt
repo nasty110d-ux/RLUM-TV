@@ -158,6 +158,7 @@ private data class DetailsNavState(
 class MainActivity : ComponentActivity() {
     companion object {
         private val coilConfigured = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val crashLoggerInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 
     var onUserLeaveHintCallback: (() -> Unit)? = null
@@ -165,9 +166,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            Log.e("LumTVCrashGuard", "Intercepted crash on thread ${thread.name}", throwable)
-        }
+        installDelegatingCrashLogger()
         configureGlobalCoilImageLoader()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -180,6 +179,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun installDelegatingCrashLogger() {
+        if (!crashLoggerInstalled.compareAndSet(false, true)) return
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                Log.e("LumTV", "Uncaught exception on thread ${thread.name}", throwable)
+            }
+            previousHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         onUserLeaveHintCallback?.invoke()
@@ -187,11 +197,21 @@ class MainActivity : ComponentActivity() {
 
     private fun configureGlobalCoilImageLoader() {
         if (!coilConfigured.compareAndSet(false, true)) return
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val isLowRam = activityManager?.isLowRamDevice == true ||
+            (activityManager?.memoryClass ?: 256) <= 128
+
         val imageHttpClient = okhttp3.OkHttpClient.Builder()
-            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .connectionPool(okhttp3.ConnectionPool(30, 10, java.util.concurrent.TimeUnit.MINUTES))
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .connectionPool(
+                okhttp3.ConnectionPool(
+                    if (isLowRam) 10 else 20,
+                    if (isLowRam) 3 else 5,
+                    java.util.concurrent.TimeUnit.MINUTES
+                )
+            )
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -210,7 +230,7 @@ class MainActivity : ComponentActivity() {
 
         val imageLoader = coil.ImageLoader.Builder(applicationContext)
             .okHttpClient(imageHttpClient)
-            .crossfade(180)
+            .crossfade(if (isLowRam) 120 else 180)
             .allowRgb565(true)
             .respectCacheHeaders(false)
             .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
@@ -218,13 +238,13 @@ class MainActivity : ComponentActivity() {
             .networkCachePolicy(coil.request.CachePolicy.ENABLED)
             .memoryCache {
                 coil.memory.MemoryCache.Builder(applicationContext)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(if (isLowRam) 0.14 else 0.22)
                     .build()
             }
             .diskCache {
                 coil.disk.DiskCache.Builder()
                     .directory(applicationContext.cacheDir.resolve("lum_ultra_poster_cache"))
-                    .maxSizeBytes(150L * 1024L * 1024L)
+                    .maxSizeBytes(if (isLowRam) 64L * 1024L * 1024L else 120L * 1024L * 1024L)
                     .build()
             }
             .build()
@@ -481,6 +501,7 @@ private fun LumTvMainScaffold(
     val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
     val watchHistoryState by viewModel.watchHistoryState.collectAsStateWithLifecycle()
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
+    val episodeProgressMap by viewModel.episodeProgressMap.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val managedProviders by viewModel.managedProviders.collectAsStateWithLifecycle()
@@ -505,6 +526,7 @@ private fun LumTvMainScaffold(
     val vegaExpandEnabled by viewModel.vegaExpandEnabled.collectAsStateWithLifecycle()
     val vegaExpandSections by viewModel.vegaExpandSections.collectAsStateWithLifecycle()
     val isVegaExpandSearching by viewModel.isVegaExpandSearching.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
 
     LaunchedEffect(preferences) {
         prefsHolder.set(preferences)
@@ -615,6 +637,7 @@ private fun LumTvMainScaffold(
                             detailsState = detailsState,
                             isSaved = viewModel.isInWatchlist(detailsNav.media.mediaKey),
                             resumeHistory = viewModel.getResumePosition(detailsNav.media.mediaKey),
+                            episodeProgressMap = episodeProgressMap,
                             downloads = downloads,
                             defaultAudioLanguage = preferences.preferredAudioLanguage,
                             defaultStreamQuality = preferences.preferredStreamQuality,
@@ -856,6 +879,8 @@ private fun LumTvMainScaffold(
                                                     onToggleWatchlist = { viewModel.toggleWatchlist(it) },
                                                     onNavigateSearch = { currentTab = LumTvTab.SEARCH },
                                                     onOpenSettings = { currentTab = LumTvTab.SETTINGS },
+                                                    isOnline = isOnline,
+                                                    onOpenDownloads = { currentTab = LumTvTab.DOWNLOADS },
                                                     listState = homeListState
                                                 )
                                             }
@@ -1020,6 +1045,7 @@ private fun LumTvMainScaffold(
                                                     onToggleAutoPlayNextEpisode = { viewModel.updateAutoPlayNextEpisode(it) },
                                                     onTogglePipByDefault = { viewModel.updatePipEnabledByDefault(it) },
                                                     onSelectDownloadStorageTarget = { viewModel.updateDownloadStorageTarget(it) },
+                                                    onSelectMaxConcurrentDownloads = { viewModel.updateMaxConcurrentDownloads(it) },
                                                     onToggleWatchmode = { viewModel.updateWatchmodeEnabled(it) },
                                                     onOpenProviderSettings = {
                                                         providerSheetInitialTab = 0
@@ -1044,7 +1070,10 @@ private fun LumTvMainScaffold(
                                                     onTestVegaProvider = { id -> viewModel.testVegaProvider(id) },
                                                     onTestAllVegaProviders = { viewModel.testAllVegaProviders() },
                                                     onClearCache = { viewModel.clearAppCache(context) },
-                                                    onClearWatchHistory = { viewModel.clearWatchHistory() }
+                                                    onClearWatchHistory = { viewModel.clearWatchHistory() },
+                                                    onExportBackupJson = { viewModel.exportLibraryBackupJson() },
+                                                    onImportBackupJson = { viewModel.importLibraryBackupJson(it) },
+                                                    isOnline = isOnline
                                                 )
                                             }
                                         }
@@ -1073,6 +1102,8 @@ private fun LumTvMainScaffold(
                 pipEnabledByDefault = preferences.pipEnabledByDefault,
                 isInPipMode = isInPipMode,
                 autoPlayNextEpisode = preferences.autoPlayNextEpisode,
+                defaultPlaybackSpeed = preferences.preferredPlaybackSpeed,
+                onSelectPlaybackSpeed = { viewModel.updatePreferredPlaybackSpeed(it) },
                 onToggleAutoPlayNextEpisode = { viewModel.updateAutoPlayNextEpisode(it) },
                 onTogglePipEnabledByDefault = { viewModel.updatePipEnabledByDefault(it) },
                 onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
@@ -1096,6 +1127,17 @@ private fun LumTvMainScaffold(
                 },
                 resolveServersAsync = { req, lang, sub, quality, priority ->
                     viewModel.resolvePlaybackServersAsync(
+                        media = req.media,
+                        seasonNumber = req.seasonNumber,
+                        episodeNumber = req.episodeNumber,
+                        preferredLang = lang,
+                        preferredSub = sub,
+                        preferredQuality = quality,
+                        serverPriority = priority
+                    )
+                },
+                resolveFailoverServersAsync = { req, lang, sub, quality, priority ->
+                    viewModel.resolveFailoverServersAsync(
                         media = req.media,
                         seasonNumber = req.seasonNumber,
                         episodeNumber = req.episodeNumber,

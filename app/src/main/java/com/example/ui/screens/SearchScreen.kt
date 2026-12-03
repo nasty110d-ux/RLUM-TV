@@ -102,6 +102,7 @@ internal object SearchFilterOptions {
     val languages = listOf("All", "Hindi", "English", "Korean", "Japanese", "Tamil", "Telugu", "Spanish")
     val genres = listOf("All", "Action", "Thriller", "Comedy", "Drama", "Sci-Fi", "Horror", "Mystery", "Anime")
     val years = listOf("All", "2025+", "2024", "2020-2023", "Classic")
+    val sortOptions = listOf("Relevance", "Rating", "Newest", "Title A-Z")
 }
 
 internal fun filterSearchCatalog(
@@ -109,9 +110,11 @@ internal fun filterSearchCatalog(
     typeFilter: String = "All",
     languageFilter: String = "All",
     genreFilter: String = "All",
-    yearFilter: String = "All"
+    yearFilter: String = "All",
+    sortBy: String = "Relevance",
+    query: String = ""
 ): List<MediaItem> {
-    return items.filter { item ->
+    val filtered = items.filter { item ->
         val matchesType = when (typeFilter) {
             "Movies" -> item.mediaType == MediaType.MOVIE
             "Web Series" -> item.mediaType == MediaType.SERIES
@@ -152,6 +155,28 @@ internal fun filterSearchCatalog(
         }
         matchesType && matchesLang && matchesGenre && matchesYear
     }
+    return when (sortBy) {
+        "Rating" -> filtered.sortedWith(
+            compareByDescending<MediaItem> { it.rating }
+                .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+        )
+        "Newest" -> filtered.sortedWith(
+            compareByDescending<MediaItem> { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+                .thenByDescending { it.rating }
+        )
+        "Title A-Z" -> filtered.sortedBy { it.title.lowercase() }
+        else -> {
+            if (query.isBlank()) {
+                filtered
+            } else {
+                filtered.sortedWith(
+                    compareByDescending<MediaItem> {
+                        com.example.core.ContentIdentityMatcher.scoreFuzzySearchMatch(it, query)
+                    }.thenByDescending { it.rating }
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -188,16 +213,19 @@ fun SearchScreen(
     var languageFilter by remember { mutableStateOf("All") }
     var genreFilter by remember { mutableStateOf("All") }
     var yearFilter by remember { mutableStateOf("All") }
+    var sortOption by remember { mutableStateOf("Relevance") }
     var filtersExpanded by remember { mutableStateOf(false) }
 
-    val activeFilterCount = remember(typeFilter, languageFilter, genreFilter, yearFilter) {
-        listOf(typeFilter, languageFilter, genreFilter, yearFilter).count { it != "All" }
+    val activeFilterCount = remember(typeFilter, languageFilter, genreFilter, yearFilter, sortOption) {
+        listOf(typeFilter, languageFilter, genreFilter, yearFilter).count { it != "All" } +
+            if (sortOption != "Relevance") 1 else 0
     }
     val resetAllFilters = {
         typeFilter = "All"
         languageFilter = "All"
         genreFilter = "All"
         yearFilter = "All"
+        sortOption = "Relevance"
     }
 
     Column(
@@ -530,6 +558,13 @@ fun SearchScreen(
                         testTagPrefix = "search_year",
                         onSelect = { yearFilter = it }
                     )
+                    SearchFilterChipStrip(
+                        label = "Sort By",
+                        options = SearchFilterOptions.sortOptions,
+                        selected = sortOption,
+                        testTagPrefix = "search_sort",
+                        onSelect = { sortOption = it }
+                    )
                 }
             }
         }
@@ -540,14 +575,16 @@ fun SearchScreen(
                 typeFilter,
                 languageFilter,
                 genreFilter,
-                yearFilter
+                yearFilter,
+                sortOption
             ) {
                 filterSearchCatalog(
                     items = catalogPool,
                     typeFilter = typeFilter,
                     languageFilter = languageFilter,
                     genreFilter = genreFilter,
-                    yearFilter = yearFilter
+                    yearFilter = yearFilter,
+                    sortBy = sortOption
                 ).distinctBy { it.mediaKey }
             }
             Row(
@@ -974,23 +1011,40 @@ fun SearchScreen(
                     }
 
                     is UiState.Success -> {
+                        val combinedResultsWithFuzzyFallback = remember(searchState.data, catalogPool, query) {
+                            if (searchState.data.isNotEmpty() || query.isBlank()) {
+                                searchState.data
+                            } else {
+                                catalogPool
+                                    .mapNotNull { item ->
+                                        val score = com.example.core.ContentIdentityMatcher.scoreFuzzySearchMatch(item, query)
+                                        if (score > 0) item to score else null
+                                    }
+                                    .sortedByDescending { it.second }
+                                    .map { it.first }
+                            }
+                        }
                         val filteredResults = remember(
-                            searchState.data,
+                            combinedResultsWithFuzzyFallback,
                             typeFilter,
                             languageFilter,
                             genreFilter,
-                            yearFilter
+                            yearFilter,
+                            sortOption,
+                            query
                         ) {
                             filterSearchCatalog(
-                                items = searchState.data,
+                                items = combinedResultsWithFuzzyFallback,
                                 typeFilter = typeFilter,
                                 languageFilter = languageFilter,
                                 genreFilter = genreFilter,
-                                yearFilter = yearFilter
+                                yearFilter = yearFilter,
+                                sortBy = sortOption,
+                                query = query
                             ).distinctBy { it.mediaKey }
                         }
 
-                        if (searchState.data.isEmpty()) {
+                        if (combinedResultsWithFuzzyFallback.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1384,7 +1438,7 @@ private fun VegaExpandedSearchResultsView(
             when (section.status) {
                 VegaExpandProviderStatus.LOADING -> true
                 VegaExpandProviderStatus.READY -> filtered.isNotEmpty()
-                VegaExpandProviderStatus.ERROR -> filtered.isNotEmpty()
+                VegaExpandProviderStatus.ERROR -> true
                 VegaExpandProviderStatus.EMPTY -> false
             }
         }

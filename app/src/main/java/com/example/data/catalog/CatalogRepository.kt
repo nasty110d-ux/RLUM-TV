@@ -791,7 +791,8 @@ class CatalogRepository(
     }
 
     /**
-     * Instant zero-latency smart local search hints from already loaded catalog items.
+     * Instant zero-latency smart local search hints from already loaded catalog items,
+     * including typo-tolerant fuzzy matching via [com.example.core.ContentIdentityMatcher].
      */
     fun getLocalHints(query: String, limit: Int = 6): List<MediaItem> {
         val clean = query.trim()
@@ -809,18 +810,19 @@ class CatalogRepository(
                         item.genres.any { it.contains(token, ignoreCase = true) } ||
                         item.releaseYear.contains(token)
                 }
-                if (!titleLower.contains(clean, ignoreCase = true) && !genreHit && !allTokensMatch) {
+                val fuzzyScore = com.example.core.ContentIdentityMatcher.scoreFuzzySearchMatch(item, clean)
+                if (!titleLower.contains(clean, ignoreCase = true) && !genreHit && !allTokensMatch && fuzzyScore <= 0) {
                     return@mapNotNull null
                 }
 
-                var score = 0
-                if (titleLower == clean.lowercase()) score += 120
-                if (titleLower.startsWith(clean.lowercase())) score += 80
-                if (titleLower.split(Regex("\\s+")).any { it.startsWith(clean.lowercase()) }) score += 45
-                if (titleLower.contains(clean.lowercase())) score += 25
-                if (allTokensMatch) score += 15
+                var score = fuzzyScore
+                if (titleLower == clean.lowercase()) score += 220
+                if (titleLower.startsWith(clean.lowercase())) score += 120
+                if (titleLower.split(Regex("\\s+")).any { it.startsWith(clean.lowercase()) }) score += 65
+                if (titleLower.contains(clean.lowercase())) score += 35
+                if (allTokensMatch) score += 20
                 if (item.posterUrl.isNotBlank()) score += 12
-                if (item.isHindiDubbed) score += 4
+                if (item.isHindiDubbed) score += 6
                 item to score
             }
             .sortedWith(

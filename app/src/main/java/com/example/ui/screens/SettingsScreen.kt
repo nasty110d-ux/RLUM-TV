@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,14 +22,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
@@ -32,14 +41,17 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.PersonOutline
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -48,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +76,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.BuildConfig
+import com.example.core.DiagnosticSnapshot
+import com.example.core.LumTvDiagnostics
 import com.example.data.firebase.onGoogleSignInClicked
 import com.example.data.playback.NxshaAudioPolicy
 import com.example.data.playback.NxshaProvider
@@ -89,6 +104,7 @@ import com.example.vega.VegaCompatibilityLevel
 import com.example.vega.VegaProviderRuntimeStatus
 import com.example.vega.VegaProviderUiState
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     authSession: AuthSession,
@@ -122,6 +138,7 @@ fun SettingsScreen(
     onToggleAutoPlayNextEpisode: (Boolean) -> Unit,
     onTogglePipByDefault: (Boolean) -> Unit,
     onSelectDownloadStorageTarget: (DownloadStorageTarget) -> Unit,
+    onSelectMaxConcurrentDownloads: (Int) -> Unit = {},
     onToggleWatchmode: (Boolean) -> Unit,
     onOpenProviderSettings: () -> Unit,
     onOpenVegaProviderSettings: () -> Unit = onOpenProviderSettings,
@@ -139,6 +156,9 @@ fun SettingsScreen(
     onTestAllVegaProviders: () -> Unit = {},
     onClearCache: () -> Unit = {},
     onClearWatchHistory: () -> Unit,
+    onExportBackupJson: () -> String = { "" },
+    onImportBackupJson: (String) -> Unit = {},
+    isOnline: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -150,6 +170,12 @@ fun SettingsScreen(
     var authError by remember { mutableStateOf<String?>(null) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var showDiagnosticsSheet by remember { mutableStateOf(false) }
+    var showBackupRestoreDialog by remember { mutableStateOf(false) }
+    var backupImportText by remember { mutableStateOf("") }
+    var appCacheBytes by remember(context) {
+        mutableLongStateOf(LumTvDiagnostics.computeAppCacheBytes(context))
+    }
 
     val activePreset = remember(preferences.guestAvatarId) {
         GuestAvatars.byId(preferences.guestAvatarId)
@@ -443,7 +469,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 Text(
-                                    text = if (nxshaActive) "Active · Streaming" else "Disabled",
+                                    text = if (nxshaActive) "Primary · Streaming" else "Auto Failover",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = if (nxshaActive) LumYellow else TextSecondary,
                                     maxLines = 1
@@ -485,7 +511,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 Text(
-                                    text = if (vegaEffectiveActive) "Active · Stream & DL" else "Off",
+                                    text = if (vegaEffectiveActive) "Unified Auto · Stream & DL" else "Off",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = if (vegaEffectiveActive) SuccessGreen else TextSecondary,
                                     maxLines = 1
@@ -496,9 +522,9 @@ fun SettingsScreen(
 
                     Text(
                         text = if (vegaEffectiveActive) {
-                            "Nxsha remains disabled while Vega is turned on."
+                            "Unified Auto active: streams prioritize Vega with automatic Nxsha failover. Downloads use Vega only."
                         } else {
-                            "Turning on any Vega provider disables Nxsha automatically."
+                            "Nxsha handles streaming. Enable Vega anytime for direct streams and offline downloads."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
@@ -829,6 +855,11 @@ fun SettingsScreen(
             } else {
                 "0 MB"
             }
+            val formattedCache = if (appCacheBytes > 0L) {
+                DownloadRecord.formatBytes(appCacheBytes)
+            } else {
+                "0 MB"
+            }
             val freeSpaceText = if (availableStorageBytes > 0L) {
                 " · ${DownloadRecord.formatBytes(availableStorageBytes)} free"
             } else {
@@ -865,7 +896,7 @@ fun SettingsScreen(
                                 color = TextPrimary
                             )
                             Text(
-                                text = "$formattedDownloads · $downloadsCount saved$freeSpaceText",
+                                text = "Downloads: $formattedDownloads ($downloadsCount saved) · Temp cache: $formattedCache$freeSpaceText",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LumYellow
                             )
@@ -897,6 +928,50 @@ fun SettingsScreen(
                                     modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
                                     maxLines = 1
                                 )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Simultaneous Downloads",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Active Vega download workers (1–3 limit)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val currentLimit = preferences.maxConcurrentDownloads.coerceIn(1, 3)
+                            listOf(1, 2, 3).forEach { limitOption ->
+                                val active = currentLimit == limitOption
+                                Surface(
+                                    onClick = { onSelectMaxConcurrentDownloads(limitOption) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (active) LumGold else CardSurface,
+                                    border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 42.dp, minHeight = 36.dp)
+                                        .testTag("settings_concurrency_$limitOption")
+                                ) {
+                                    Text(
+                                        text = "$limitOption",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
+                                        ),
+                                        color = if (active) Color.White else TextPrimary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -951,11 +1026,94 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = {
+                            backupImportText = ""
+                            showBackupRestoreDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("settings_backup_restore_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudDone,
+                            contentDescription = null,
+                            tint = LumGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Backup & Restore Library (JSON)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary
+                        )
+                    }
                 }
             }
         }
 
-        // 7. Compact Footer
+        // 7. Troubleshooting & Diagnostics (Unobtrusive Support Entry)
+        item(key = "settings_diagnostics_entry") {
+            Surface(
+                onClick = {
+                    appCacheBytes = LumTvDiagnostics.computeAppCacheBytes(context)
+                    showDiagnosticsSheet = true
+                },
+                color = DeepSurface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_diagnostics_button")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BugReport,
+                            contentDescription = "Diagnostics",
+                            tint = LumGold,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Diagnostics & Troubleshooting",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "${if (isOnline) "Online" else "Offline"} · $healthyActiveVegaCount healthy providers · Export sanitized log",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        // 8. Compact Footer
         item(key = "settings_footer") {
             Row(
                 modifier = Modifier
@@ -1008,6 +1166,7 @@ fun SettingsScreen(
                     onClick = {
                         showClearCacheDialog = false
                         onClearCache()
+                        appCacheBytes = LumTvDiagnostics.computeAppCacheBytes(context)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White)
                 ) {
@@ -1020,6 +1179,57 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+
+    if (showDiagnosticsSheet) {
+        val snapshot = remember(
+            isOnline,
+            vegaEffectiveActive,
+            healthyActiveVegaCount,
+            computedUnavailableCount,
+            downloadsStorageBytes,
+            availableStorageBytes,
+            appCacheBytes
+        ) {
+            LumTvDiagnostics.buildSnapshot(
+                context = context,
+                isOnline = isOnline,
+                vegaActive = vegaEffectiveActive,
+                healthyProvidersCount = healthyActiveVegaCount,
+                unavailableProvidersCount = computedUnavailableCount,
+                downloadsBytes = downloadsStorageBytes,
+                availableStorageBytes = availableStorageBytes
+            )
+        }
+        val exportedReport = remember(snapshot) {
+            LumTvDiagnostics.formatExportReport(snapshot)
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showDiagnosticsSheet = false },
+            containerColor = DeepSurface,
+            contentColor = TextPrimary
+        ) {
+            DiagnosticsBottomSheetContent(
+                snapshot = snapshot,
+                onCopyReport = {
+                    runCatching {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("LUMTV Diagnostics", exportedReport))
+                        Toast.makeText(context, "Sanitized diagnostics report copied", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onShareReport = {
+                    runCatching {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "LUMTV Diagnostics Report")
+                            putExtra(Intent.EXTRA_TEXT, exportedReport)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Diagnostics Report"))
+                    }
+                }
+            )
+        }
     }
 
     if (showClearHistoryDialog) {
@@ -1046,6 +1256,107 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showClearHistoryDialog = false }) {
                     Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showBackupRestoreDialog) {
+        val currentBackupJson = remember(showBackupRestoreDialog) {
+            onExportBackupJson()
+        }
+        AlertDialog(
+            onDismissRequest = { showBackupRestoreDialog = false },
+            containerColor = DeepSurface,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Backup & Restore Library") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Export your Watchlist, Continue Watching progress, and playback preferences as a portable JSON backup, or paste a backup from clipboard to restore.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("LUMTV Backup JSON", currentBackupJson))
+                                    Toast.makeText(context, "Library backup JSON copied to clipboard", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("backup_copy_json_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                tint = LumGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copy Backup", color = TextPrimary, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/json"
+                                        putExtra(Intent.EXTRA_SUBJECT, "LUMTV Library Backup")
+                                        putExtra(Intent.EXTRA_TEXT, currentBackupJson)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Export LUMTV Library Backup"))
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("backup_share_json_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = null,
+                                tint = LumGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Share JSON", color = TextPrimary, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            val jsonToImport = backupImportText.ifBlank { clipText }
+                            if (jsonToImport.isBlank()) {
+                                Toast.makeText(context, "Copy a LUMTV backup JSON to clipboard first", Toast.LENGTH_SHORT).show()
+                            } else {
+                                onImportBackupJson(jsonToImport)
+                                showBackupRestoreDialog = false
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_restore_clipboard_button")
+                    ) {
+                        Text("Restore from Clipboard JSON")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBackupRestoreDialog = false }) {
+                    Text("Done", color = LumGold)
                 }
             }
         )
@@ -1091,6 +1402,190 @@ private fun SettingsToggleRow(
                 uncheckedTrackColor = CardSurface,
                 uncheckedBorderColor = SubtleBorder
             )
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticsBottomSheetContent(
+    snapshot: DiagnosticSnapshot,
+    onCopyReport: () -> Unit,
+    onShareReport: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .testTag("settings_diagnostics_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.BugReport,
+                contentDescription = null,
+                tint = LumGold,
+                modifier = Modifier.size(22.dp)
+            )
+            Column {
+                Text(
+                    text = "Diagnostics & Troubleshooting",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Tokens, emails, cookies & request secrets are scrubbed automatically.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+            }
+        }
+
+        Surface(
+            color = CardSurface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, SubtleBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DiagnosticKeyValueRow("App Version", snapshot.appVersion)
+                DiagnosticKeyValueRow("Platform", snapshot.androidVersion)
+                DiagnosticKeyValueRow("Memory Profile", snapshot.deviceTier)
+                DiagnosticKeyValueRow(
+                    label = "Connectivity",
+                    value = if (snapshot.isOnline) "Online" else "Offline",
+                    valueColor = if (snapshot.isOnline) SuccessGreen else ErrorCrimson
+                )
+                DiagnosticKeyValueRow("Streaming Engine", snapshot.activeEngine)
+                DiagnosticKeyValueRow(
+                    label = "Providers",
+                    value = "${snapshot.healthyProvidersCount} healthy · ${snapshot.unavailableProvidersCount} unavailable"
+                )
+                DiagnosticKeyValueRow(
+                    label = "Downloads Storage",
+                    value = DownloadRecord.formatBytes(snapshot.downloadsBytes)
+                )
+                DiagnosticKeyValueRow(
+                    label = "Temporary Cache",
+                    value = DownloadRecord.formatBytes(snapshot.cacheBytes)
+                )
+                if (snapshot.availableStorageBytes > 0L) {
+                    DiagnosticKeyValueRow(
+                        label = "Free Device Space",
+                        value = DownloadRecord.formatBytes(snapshot.availableStorageBytes)
+                    )
+                }
+            }
+        }
+
+        Surface(
+            color = CardSurface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, SubtleBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Recent Issues",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = LumYellow
+                )
+                Text(
+                    text = "Playback: ${snapshot.lastPlaybackError ?: "No recent playback errors"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (snapshot.lastPlaybackError != null) TextPrimary else TextSecondary
+                )
+                Text(
+                    text = "Download: ${snapshot.lastDownloadError ?: "No recent download errors"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (snapshot.lastDownloadError != null) TextPrimary else TextSecondary
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onCopyReport,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("diagnostics_copy_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    tint = LumGold,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Copy Report", color = TextPrimary)
+            }
+            Button(
+                onClick = onShareReport,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("diagnostics_share_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Share Report")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun DiagnosticKeyValueRow(
+    label: String,
+    value: String,
+    valueColor: Color = TextPrimary
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            color = valueColor,
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

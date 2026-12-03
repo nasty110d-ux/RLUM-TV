@@ -3,6 +3,8 @@ package com.example.data.prefs
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.playback.NxshaProvider
@@ -43,6 +45,8 @@ class UserPreferencesRepository(private val context: Context) {
     private val nxshaDisableAppAdKey = booleanPreferencesKey("nxsha_disable_app_ad")
     private val subtitlesDefaultKey = booleanPreferencesKey("subtitles_default_enabled")
     private val darkThemeModeKey = stringPreferencesKey("dark_theme_mode")
+    private val preferredPlaybackSpeedKey = floatPreferencesKey("preferred_playback_speed")
+    private val maxConcurrentDownloadsKey = intPreferencesKey("max_concurrent_downloads")
     private val recentSearchesKey = stringPreferencesKey("recent_searches_delimited")
     private val recentSearchedItemsJsonKey = stringPreferencesKey("recent_searched_items_json")
 
@@ -80,9 +84,19 @@ class UserPreferencesRepository(private val context: Context) {
             nxshaDisableAppAd = prefs[nxshaDisableAppAdKey] ?: true,
             subtitlesDefaultEnabled = prefs[subtitlesDefaultKey] ?: true,
             darkThemeMode = prefs[darkThemeModeKey] ?: "dark",
+            preferredPlaybackSpeed = (prefs[preferredPlaybackSpeedKey] ?: 1.0f).coerceIn(0.5f, 2.0f),
+            maxConcurrentDownloads = (prefs[maxConcurrentDownloadsKey] ?: 2).coerceIn(1, 3),
             recentSearches = searches,
             recentSearchedItems = recentItems
         )
+    }
+
+    suspend fun setPreferredPlaybackSpeed(speed: Float) {
+        context.dataStore.edit { it[preferredPlaybackSpeedKey] = speed.coerceIn(0.5f, 2.0f) }
+    }
+
+    suspend fun setMaxConcurrentDownloads(limit: Int) {
+        context.dataStore.edit { it[maxConcurrentDownloadsKey] = limit.coerceIn(1, 3) }
     }
 
     suspend fun setAutoPlayNextEpisode(enabled: Boolean) {

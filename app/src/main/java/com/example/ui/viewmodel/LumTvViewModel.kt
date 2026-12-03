@@ -98,10 +98,16 @@ class LumTvViewModel(
     private val continueWatchingRepository: ContinueWatchingRepository? = null,
     private val offlineLibraryRepository: OfflineLibraryRepository? = null,
     private val nxshaLiveTrackStore: NxshaLiveTrackStore? = null,
-    @Suppress("UNUSED_PARAMETER")
     private val networkMonitor: NetworkMonitor? = null,
     private val vegaProviderRepository: VegaProviderRepository? = null
 ) : ViewModel() {
+
+    val isOnline: StateFlow<Boolean> = (networkMonitor?.isOnline ?: flowOf(true))
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = networkMonitor?.checkCurrentlyOnline() ?: true
+        )
 
     val isCloudSynced: Boolean get() = libraryRepository.isCloudSynced
     val apiHubs: StateFlow<List<ProviderHubState>> = apiHubManager.hubs
@@ -312,6 +318,14 @@ class LumTvViewModel(
             initialValue = emptyList()
         )
 
+    val episodeProgressMap: StateFlow<Map<String, WatchHistoryItem>> =
+        (continueWatchingRepository?.episodeProgressMap ?: flowOf(emptyMap()))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyMap()
+            )
+
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
         .stateIn(
             scope = viewModelScope,
@@ -354,6 +368,15 @@ class LumTvViewModel(
         refreshHome()
         loadFilms("All")
         loadSeries("All")
+
+        viewModelScope.launch {
+            preferencesRepository.preferences
+                .map { it.maxConcurrentDownloads.coerceIn(1, 3) }
+                .distinctUntilChanged()
+                .collect { limit ->
+                    com.example.service.DownloadWorker.maxConcurrentDownloads = limit
+                }
+        }
 
         viewModelScope.launch {
             val liveTerms = runCatching { catalogRepository.fetchPopularSearchTerms() }.getOrDefault(emptyList())
@@ -436,16 +459,14 @@ class LumTvViewModel(
                 }
                 .onFailure { e ->
                     if (_homeState.value !is UiState.Success) {
-                        _homeState.value = UiState.Success(
-                            HomeFeedData(
-                                featured = emptyList(),
-                                trendingNow = emptyList(),
-                                horrorUnexplained = emptyList(),
-                                highAdrenaline = emptyList(),
-                                popularMovies = emptyList(),
-                                seriesSpotlight = emptyList(),
-                                recentlyReleased = emptyList()
-                            )
+                        val offline = !isOnline.value
+                        _homeState.value = UiState.Error(
+                            if (offline) {
+                                "You're offline. Open Downloads to watch saved titles or retry when connected."
+                            } else {
+                                e.localizedMessage?.takeIf { it.isNotBlank() }
+                                    ?: "Unable to load catalog right now. Please try again."
+                            }
                         )
                     }
                 }
@@ -468,9 +489,12 @@ class LumTvViewModel(
             _filmsState.value = UiState.Loading
             runCatching { catalogRepository.loadFilms(genre.takeUnless { it == "All" }) }
                 .onSuccess { _filmsState.value = UiState.Success(it) }
-                .onFailure {
+                .onFailure { e ->
                     if (_filmsState.value !is UiState.Success) {
-                        _filmsState.value = UiState.Success(emptyList())
+                        _filmsState.value = UiState.Error(
+                            if (!isOnline.value) "You're offline. Connect to browse films."
+                            else e.localizedMessage ?: "Unable to load films right now."
+                        )
                     }
                 }
         }
@@ -486,9 +510,12 @@ class LumTvViewModel(
             _seriesState.value = UiState.Loading
             runCatching { catalogRepository.loadSeries(genre.takeUnless { it == "All" }) }
                 .onSuccess { _seriesState.value = UiState.Success(it) }
-                .onFailure {
+                .onFailure { e ->
                     if (_seriesState.value !is UiState.Success) {
-                        _seriesState.value = UiState.Success(emptyList())
+                        _seriesState.value = UiState.Error(
+                            if (!isOnline.value) "You're offline. Connect to browse web series."
+                            else e.localizedMessage ?: "Unable to load web series right now."
+                        )
                     }
                 }
         }
@@ -658,7 +685,8 @@ class LumTvViewModel(
         if (catalogItems.isEmpty()) return VegaProviderRepository.deduplicateRealTimeProviderItems(vegaItems)
 
         fun normKey(item: MediaItem): String {
-            val canonical = VegaProviderRepository.canonicalDeduplicationKey(item.title)
+            val canonical = com.example.core.ContentIdentityMatcher.normalizeCanonicalTitle(item.title)
+                .ifBlank { VegaProviderRepository.canonicalDeduplicationKey(item.title) }
             val fallback = item.title
                 .replace(Regex("""\[[^\]]*\]"""), " ")
                 .replace(Regex("""\([^\)]*\)"""), " ")
@@ -1083,7 +1111,26 @@ class LumTvViewModel(
 
     fun getResumePosition(mediaKey: String): WatchHistoryItem? {
         val state = watchHistoryState.value
-        return if (state is UiState.Success) state.data.firstOrNull { it.id == mediaKey } else null
+        val fromHistory = if (state is UiState.Success) state.data.firstOrNull { it.id == mediaKey } else null
+        return fromHistory ?: episodeProgressMap.value[mediaKey]
+    }
+
+    fun getEpisodeResumePosition(
+        mediaKey: String,
+        seasonNumber: Int,
+        episodeNumber: Int
+    ): WatchHistoryItem? {
+        if (seasonNumber > 0 && episodeNumber > 0) {
+            val epKey = ContinueWatchingRepository.buildEpisodeKey(mediaKey, seasonNumber, episodeNumber)
+            val epEntry = episodeProgressMap.value[epKey]
+            if (epEntry != null) return epEntry
+        }
+        val parent = getResumePosition(mediaKey) ?: return null
+        return if (seasonNumber > 0 && episodeNumber > 0) {
+            parent.takeIf { it.seasonNumber == seasonNumber && it.episodeNumber == episodeNumber }
+        } else {
+            parent
+        }
     }
 
     fun resolvePlaybackServers(
@@ -1205,6 +1252,44 @@ class LumTvViewModel(
         } else {
             allCandidates
         }
+    }
+
+    /**
+     * Unified Auto runtime failover: fetches Nxsha streaming backup servers when Vega streams
+     * fail during active playback so the user never hits a dead end on supported titles.
+     */
+    suspend fun resolveFailoverServersAsync(
+        media: MediaItem,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0,
+        preferredLang: String = preferences.value.preferredAudioLanguage,
+        preferredSub: String = preferences.value.preferredSubtitleLanguage,
+        preferredQuality: String? = null,
+        serverPriority: String = preferences.value.preferredServerPriority
+    ): List<PlaybackServer> {
+        if (media.previewStreamUrl?.startsWith("file://") == true) return emptyList()
+        val prefs = preferences.value
+        val net = runCatching { networkSnapshotProvider() }.getOrDefault(NetworkSnapshot())
+        val decision = NetworkQualityAdvisor.resolveDecision(
+            requestedQuality = preferredQuality ?: prefs.preferredStreamQuality,
+            dataSaverEnabled = prefs.dataSaverEnabled,
+            preferredMaxQuality = prefs.preferredMaxQuality,
+            network = net
+        )
+        return centralProviderManager.resolveNxshaFailoverCandidatesAsync(
+            media = media,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            preferredAudioLang = preferredLang,
+            preferredSub = preferredSub,
+            effectiveResolutionCode = decision.effectiveResolutionCode,
+            serverPriority = serverPriority,
+            syncedHubs = apiHubs.value,
+            preferredNxshaServer = prefs.preferredNxshaServer,
+            nxshaOneServerOnly = prefs.nxshaOneServerOnly,
+            nxshaDisableDownloadButton = prefs.nxshaDisableDownloadButton,
+            nxshaDisableAppAd = prefs.nxshaDisableAppAd
+        )
     }
 
     fun reportServerHealth(serverId: String, succeeded: Boolean, httpCode: Int = 200) {
@@ -1913,6 +1998,102 @@ class LumTvViewModel(
         viewModelScope.launch {
             preferencesRepository.setPreferredProvider(NxshaProvider.PROVIDER_ID)
             providerOrchestrator?.clearSessionCache()
+        }
+    }
+
+    fun updatePreferredPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        viewModelScope.launch {
+            preferencesRepository.setPreferredPlaybackSpeed(clamped)
+        }
+    }
+
+    fun updateMaxConcurrentDownloads(limit: Int) {
+        val clamped = limit.coerceIn(1, 3)
+        com.example.service.DownloadWorker.maxConcurrentDownloads = clamped
+        viewModelScope.launch {
+            preferencesRepository.setMaxConcurrentDownloads(clamped)
+            _snackbarEvents.tryEmit("Simultaneous downloads limit set to $clamped")
+        }
+    }
+
+    fun exportLibraryBackupJson(): String {
+        val currentWatchlist = (watchlistState.value as? UiState.Success)?.data.orEmpty()
+        val currentHistory = (watchHistoryState.value as? UiState.Success)?.data.orEmpty()
+        return com.example.core.LumTvBackupManager.encodeBackupJson(
+            preferences = preferences.value,
+            watchlist = currentWatchlist,
+            watchHistory = currentHistory
+        )
+    }
+
+    fun importLibraryBackupJson(
+        rawJson: String,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val decoded = com.example.core.LumTvBackupManager.decodeBackupJson(rawJson)
+        val payload = decoded.getOrElse { err ->
+            val msg = err.localizedMessage ?: "Invalid backup JSON"
+            _snackbarEvents.tryEmit(msg)
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                val p = payload.preferences
+                preferencesRepository.setAutoPlayNextEpisode(p.autoPlayNextEpisode)
+                preferencesRepository.setAutoAudioSelectionEnabled(p.autoAudioSelectionEnabled)
+                preferencesRepository.setPreferredAudioLanguage(p.preferredAudioLanguage)
+                preferencesRepository.setPreferredSubtitleLanguage(p.preferredSubtitleLanguage)
+                preferencesRepository.setPreferredStreamQuality(p.preferredStreamQuality)
+                preferencesRepository.setDataSaverEnabled(p.dataSaverEnabled)
+                preferencesRepository.setPreferredMaxQuality(p.preferredMaxQuality)
+                preferencesRepository.setAutoSourceSelection(p.autoSourceSelection)
+                preferencesRepository.setAutoProviderFallback(p.autoProviderFallback)
+                preferencesRepository.setPreferredServerPriority(p.preferredServerPriority)
+                preferencesRepository.setPipEnabledByDefault(p.pipEnabledByDefault)
+                preferencesRepository.setGuestAvatarId(p.guestAvatarId)
+                preferencesRepository.setDownloadStorageTarget(p.downloadStorageTarget)
+                preferencesRepository.setPreferredPlaybackSpeed(p.preferredPlaybackSpeed)
+                preferencesRepository.setMaxConcurrentDownloads(p.maxConcurrentDownloads)
+                com.example.service.DownloadWorker.maxConcurrentDownloads = p.maxConcurrentDownloads.coerceIn(1, 3)
+
+                payload.watchlist.forEach { wItem ->
+                    val mediaItem = com.example.core.LumTvBackupManager.watchlistItemToMediaItem(wItem)
+                    libraryRepository.addToWatchlist(mediaItem)
+                }
+
+                payload.watchHistory.forEach { hItem ->
+                    val mediaItem = hItem.toMediaItem()
+                    libraryRepository.upsertWatchHistory(
+                        item = mediaItem,
+                        seasonNumber = hItem.seasonNumber,
+                        episodeNumber = hItem.episodeNumber,
+                        episodeTitle = hItem.episodeTitle,
+                        positionMs = hItem.positionMs,
+                        durationMs = hItem.durationMs,
+                        completed = hItem.completed,
+                        serverName = hItem.serverName
+                    )
+                    continueWatchingRepository?.saveProgress(
+                        media = mediaItem,
+                        positionMs = hItem.positionMs,
+                        durationMs = hItem.durationMs,
+                        seasonNumber = hItem.seasonNumber.takeIf { it > 0 },
+                        episodeNumber = hItem.episodeNumber.takeIf { it > 0 },
+                        episodeTitle = hItem.episodeTitle.takeIf { it.isNotBlank() },
+                        providerName = hItem.serverName.takeIf { it.isNotBlank() }
+                    )
+                }
+            }.onSuccess {
+                val summary = "Restored ${payload.watchlist.size} saved title(s) & ${payload.watchHistory.size} watch history item(s)"
+                _snackbarEvents.tryEmit(summary)
+                onComplete(true, summary)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Failed to restore library backup"
+                _snackbarEvents.tryEmit(msg)
+                onComplete(false, msg)
+            }
         }
     }
 

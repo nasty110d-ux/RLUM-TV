@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">LUMTV</string>
+    <string name="nav_home">होम</string>
+    <string name="nav_search">खोजें</string>
+    <string name="nav_downloads">डाउनलोड</string>
+    <string name="nav_my_list">मेरी सूची</string>
+    <string name="nav_settings">सेटिंग्स</string>
+    <string name="discover_movies">फ़िल्में</string>
+    <string name="discover_series">वेब सीरीज़</string>
+    <string name="continue_watching">देखना जारी रखें</string>
+    <string name="watch_now">अभी देखें</string>
+    <string name="resume_playback">फिर से चलाएँ</string>
+    <string name="episode_watched">देखा गया</string>
+    <string name="search_placeholder">फ़िल्में, सीरीज़, एनिमे खोजें…</string>
+    <string name="search_sort_by">क्रमबद्ध करें</string>
+    <string name="search_sort_relevance">प्रासंगिकता</string>
+    <string name="search_sort_rating">रेटिंग</string>
+    <string name="search_sort_newest">नवीनतम</string>
+    <string name="search_sort_title_az">शीर्षक A-Z</string>
+    <string name="player_source">स्रोत</string>
+    <string name="player_audio">ऑडियो</string>
+    <string name="player_subtitles">सबटाइटल</string>
+    <string name="player_quality">क्वालिटी</string>
+    <string name="player_speed">प्लेबैक गति</string>
+    <string name="player_next_episode">अगला एपिसोड</string>
+    <string name="downloads_title">ऑफ़लाइन डाउनलोड</string>
+    <string name="downloads_simultaneous_limit">एक साथ डाउनलोड सीमा</string>
+    <string name="offline_banner_title">आप ऑफ़लाइन हैं</string>
+    <string name="offline_banner_action">डाउनलोड खोलें</string>
+    <string name="settings_backup_restore">लाइब्रेरी बैकअप और रीस्टोर</string>
+    <string name="settings_diagnostics">डायग्नोस्टिक्स और समस्या निवारण</string>
+    <string name="settings_clear_cache">कैश साफ़ करें</string>
+    <string name="settings_clear_history">इतिहास साफ़ करें</string>
+</resources>
