@@ -208,6 +208,14 @@ class LumTvViewModel(
     private val _isTestingAllVegaProviders = MutableStateFlow(false)
     val isTestingAllVegaProviders: StateFlow<Boolean> = _isTestingAllVegaProviders.asStateFlow()
 
+    val vegaTestingProgress: StateFlow<Pair<Int, Int>> =
+        (vegaProviderRepository?.testingProgress ?: flowOf(0 to 0))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = 0 to 0
+            )
+
     private val _popularSearchTerms = MutableStateFlow(catalogRepository.popularSearchHints)
     val popularSearchTerms: StateFlow<List<String>> = _popularSearchTerms.asStateFlow()
 
@@ -1705,17 +1713,43 @@ class LumTvViewModel(
             }
             refreshActiveDetailsAfterEngineSwitch()
             if (enabled) {
-                syncVegaManifest(silent = true)
+                // Sync official manifest & base URLs, then automatically test all Vega providers
+                // so working fast Hindi & Multi-Res providers move to the top of the list immediately.
+                viewModelScope.launch {
+                    runCatching { vegaProviderRepository?.syncManifest() }
+                    testAllVegaProviders(onlyEnabled = false, silentStart = true)
+                }
             }
             val nowVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
             _snackbarEvents.tryEmit(
-                if (nowVegaActive) "Vega active · Nxsha disabled"
+                if (nowVegaActive) "Vega active · Auto-testing & ranking working providers..."
                 else "Nxsha active · Vega disabled"
             )
             if (_searchQuery.value.trim().length >= 2) {
                 performSearch(_searchQuery.value)
             }
         }
+    }
+
+    suspend fun refreshVegaServerLink(
+        media: MediaItem,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        providerId: String,
+        preferredLang: String,
+        preferredQuality: String
+    ): List<PlaybackServer> {
+        val repo = vegaProviderRepository ?: return emptyList()
+        return runCatching {
+            repo.refreshStreamingForProvider(
+                providerId = providerId,
+                media = media,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                preferredAudioLang = preferredLang,
+                preferredQuality = preferredQuality
+            )
+        }.getOrDefault(emptyList())
     }
 
     fun setVegaExpandEnabled(enabled: Boolean) {
@@ -1802,8 +1836,11 @@ class LumTvViewModel(
         viewModelScope.launch {
             vegaProviderRepository?.enableAllCompatibleProviders()
             refreshActiveDetailsAfterEngineSwitch()
-            syncVegaManifest(silent = true)
-            _snackbarEvents.tryEmit("All compatible Vega providers ON · Nxsha disabled")
+            viewModelScope.launch {
+                runCatching { vegaProviderRepository?.syncManifest() }
+                testAllVegaProviders(onlyEnabled = false, silentStart = true)
+            }
+            _snackbarEvents.tryEmit("All compatible Vega providers ON · Auto-testing...")
         }
     }
 
@@ -1819,8 +1856,11 @@ class LumTvViewModel(
         viewModelScope.launch {
             vegaProviderRepository?.enableRecommendedProviders()
             refreshActiveDetailsAfterEngineSwitch()
-            syncVegaManifest(silent = true)
-            _snackbarEvents.tryEmit("Recommended Vega providers ON · Nxsha disabled")
+            viewModelScope.launch {
+                runCatching { vegaProviderRepository?.syncManifest() }
+                testAllVegaProviders(onlyEnabled = false, silentStart = true)
+            }
+            _snackbarEvents.tryEmit("Recommended Hindi & Multi-Res providers ON · Auto-testing...")
         }
     }
 
@@ -1860,12 +1900,14 @@ class LumTvViewModel(
         }
     }
 
-    fun testAllVegaProviders(onlyEnabled: Boolean = false) {
+    fun testAllVegaProviders(onlyEnabled: Boolean = false, silentStart: Boolean = false) {
         val repo = vegaProviderRepository ?: return
         viewModelScope.launch {
             if (_isTestingAllVegaProviders.value) return@launch
             _isTestingAllVegaProviders.value = true
-            _snackbarEvents.tryEmit("Checking Zenda-Cross Vega providers simultaneously...")
+            if (!silentStart) {
+                _snackbarEvents.tryEmit("Checking & ranking Vega providers by speed, Hindi & Multi-Res...")
+            }
             runCatching {
                 repo.testAllProviders(onlyEnabled = onlyEnabled)
             }.onSuccess { results ->
@@ -1873,7 +1915,7 @@ class LumTvViewModel(
                     it.level == com.example.vega.VegaCompatibilityLevel.WORKING ||
                         it.level == com.example.vega.VegaCompatibilityLevel.STREAMING_ONLY
                 }
-                _snackbarEvents.tryEmit("Checked ${results.size} Vega providers: $working working & ready")
+                _snackbarEvents.tryEmit("Auto-tested ${results.size} providers: $working working & ranked first")
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Batch provider check failed")
             }

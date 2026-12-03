@@ -8,12 +8,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import com.example.data.playback.NxshaNetworkConfig
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
@@ -28,10 +31,15 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -60,6 +68,12 @@ class VegaJsRuntime(
             chain.proceed(req)
         }
         .build()
+
+    private val guardedHttp11Client: OkHttpClient by lazy {
+        guardedHttpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
 
     suspend fun executeGetCatalog(
         providerId: String,
@@ -308,11 +322,86 @@ class VegaJsRuntime(
             function("base64Decode") { args ->
                 val input = args.getOrNull(0)?.toString().orEmpty().trim()
                 runCatching {
-                    String(Base64.getDecoder().decode(input), StandardCharsets.UTF_8)
+                    val normalized = input.replace('-', '+').replace('_', '/')
+                    val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+                    String(Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
                 }.getOrDefault("")
+            }
+            function("md5Hex") { args ->
+                val input = args.getOrNull(0)?.toString().orEmpty()
+                hashHex("MD5", input)
+            }
+            function("sha256Hex") { args ->
+                val input = args.getOrNull(0)?.toString().orEmpty()
+                hashHex("SHA-256", input)
+            }
+            function("hmacSha256Hex") { args ->
+                val data = args.getOrNull(0)?.toString().orEmpty()
+                val secret = args.getOrNull(1)?.toString().orEmpty()
+                hmacSha256(data, secret, asBase64 = false)
+            }
+            function("hmacSha256Base64") { args ->
+                val data = args.getOrNull(0)?.toString().orEmpty()
+                val secret = args.getOrNull(1)?.toString().orEmpty()
+                hmacSha256(data, secret, asBase64 = true)
+            }
+            function("aesCbcDecrypt") { args ->
+                val cipherBase64 = args.getOrNull(0)?.toString().orEmpty()
+                val keyStr = args.getOrNull(1)?.toString().orEmpty()
+                val ivStr = args.getOrNull(2)?.toString().orEmpty()
+                aesCbcTransform(cipherBase64, keyStr, ivStr, encrypt = false)
+            }
+            function("aesCbcEncrypt") { args ->
+                val plainText = args.getOrNull(0)?.toString().orEmpty()
+                val keyStr = args.getOrNull(1)?.toString().orEmpty()
+                val ivStr = args.getOrNull(2)?.toString().orEmpty()
+                aesCbcTransform(plainText, keyStr, ivStr, encrypt = true)
             }
         }
     }
+
+    private fun hashHex(algo: String, input: String): String = runCatching {
+        MessageDigest.getInstance(algo)
+            .digest(input.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }.getOrDefault("")
+
+    private fun hmacSha256(data: String, secret: String, asBase64: Boolean): String = runCatching {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
+        val raw = mac.doFinal(data.toByteArray(StandardCharsets.UTF_8))
+        if (asBase64) Base64.getEncoder().encodeToString(raw)
+        else raw.joinToString("") { "%02x".format(it) }
+    }.getOrDefault("")
+
+    private fun aesCbcTransform(input: String, keyStr: String, ivStr: String, encrypt: Boolean): String = runCatching {
+        val rawKey = keyStr.toByteArray(StandardCharsets.UTF_8)
+        val keyLen = when {
+            rawKey.size >= 32 -> 32
+            rawKey.size >= 24 -> 24
+            else -> 16
+        }
+        val keyBytes = ByteArray(keyLen)
+        rawKey.copyInto(keyBytes, 0, 0, minOf(rawKey.size, keyLen))
+        val ivBytes = ByteArray(16)
+        val rawIv = ivStr.toByteArray(StandardCharsets.UTF_8)
+        if (rawIv.isNotEmpty()) {
+            rawIv.copyInto(ivBytes, 0, 0, minOf(rawIv.size, 16))
+        }
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE,
+            SecretKeySpec(keyBytes, "AES"),
+            IvParameterSpec(ivBytes)
+        )
+        if (encrypt) {
+            Base64.getEncoder().encodeToString(cipher.doFinal(input.toByteArray(StandardCharsets.UTF_8)))
+        } else {
+            val normalized = input.trim().replace('-', '+').replace('_', '/')
+            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+            String(cipher.doFinal(Base64.getDecoder().decode(padded)), StandardCharsets.UTF_8)
+        }
+    }.getOrDefault("")
 
     private fun performHttpRequest(
         reqJson: String,
@@ -368,20 +457,38 @@ class VegaJsRuntime(
         } else {
             guardedHttpClient
         }
-        val call = callClient.newCall(builder.build())
+        val builtRequest = builder.build()
+        val call = callClient.newCall(builtRequest)
         if (callId.isNotBlank()) activeCalls[callId] = call
         return try {
-            call.execute().use { resp ->
-                val respBody = readBoundedResponseText(resp.body, maxResponseBytes)
+            var resp = call.execute()
+            // Bounded 1-shot HTTP/1.1 + clean browser header recovery for 403 / 426 / 429 on Castle, MovieBox & Vega hosts
+            if (resp.code in setOf(403, 426, 429) && method == "GET") {
+                val retryReq = builtRequest.newBuilder()
+                    .header("User-Agent", NxshaNetworkConfig.DEFAULT_USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/json,*/*;q=0.9")
+                    .header("Accept-Language", "en-US,en;q=0.9,hi;q=0.8")
+                    .removeHeader("Origin")
+                    .build()
+                val retryResp = runCatching { guardedHttp11Client.newCall(retryReq).execute() }.getOrNull()
+                if (retryResp != null && retryResp.isSuccessful) {
+                    runCatching { resp.close() }
+                    resp = retryResp
+                } else {
+                    runCatching { retryResp?.close() }
+                }
+            }
+            resp.use { finalResp ->
+                val respBody = readBoundedResponseText(finalResp.body, maxResponseBytes)
                 val respHeaders = JSONObject()
-                resp.headers.names().forEach { name ->
-                    respHeaders.put(name.lowercase(), resp.headers[name].orEmpty())
+                finalResp.headers.names().forEach { name ->
+                    respHeaders.put(name.lowercase(), finalResp.headers[name].orEmpty())
                 }
                 JSONObject()
-                    .put("status", resp.code)
-                    .put("statusText", resp.message)
-                    .put("ok", resp.isSuccessful)
-                    .put("url", resp.request.url.toString())
+                    .put("status", finalResp.code)
+                    .put("statusText", finalResp.message)
+                    .put("ok", finalResp.isSuccessful)
+                    .put("url", finalResp.request.url.toString())
                     .put("headers", respHeaders)
                     .put("dataText", respBody)
                     .toString()
@@ -459,6 +566,149 @@ class VegaJsRuntime(
                   return arr;
                 }
               };
+
+              class LumBuffer extends Uint8Array {
+                static from(input, encoding) {
+                  const enc = String(encoding || "utf8").toLowerCase();
+                  if (typeof input === "string") {
+                    if (enc === "base64" || enc === "base64url") {
+                      const decoded = __lumtvBridge.base64Decode(input);
+                      return new LumBuffer(new LumTextEncoder().encode(decoded));
+                    }
+                    if (enc === "hex") {
+                      const clean = input.replace(/[^0-9a-fA-F]/g, "");
+                      const out = new LumBuffer(Math.floor(clean.length / 2));
+                      for (let i = 0; i < out.length; i++) {
+                        out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) & 0xff;
+                      }
+                      return out;
+                    }
+                    return new LumBuffer(new LumTextEncoder().encode(input));
+                  }
+                  if (input instanceof ArrayBuffer) return new LumBuffer(new Uint8Array(input));
+                  if (ArrayBuffer.isView(input)) return new LumBuffer(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+                  if (Array.isArray(input)) return new LumBuffer(input);
+                  return new LumBuffer(0);
+                }
+                static alloc(size, fill) {
+                  const buf = new LumBuffer(Number(size) || 0);
+                  if (fill !== undefined) buf.fill(typeof fill === "number" ? fill : 0);
+                  return buf;
+                }
+                static isBuffer(obj) {
+                  return obj instanceof LumBuffer || obj instanceof Uint8Array;
+                }
+                static concat(list) {
+                  const arrs = (list || []).map((x) => x instanceof Uint8Array ? x : LumBuffer.from(x));
+                  const total = arrs.reduce((sum, a) => sum + a.length, 0);
+                  const out = new LumBuffer(total);
+                  let offset = 0;
+                  for (const a of arrs) { out.set(a, offset); offset += a.length; }
+                  return out;
+                }
+                toString(encoding) {
+                  const enc = String(encoding || "utf8").toLowerCase();
+                  if (enc === "hex") {
+                    let s = "";
+                    for (let i = 0; i < this.length; i++) s += this[i].toString(16).padStart(2, "0");
+                    return s;
+                  }
+                  const text = new LumTextDecoder().decode(this);
+                  if (enc === "base64" || enc === "base64url") {
+                    const b64 = __lumtvBridge.base64Encode(text);
+                    return enc === "base64url" ? b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") : b64;
+                  }
+                  return text;
+                }
+              }
+              globalScope.Buffer = LumBuffer;
+
+              class LumHeaders {
+                constructor(init) {
+                  this._map = {};
+                  if (init instanceof LumHeaders) {
+                    Object.assign(this._map, init._map);
+                  } else if (init && typeof init === "object") {
+                    for (const [k, v] of Object.entries(init)) {
+                      if (v !== undefined && v !== null) this._map[String(k).toLowerCase()] = String(v);
+                    }
+                  }
+                }
+                get(name) { return this._map[String(name || "").toLowerCase()] ?? null; }
+                set(name, val) { this._map[String(name || "").toLowerCase()] = String(val ?? ""); }
+                append(name, val) {
+                  const k = String(name || "").toLowerCase();
+                  this._map[k] = this._map[k] ? (this._map[k] + ", " + String(val ?? "")) : String(val ?? "");
+                }
+                has(name) { return Object.prototype.hasOwnProperty.call(this._map, String(name || "").toLowerCase()); }
+                delete(name) { delete this._map[String(name || "").toLowerCase()]; }
+                entries() { return Object.entries(this._map)[Symbol.iterator](); }
+                forEach(cb) { Object.entries(this._map).forEach(([k, v]) => cb(v, k, this)); }
+                [Symbol.iterator]() { return Object.entries(this._map)[Symbol.iterator](); }
+              }
+              globalScope.Headers = LumHeaders;
+
+              class LumFormData {
+                constructor() { this._entries = []; this._isFormEncoded = true; }
+                append(k, v) { this._entries.push([String(k), String(v ?? "")]); }
+                set(k, v) {
+                  this._entries = this._entries.filter(([key]) => key !== String(k));
+                  this._entries.push([String(k), String(v ?? "")]);
+                }
+                get(k) { const f = this._entries.find(([key]) => key === String(k)); return f ? f[1] : null; }
+                entries() { return this._entries[Symbol.iterator](); }
+                toString() {
+                  return this._entries.map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(v)).join("&");
+                }
+              }
+              globalScope.FormData = LumFormData;
+
+              const cryptoJsShim = {
+                enc: {
+                  Utf8: {
+                    parse: (s) => ({ _raw: String(s ?? ""), toString: () => String(s ?? "") }),
+                    stringify: (w) => (w && w._raw !== undefined ? String(w._raw) : String(w ?? ""))
+                  },
+                  Base64: {
+                    parse: (s) => ({ _raw: __lumtvBridge.base64Decode(String(s ?? "")), toString: () => String(s ?? "") }),
+                    stringify: (w) => __lumtvBridge.base64Encode(w && w._raw !== undefined ? String(w._raw) : String(w ?? ""))
+                  },
+                  Hex: {
+                    parse: (s) => ({ _raw: String(s ?? ""), toString: () => String(s ?? "") }),
+                    stringify: (w) => (w && w._raw !== undefined ? String(w._raw) : String(w ?? ""))
+                  }
+                },
+                mode: { CBC: "CBC", ECB: "ECB" },
+                pad: { Pkcs7: "Pkcs7", ZeroPadding: "ZeroPadding" },
+                MD5: (val) => ({ toString: () => __lumtvBridge.md5Hex(String(val && val._raw !== undefined ? val._raw : val ?? "")) }),
+                SHA256: (val) => ({ toString: () => __lumtvBridge.sha256Hex(String(val && val._raw !== undefined ? val._raw : val ?? "")) }),
+                HmacSHA256: (val, key) => {
+                  const d = String(val && val._raw !== undefined ? val._raw : val ?? "");
+                  const k = String(key && key._raw !== undefined ? key._raw : key ?? "");
+                  return {
+                    toString: (enc) => enc === cryptoJsShim.enc.Base64
+                      ? __lumtvBridge.hmacSha256Base64(d, k)
+                      : __lumtvBridge.hmacSha256Hex(d, k)
+                  };
+                },
+                AES: {
+                  decrypt: (cipher, key, cfg) => {
+                    const c = String(cipher && cipher._raw !== undefined ? cipher._raw : cipher ?? "");
+                    const k = String(key && key._raw !== undefined ? key._raw : key ?? "");
+                    const iv = cfg && cfg.iv ? String(cfg.iv._raw !== undefined ? cfg.iv._raw : cfg.iv) : "";
+                    const plain = __lumtvBridge.aesCbcDecrypt(c, k, iv);
+                    return { _raw: plain, toString: () => plain };
+                  },
+                  encrypt: (plain, key, cfg) => {
+                    const p = String(plain && plain._raw !== undefined ? plain._raw : plain ?? "");
+                    const k = String(key && key._raw !== undefined ? key._raw : key ?? "");
+                    const iv = cfg && cfg.iv ? String(cfg.iv._raw !== undefined ? cfg.iv._raw : cfg.iv) : "";
+                    const enc = __lumtvBridge.aesCbcEncrypt(p, k, iv);
+                    return { _raw: enc, toString: () => enc };
+                  }
+                }
+              };
+              globalScope.CryptoJS = cryptoJsShim;
 
               class LumURLSearchParams {
                 constructor(init) {
@@ -703,12 +953,22 @@ class VegaJsRuntime(
               axios.delete = (url, cfg) => axiosRequest(Object.assign({}, cfg || {}, { url, method: "DELETE" }));
               axios.head = (url, cfg) => axiosRequest(Object.assign({}, cfg || {}, { url, method: "HEAD" }));
               axios.request = (cfg) => axiosRequest(cfg);
+              axios.interceptors = { request: { use: () => 0 }, response: { use: () => 0 } };
               axios.create = (defaults) => {
-                const inst = (cfg, extra) => axiosRequest(Object.assign({}, defaults || {}, typeof cfg === "string" ? Object.assign({ url: cfg }, extra || {}) : (cfg || {})));
-                inst.get = (url, cfg) => axiosRequest(Object.assign({}, defaults || {}, cfg || {}, { url, method: "GET" }));
-                inst.post = (url, data, cfg) => axiosRequest(Object.assign({}, defaults || {}, cfg || {}, { url, data, method: "POST" }));
-                inst.head = (url, cfg) => axiosRequest(Object.assign({}, defaults || {}, cfg || {}, { url, method: "HEAD" }));
-                inst.request = (cfg) => axiosRequest(Object.assign({}, defaults || {}, cfg || {}));
+                const mergeCfg = (cfg) => {
+                  const base = Object.assign({}, defaults || {});
+                  const next = Object.assign({}, base, cfg || {});
+                  next.headers = Object.assign({}, base.headers || {}, (cfg && cfg.headers) || {});
+                  return next;
+                };
+                const inst = (cfg, extra) => axiosRequest(mergeCfg(typeof cfg === "string" ? Object.assign({ url: cfg }, extra || {}) : (cfg || {})));
+                inst.get = (url, cfg) => axiosRequest(mergeCfg(Object.assign({}, cfg || {}, { url, method: "GET" })));
+                inst.post = (url, data, cfg) => axiosRequest(mergeCfg(Object.assign({}, cfg || {}, { url, data, method: "POST" })));
+                inst.put = (url, data, cfg) => axiosRequest(mergeCfg(Object.assign({}, cfg || {}, { url, data, method: "PUT" })));
+                inst.delete = (url, cfg) => axiosRequest(mergeCfg(Object.assign({}, cfg || {}, { url, method: "DELETE" })));
+                inst.head = (url, cfg) => axiosRequest(mergeCfg(Object.assign({}, cfg || {}, { url, method: "HEAD" })));
+                inst.request = (cfg) => axiosRequest(mergeCfg(cfg || {}));
+                inst.interceptors = { request: { use: () => 0 }, response: { use: () => 0 } };
                 return inst;
               };
 
@@ -1072,17 +1332,23 @@ class VegaJsRuntime(
                       label.includes("10Gbps") ||
                       label.includes("Download") ||
                       label.includes("Direct") ||
+                      label.includes("Fast") ||
+                      label.includes("Instant") ||
                       href.includes(".mkv") ||
                       href.includes(".mp4") ||
+                      href.includes(".m3u8") ||
                       href.includes("workers.dev") ||
                       href.includes("r2.dev") ||
                       href.includes("fsl") ||
-                      href.includes("hubcdn")
+                      href.includes("hubcdn") ||
+                      href.includes("fastdl") ||
+                      href.includes("video-downloads") ||
+                      href.includes("gpdl")
                     ) {
                       streamLinks.push({
                         server: label || "HubCloud Direct",
                         link: href,
-                        type: href.includes(".m3u8") ? "m3u8" : "mkv",
+                        type: href.includes(".m3u8") ? "m3u8" : (href.includes(".mp4") ? "mp4" : "mkv"),
                         headers: { Referer: vcloudLink }
                       });
                     }
@@ -1134,14 +1400,18 @@ class VegaJsRuntime(
                       text.includes("Fast") ||
                       text.includes("Direct") ||
                       text.includes("Cloud") ||
+                      text.includes("Download") ||
                       href.includes(".mp4") ||
                       href.includes(".mkv") ||
-                      href.includes("workers.dev")
+                      href.includes(".m3u8") ||
+                      href.includes("workers.dev") ||
+                      href.includes("r2.dev") ||
+                      href.includes("fastdl")
                     ) {
                       streams.push({
                         server: text || "GDFlix",
                         link: href,
-                        type: "mkv",
+                        type: href.includes(".m3u8") ? "m3u8" : (href.includes(".mp4") ? "mp4" : "mkv"),
                         headers: { Referer: link }
                       });
                     }
@@ -1157,6 +1427,23 @@ class VegaJsRuntime(
                   const raw = String(data || "");
                   const directM3u8 = raw.match(/https?:\/\/[^"'\s]+\.m3u8[^"'\s]*/);
                   if (directM3u8 && directM3u8[0]) return directM3u8[0];
+                  const packedMatch = raw.match(/eval\(function\(p,a,c,k,e,[dr]\)\{[\s\S]*?\}\('([\s\S]*?)',\s*(\d+),\s*(\d+),\s*'([\s\S]*?)'\.split\('\|'\)/);
+                  if (packedMatch) {
+                    let p = packedMatch[1];
+                    const a = parseInt(packedMatch[2], 10);
+                    let c = parseInt(packedMatch[3], 10);
+                    const k = packedMatch[4].split("|");
+                    const encodeBase = (num) => (num < a ? "" : encodeBase(Math.floor(num / a))) + ((num % a) > 35 ? String.fromCharCode((num % a) + 29) : (num % a).toString(36));
+                    while (c--) {
+                      if (k[c]) {
+                        p = p.replace(new RegExp("\\b" + encodeBase(c) + "\\b", "g"), k[c]);
+                      }
+                    }
+                    const unpackedM3u8 = p.match(/https?:\/\/[^"'\s]+\.m3u8[^"'\s]*/);
+                    if (unpackedM3u8 && unpackedM3u8[0]) return unpackedM3u8[0];
+                    const unpackedMp4 = p.match(/https?:\/\/[^"'\s]+\.mp4[^"'\s]*/);
+                    if (unpackedMp4 && unpackedMp4[0]) return unpackedMp4[0];
+                  }
                   return "";
                 } catch (err) {
                   return "";
@@ -1190,6 +1477,9 @@ class VegaJsRuntime(
               runner(module, exports, (modName) => {
                 if (modName === "axios") return axios;
                 if (modName === "cheerio") return cheerio;
+                if (modName === "crypto-js" || modName === "crypto") return cryptoJsShim;
+                if (modName === "buffer") return { Buffer: LumBuffer };
+                if (modName === "url") return { URL: LumURL, URLSearchParams: LumURLSearchParams };
                 throw new Error("Unsupported Node module in Vega Android sandbox: " + modName);
               });
 
@@ -1224,11 +1514,14 @@ class VegaJsRuntime(
 
         fun defaultVegaOkHttpClient(): OkHttpClient {
             return OkHttpClient.Builder()
+                .dns(NxshaNetworkConfig.IPV4_FIRST_DNS)
+                .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
                 .cookieJar(InMemoryVegaCookieJar())
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(18, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
                 .build()
         }
 

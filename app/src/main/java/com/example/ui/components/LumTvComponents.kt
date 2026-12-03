@@ -323,21 +323,33 @@ fun HeroFeaturedCarousel(
     heroHeight: Dp = 500.dp,
     modifier: Modifier = Modifier
 ) {
-    if (items.isEmpty()) return
+    val validItems = remember(items) {
+        items.filter {
+            it.backdropUrl.startsWith("http", ignoreCase = true) ||
+                it.posterUrl.startsWith("http", ignoreCase = true)
+        }.ifEmpty { items }
+    }
+    if (validItems.isEmpty()) return
 
-    val pagerState = rememberPagerState(pageCount = { items.size })
+    val pagerState = rememberPagerState(pageCount = { validItems.size })
+    val lineupSignature = remember(validItems) { validItems.joinToString("|") { it.mediaKey } }
 
-    LaunchedEffect(items.size) {
-        if (items.size > 1) {
+    LaunchedEffect(lineupSignature) {
+        if (pagerState.currentPage != 0 && validItems.isNotEmpty()) {
+            pagerState.scrollToPage(0)
+        }
+        if (validItems.size > 1) {
             while (true) {
-                delay(6500L)
-                val next = (pagerState.currentPage + 1) % items.size
-                pagerState.animateScrollToPage(next)
+                delay(6000L)
+                if (!pagerState.isScrollInProgress) {
+                    val next = (pagerState.currentPage + 1) % validItems.size
+                    pagerState.animateScrollToPage(next)
+                }
             }
         }
     }
 
-    val currentHero = items.getOrNull(pagerState.currentPage.coerceIn(0, items.lastIndex)) ?: items.first()
+    val currentHero = validItems.getOrNull(pagerState.currentPage.coerceIn(0, validItems.lastIndex)) ?: validItems.first()
     val targetMoodColor = remember(currentHero.mediaKey, currentHero.genres, currentHero.mediaType) {
         val g = currentHero.genres.joinToString(" ").lowercase()
         when {
@@ -366,7 +378,7 @@ fun HeroFeaturedCarousel(
             state = pagerState,
             modifier = Modifier.fillMaxSize()
         ) { page ->
-            val media = items[page]
+            val media = validItems[page]
             val heroTransitionKey = "poster_hero_${media.mediaKey}"
             val saved = isSaved(media.mediaKey)
             val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
@@ -680,7 +692,7 @@ fun HeroFeaturedCarousel(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        repeat(items.size) { index ->
+                        repeat(validItems.size) { index ->
                             val isActive = index == pagerState.currentPage
                             val barWidth by animateDpAsState(
                                 targetValue = if (isActive) 26.dp else 10.dp,

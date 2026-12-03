@@ -71,12 +71,16 @@ import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.vega.VegaCompatibilityLevel
+import com.example.vega.VegaProviderProfileRegistry
 import com.example.vega.VegaProviderRuntimeStatus
 import com.example.vega.VegaProviderUiState
 
 enum class ProviderFilterChip(val label: String) {
     ALL("All"),
     WORKING("Working"),
+    HINDI("Hindi"),
+    MULTI_RES("Multi-Res"),
+    ANIME("Anime"),
     STREAMING("Streaming"),
     DOWNLOADING("Downloading")
 }
@@ -89,6 +93,7 @@ fun ManageProvidersScreen(
     isSyncingManifest: Boolean = false,
     testingProviderId: String? = null,
     isTestingAll: Boolean = false,
+    testingProgress: Pair<Int, Int> = 0 to 0,
     vegaExpandEnabled: Boolean = false,
     onSelectNxshaEngine: () -> Unit = {},
     onToggleVegaMaster: (Boolean) -> Unit = {},
@@ -117,7 +122,7 @@ fun ManageProvidersScreen(
 
     val (healthyPool, unavailablePool) = remember(compatibleProviders, runtimeHealth) {
         val now = System.currentTimeMillis()
-        compatibleProviders.partition { item ->
+        val (healthy, unavailable) = compatibleProviders.partition { item ->
             val rt = runtimeHealth[item.manifest.value.lowercase()]
                 ?: runtimeHealth[item.manifest.value]
             val coolingDown = rt?.isCoolingDown(now) == true
@@ -125,11 +130,25 @@ fun ManageProvidersScreen(
                 item.compatibility.level == VegaCompatibilityLevel.DISABLED_UPSTREAM
             !coolingDown && !compBroken
         }
+        // Keep working & fastest Hindi + Multi-Res + Download providers strictly at the top
+        val rankedHealthy = healthy.sortedWith(
+            compareBy<VegaProviderUiState> {
+                when (it.compatibility.level) {
+                    VegaCompatibilityLevel.WORKING -> 0
+                    VegaCompatibilityLevel.STREAMING_ONLY -> 1
+                    VegaCompatibilityLevel.UNCHECKED -> 2
+                    VegaCompatibilityLevel.LIMITED -> 3
+                    else -> 4
+                }
+            }.thenByDescending { it.compatibility.compositeScore }
+        )
+        rankedHealthy to unavailable
     }
 
     val filteredHealthy = remember(healthyPool, searchQuery, activeFilter) {
         val q = searchQuery.trim()
         healthyPool.filter { item ->
+            val profile = VegaProviderProfileRegistry.profileFor(item.manifest.value)
             val matchesQuery = q.isBlank() ||
                 item.manifest.displayName.contains(q, ignoreCase = true) ||
                 item.manifest.value.contains(q, ignoreCase = true)
@@ -137,6 +156,9 @@ fun ManageProvidersScreen(
                 ProviderFilterChip.ALL -> true
                 ProviderFilterChip.WORKING -> item.compatibility.level == VegaCompatibilityLevel.WORKING ||
                     item.compatibility.level == VegaCompatibilityLevel.STREAMING_ONLY
+                ProviderFilterChip.HINDI -> item.compatibility.supportsHindi || profile.supportsHindi
+                ProviderFilterChip.MULTI_RES -> item.compatibility.supportsMultiRes || profile.supportsMultiRes
+                ProviderFilterChip.ANIME -> profile.categories.any { it.equals("Anime", ignoreCase = true) }
                 ProviderFilterChip.STREAMING -> item.switchState.streamingEnabled
                 ProviderFilterChip.DOWNLOADING -> item.switchState.downloadingEnabled
             }
@@ -431,6 +453,44 @@ fun ManageProvidersScreen(
             }
         }
 
+        if (isTestingAll) {
+            Spacer(modifier = Modifier.height(8.dp))
+            val (doneCount, totalCount) = testingProgress
+            val progressText = if (totalCount > 0) {
+                "Auto-testing providers ($doneCount/$totalCount) · Ranking working Hindi & Multi-Res sources first..."
+            } else {
+                "Auto-testing providers · Ranking working Hindi & Multi-Res sources first..."
+            }
+            Surface(
+                color = LumGold.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, LumGold.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("manage_providers_autotest_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = LumGold,
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        text = progressText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = LumYellow,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
 
         LazyColumn(
@@ -597,11 +657,21 @@ private fun ManageProviderRowCard(
     val comp = item.compatibility
     val isActive = sw.isEnabled
 
+    val profile = remember(entry.value) { VegaProviderProfileRegistry.profileFor(entry.value) }
     val (badgeColor, badgeLabel) = when (comp.level) {
-        VegaCompatibilityLevel.WORKING -> SuccessGreen to "Working"
-        VegaCompatibilityLevel.STREAMING_ONLY -> LumYellow to "Stream Only"
+        VegaCompatibilityLevel.WORKING -> SuccessGreen to if (comp.latencyMs > 0L) "Working · ${comp.latencyMs}ms" else "Working"
+        VegaCompatibilityLevel.STREAMING_ONLY -> LumYellow to if (comp.latencyMs > 0L) "Stream · ${comp.latencyMs}ms" else "Stream Only"
         VegaCompatibilityLevel.LIMITED -> LumAmber to "Retryable"
         else -> TextSecondary to "Ready"
+    }
+    val hasHindi = comp.supportsHindi || profile.supportsHindi
+    val hasMultiRes = comp.supportsMultiRes || profile.supportsMultiRes
+    val hasDownloads = comp.supportsDownloads && profile.supportsDownloads &&
+        comp.level != VegaCompatibilityLevel.STREAMING_ONLY
+    val categorySummary = remember(profile.categories) {
+        listOf("Movies", "Series", "Anime").filter { c ->
+            profile.categories.any { it.equals(c, ignoreCase = true) }
+        }.joinToString(" · ")
     }
 
     Surface(
@@ -616,34 +686,45 @@ private fun ManageProviderRowCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = entry.displayName,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Surface(
-                        color = badgeColor.copy(alpha = 0.16f),
-                        shape = CircleShape
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = badgeLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            text = entry.displayName,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            color = badgeColor.copy(alpha = 0.16f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = badgeColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (categorySummary.isNotBlank()) {
+                        Text(
+                            text = categorySummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
                         )
                     }
                 }
@@ -655,13 +736,65 @@ private fun ManageProviderRowCard(
                     border = BorderStroke(1.dp, SubtleBorder),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 34.dp)
+                        .defaultMinSize(minHeight = 36.dp)
                         .testTag("manage_provider_test_${entry.value}")
                 ) {
                     if (isTesting) {
                         CircularProgressIndicator(modifier = Modifier.size(12.dp), color = LumGold, strokeWidth = 2.dp)
                     } else {
                         Text("Test", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
+                    }
+                }
+            }
+
+            // Capability pills (Hindi · Multi-Res · Stream + DL)
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (hasHindi) {
+                    item(key = "hindi_${entry.value}") {
+                        Surface(
+                            color = LumGold.copy(alpha = 0.15f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = "Hindi Audio",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = LumYellow,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                if (hasMultiRes) {
+                    item(key = "res_${entry.value}") {
+                        Surface(
+                            color = DeepSurface,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, SubtleBorder)
+                        ) {
+                            Text(
+                                text = "Multi-Res HD+",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                if (hasDownloads) {
+                    item(key = "dl_${entry.value}") {
+                        Surface(
+                            color = SuccessGreen.copy(alpha = 0.14f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = "Stream + DL",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = SuccessGreen,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }

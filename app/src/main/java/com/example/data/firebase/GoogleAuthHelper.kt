@@ -179,6 +179,14 @@ fun onGoogleSignInClicked(
             } catch (cancel: GetCredentialCancellationException) {
                 throw cancel
             } catch (primaryErr: GetCredentialException) {
+                val errText = primaryErr.message.orEmpty()
+                val isConfigOrNetworkError = errText.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+                    errText.contains("10:", ignoreCase = false) ||
+                    errText.contains("SHA-1", ignoreCase = true) ||
+                    errText.contains("network", ignoreCase = true)
+                if (isConfigOrNetworkError) {
+                    throw primaryErr
+                }
                 Log.w(AUTH_TAG, "GetSignInWithGoogleOption fell back to GetGoogleIdOption: ${primaryErr.type}")
                 val googleIdOption = GetGoogleIdOption.Builder()
                     .setFilterByAuthorizedAccounts(false)
@@ -214,7 +222,7 @@ fun onGoogleSignInClicked(
         } catch (e: CancellationException) {
             throw e
         } catch (e: GetCredentialCancellationException) {
-            Log.i(AUTH_TAG, "Google Sign-In cancelled by user")
+            Log.w(AUTH_TAG, "Google Sign-In cancelled by user")
             onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.w(AUTH_TAG, "No Google credentials available on device", e)

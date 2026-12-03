@@ -314,6 +314,12 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
                         .put("level", comp.level.name)
                         .put("note", comp.note)
                         .put("lastCheckedAtMs", comp.lastCheckedAtMs)
+                        .put("latencyMs", comp.latencyMs)
+                        .put("supportsHindi", comp.supportsHindi)
+                        .put("supportsMultiRes", comp.supportsMultiRes)
+                        .put("supportsDownloads", comp.supportsDownloads)
+                        .put("probeResultCount", comp.probeResultCount)
+                        .put("compositeScore", comp.compositeScore)
                 )
             }
             return obj.toString()
@@ -331,11 +337,23 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
                     val level = VegaCompatibilityLevel.entries.firstOrNull {
                         it.name == item.optString("level")
                     } ?: VegaCompatibilityLevel.UNCHECKED
-                    out[id] = VegaProviderCompatibility(
+                    val profile = VegaProviderProfileRegistry.profileFor(id)
+                    val base = VegaProviderCompatibility(
                         level = level,
                         note = item.optString("note", ""),
-                        lastCheckedAtMs = item.optLong("lastCheckedAtMs", 0L)
+                        lastCheckedAtMs = item.optLong("lastCheckedAtMs", 0L),
+                        latencyMs = item.optLong("latencyMs", 0L),
+                        supportsHindi = item.optBoolean("supportsHindi", profile.supportsHindi),
+                        supportsMultiRes = item.optBoolean("supportsMultiRes", profile.supportsMultiRes),
+                        supportsDownloads = item.optBoolean("supportsDownloads", profile.supportsDownloads),
+                        probeResultCount = item.optInt("probeResultCount", 0),
+                        compositeScore = item.optInt("compositeScore", 0)
                     )
+                    out[id] = if (base.compositeScore > 0) {
+                        base
+                    } else {
+                        base.copy(compositeScore = VegaProviderProfileRegistry.computeCompositeScore(id, base))
+                    }
                 }
                 out
             }.getOrDefault(emptyMap())

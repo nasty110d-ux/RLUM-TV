@@ -367,16 +367,25 @@ class DownloadWorker(
                 onProgressReport?.invoke(entity.bytesDownloaded, entity.totalBytes, entity.progressPercent, 0L)
 
                 while (currentCandidate != null && attempts < MAX_CANDIDATE_ATTEMPTS) {
-                    val cand = currentCandidate
+                    val rawCand = currentCandidate
                     // Strict Vega-Only Enforcement: NEVER execute downloads through Nxsha
-                    if (cand.providerRepoId.equals("nxsha", ignoreCase = true) ||
-                        cand.downloadUrl.contains("nxsha.space/embed/", ignoreCase = true)
+                    if (rawCand.providerRepoId.equals("nxsha", ignoreCase = true) ||
+                        rawCand.downloadUrl.contains("nxsha.space/embed/", ignoreCase = true)
                     ) {
                         lastFailure = IOException("Nxsha cannot be used for offline downloads. Enable a Vega provider.")
                         currentCandidate = dequeueNextHealthyCandidate(queuedFallbacks, triedUrls)
                         didTryRefreshForCurrent = false
                         continue
                     }
+
+                    // Enrich headers with provider-aware Referer/Origin/User-Agent (Castle TV, MovieBox Web, HubCloud, etc.)
+                    val cand = rawCand.copy(
+                        headers = com.example.vega.VegaProviderProfileRegistry.mergeProviderHeaders(
+                            providerId = rawCand.providerRepoId,
+                            streamUrl = rawCand.downloadUrl,
+                            existingHeaders = rawCand.headers
+                        )
+                    )
 
                     triedUrls.add(cand.downloadUrl)
                     attempts++
@@ -656,7 +665,7 @@ class DownloadWorker(
                 var downloaded = if (isPartial) existingOffset else 0L
                 var lastReportMs = System.currentTimeMillis()
                 var bytesSinceReport = 0L
-                val buffer = ByteArray(32 * 1024)
+                val buffer = ByteArray(64 * 1024)
                 var checkedMagicBytes = isPartial && existingOffset > 0L
 
                 try {

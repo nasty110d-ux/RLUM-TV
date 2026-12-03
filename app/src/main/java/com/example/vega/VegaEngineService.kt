@@ -188,11 +188,17 @@ class VegaEngineService(
             releaseTitle = releaseTitle
         ).getOrElse { return Result.failure(it) }
 
+        val screened = screenAndDemotePreviewStreams(
+            providerId = providerEntry.value,
+            streams = extracted,
+            isMovie = !mediaType.equals("series", ignoreCase = true) && !mediaType.equals("tv", ignoreCase = true)
+        )
+
         return Result.success(
             buildResolvedBundle(
                 providerEntry = providerEntry,
                 mode = mode,
-                extracted = extracted,
+                extracted = screened,
                 releaseAudio = releaseAudio,
                 preferredQuality = preferredQuality,
                 alsoBuildDownloads = switchState.downloadingEnabled
@@ -343,10 +349,16 @@ class VegaEngineService(
                         )
                         extractedResult.fold(
                             onSuccess = { extracted ->
+                                val isMovie = !meta.type.equals("series", ignoreCase = true) && !meta.type.equals("tv", ignoreCase = true)
+                                val screened = screenAndDemotePreviewStreams(
+                                    providerId = providerEntry.value,
+                                    streams = extracted,
+                                    isMovie = isMovie
+                                )
                                 buildResolvedBundle(
                                     providerEntry = providerEntry,
                                     mode = mode,
-                                    extracted = extracted,
+                                    extracted = screened,
                                     releaseAudio = releaseAudio,
                                     preferredQuality = preferredQuality,
                                     contextResolutionHint = task.resolutionHint,
@@ -428,6 +440,62 @@ class VegaEngineService(
                 rejectedNotes = mergedRejected
             )
         )
+    }
+
+    private suspend fun screenAndDemotePreviewStreams(
+        providerId: String,
+        streams: List<VegaStream>,
+        isMovie: Boolean
+    ): List<VegaStream> {
+        if (streams.isEmpty()) return streams
+        val profile = VegaProviderProfileRegistry.profileFor(providerId)
+        val nonPreview = mutableListOf<VegaStream>()
+        val previewOnly = mutableListOf<VegaStream>()
+
+        for (stream in streams) {
+            if (isMovie && VegaProviderProfileRegistry.isLikelyPreviewOrTrailerStream(stream)) {
+                previewOnly.add(stream)
+                continue
+            }
+            // For preview-prone providers (e.g., Castle TV on full movies), quickly inspect HLS media playlist
+            // duration when available so 10-minute preview clips are separated from full-length streams.
+            if (isMovie && profile.mayReturnPreviewClips &&
+                (stream.normalizedType in setOf("m3u8", "hls") || stream.link.lowercase(Locale.US).contains(".m3u8"))
+            ) {
+                val hlsSec = probeHlsPlaylistDurationSeconds(providerId, stream)
+                if (hlsSec != null && hlsSec in 180.0..840.0) {
+                    previewOnly.add(
+                        stream.copy(
+                            server = "${stream.server} (Preview Clip)",
+                            nonDownloadableServer = true
+                        )
+                    )
+                    continue
+                }
+            }
+            nonPreview.add(stream)
+        }
+        return if (nonPreview.isNotEmpty()) nonPreview else previewOnly
+    }
+
+    private suspend fun probeHlsPlaylistDurationSeconds(
+        providerId: String,
+        stream: VegaStream
+    ): Double? = withContext(Dispatchers.IO) {
+        runCatching {
+            val headers = VegaProviderProfileRegistry.mergeProviderHeaders(providerId, stream.link, stream.headers)
+            val reqBuilder = Request.Builder().url(stream.link)
+            headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+            val probeClient = httpClient.newBuilder()
+                .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            probeClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val bodyText = VegaJsRuntime.readBoundedResponseText(resp.body, 512L * 1024L)
+                VegaProviderProfileRegistry.estimateHlsDurationSeconds(bodyText)
+            }
+        }.getOrNull()
     }
 
     private fun buildResolvedBundle(
@@ -523,6 +591,12 @@ class VegaEngineService(
                 else -> listOf(effectiveResCode)
             }
 
+            val enrichedHeaders = VegaProviderProfileRegistry.mergeProviderHeaders(
+                providerId = providerEntry.value,
+                streamUrl = stream.link,
+                existingHeaders = stream.headers
+            )
+
             if (mode == VegaUsageMode.STREAMING) {
                 val badgeParts = listOfNotNull(
                     resLabel.takeIf { it.isNotBlank() },
@@ -546,7 +620,7 @@ class VegaEngineService(
                         supportedSubtitles = stream.subtitles.map { it.language }.distinct(),
                         availableQualities = streamQualities,
                         subtitleUrl = stream.subtitles.firstOrNull()?.uri,
-                        headers = stream.headers,
+                        headers = enrichedHeaders,
                         statusNote = null,
                         isPrimaryMirror = idx == 0,
                         supportsDownload = stream.isDownloadableByWorkManager
@@ -595,7 +669,7 @@ class VegaEngineService(
                         mimeType = mime,
                         isAuthorizedDirect = true,
                         isNxshaInPlayerDownload = false,
-                        headers = stream.headers
+                        headers = enrichedHeaders
                     )
                 )
             }
@@ -642,9 +716,9 @@ class VegaEngineService(
         }
 
         private val INDIAN_DUB_PROVIDER_IDS = setOf(
-            "moviesmod", "moviesdrive", "hdhub4u", "vegamovies", "vmovies",
-            "bollyflix", "uhdmovies", "luxmovies", "filmyfly", "worldfree4u",
-            "topmovies", "vega", "katmoviehd", "mkvcinemas", "extramovies"
+            "moviesmod", "moviesdrive", "hdhub4u", "4khdhub", "vegamovies", "vmovies",
+            "bollyflix", "uhdmovies", "luxmovies", "cinemaluxe", "filmyfly", "worldfree4u",
+            "topmovies", "vega", "katmoviehd", "mkvcinemas", "extramovies", "castle", "movieboxweb"
         )
 
         /**
@@ -773,9 +847,9 @@ class VegaEngineService(
             return when {
                 Regex("""\b(2160p?|4k|uhd)\b""").containsMatchIn(clean) || clean.contains("2160") -> "2160p"
                 Regex("""\b(1440p?|2k|qhd)\b""").containsMatchIn(clean) || clean.contains("1440") -> "1440p"
-                Regex("""\b1080p?\b""").containsMatchIn(clean) || clean.contains("1080p") || clean.contains("_1080") -> "1080p"
-                Regex("""\b720p?\b""").containsMatchIn(clean) || clean.contains("720p") || clean.contains("_720") -> "720p"
-                Regex("""\b480p?\b""").containsMatchIn(clean) || clean.contains("480p") || clean.contains("_480") -> "480p"
+                Regex("""\b(1080p?|fhd|full\s*hd)\b""").containsMatchIn(clean) || clean.contains("1080p") || clean.contains("_1080") -> "1080p"
+                Regex("""\b(720p?|hd\s*720)\b""").containsMatchIn(clean) || clean.contains("720p") || clean.contains("_720") -> "720p"
+                Regex("""\b(480p?|sd\s*480)\b""").containsMatchIn(clean) || clean.contains("480p") || clean.contains("_480") -> "480p"
                 Regex("""\b360p?\b""").containsMatchIn(clean) || clean.contains("360p") || clean.contains("_360") -> "360p"
                 else -> null
             }

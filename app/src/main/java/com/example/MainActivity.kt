@@ -521,6 +521,7 @@ private fun LumTvMainScaffold(
     val isSyncingVegaManifest by viewModel.isSyncingVegaManifest.collectAsStateWithLifecycle()
     val testingVegaProviderId by viewModel.testingVegaProviderId.collectAsStateWithLifecycle()
     val isTestingAllVegaProviders by viewModel.isTestingAllVegaProviders.collectAsStateWithLifecycle()
+    val vegaTestingProgress by viewModel.vegaTestingProgress.collectAsStateWithLifecycle()
     val vegaRuntimeHealth by viewModel.vegaRuntimeHealth.collectAsStateWithLifecycle()
     val unavailableVegaProviders by viewModel.unavailableVegaProviders.collectAsStateWithLifecycle()
     val vegaExpandEnabled by viewModel.vegaExpandEnabled.collectAsStateWithLifecycle()
@@ -730,6 +731,7 @@ private fun LumTvMainScaffold(
                             isSyncingManifest = isSyncingVegaManifest,
                             testingProviderId = testingVegaProviderId,
                             isTestingAll = isTestingAllVegaProviders,
+                            testingProgress = vegaTestingProgress,
                             vegaExpandEnabled = vegaExpandEnabled,
                             onSelectNxshaEngine = { viewModel.setNxshaEngineEnabled(true) },
                             onToggleVegaMaster = { viewModel.setVegaMasterEnabled(it) },
@@ -1145,6 +1147,16 @@ private fun LumTvMainScaffold(
                         preferredSub = sub,
                         preferredQuality = quality,
                         serverPriority = priority
+                    )
+                },
+                onRefreshServerLink = { req, providerId, lang, quality ->
+                    viewModel.refreshVegaServerLink(
+                        media = req.media,
+                        seasonNumber = req.seasonNumber,
+                        episodeNumber = req.episodeNumber,
+                        providerId = providerId,
+                        preferredLang = lang,
+                        preferredQuality = quality ?: preferences.preferredStreamQuality
                     )
                 },
                 onProgressUpdate = { req, posMs, durMs, serverName ->

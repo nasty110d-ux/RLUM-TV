@@ -15,6 +15,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
@@ -26,6 +29,7 @@ import okhttp3.Request
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * High-level repository managing the Zenda-Cross Vega provider ecosystem inside LUMTV.
@@ -71,39 +75,78 @@ class VegaProviderRepository(
     private val providerSemaphore = Semaphore(6)
     private val vegaActiveAtomic = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    private val _testingProgress = MutableStateFlow(0 to 0)
+    val testingProgress: StateFlow<Pair<Int, Int>> = _testingProgress.asStateFlow()
+
     val vegaMasterEnabled: Flow<Boolean> = preferences.vegaMasterEnabled
     val vegaExpandEnabled: Flow<Boolean> = preferences.vegaExpandEnabled
-    val runtimeHealth: kotlinx.coroutines.flow.StateFlow<Map<String, VegaProviderRuntimeStatus>> =
+    val runtimeHealth: StateFlow<Map<String, VegaProviderRuntimeStatus>> =
         healthTracker.runtimeHealthFlow
 
     /**
      * Reactive list of all Vega providers combining manifest entries, per-provider
-     * Streaming/Downloading dual switches, compatibility badges, and custom base URLs.
+     * Streaming/Downloading dual switches, live compatibility/latency metrics, and custom base URLs.
+     * Automatically surfaces Working, fastest, Hindi + Multi-Res + Download-ready providers first.
      */
     val providerUiStates: Flow<List<VegaProviderUiState>> = combine(
         preferences.cachedManifest,
         preferences.providerSwitches,
         preferences.compatibilityMap,
-        preferences.baseUrls
-    ) { cachedEntries, switches, compMap, urls ->
+        preferences.baseUrls,
+        healthTracker.runtimeHealthFlow
+    ) { cachedEntries, switches, compMap, urls, runtimeMap ->
         val effectiveEntries = cachedEntries.ifEmpty { DEFAULT_SEED_MANIFEST }
+        val now = System.currentTimeMillis()
         effectiveEntries.map { entry ->
             val sw = switches[entry.value] ?: VegaProviderSwitchState(providerId = entry.value)
-            val comp = when {
+            val profile = VegaProviderProfileRegistry.profileFor(entry.value)
+            val baseComp = when {
                 entry.disabled -> VegaProviderCompatibility(
                     level = VegaCompatibilityLevel.DISABLED_UPSTREAM,
-                    note = "Disabled upstream in official Zenda-Cross manifest"
+                    note = "Disabled upstream in official Zenda-Cross manifest",
+                    supportsHindi = false,
+                    supportsMultiRes = false,
+                    supportsDownloads = false,
+                    compositeScore = 0
                 )
                 compMap.containsKey(entry.value) -> compMap.getValue(entry.value)
                 else -> defaultCompatibilityFor(entry)
             }
+            val rt = runtimeMap[entry.value.lowercase(Locale.US)] ?: runtimeMap[entry.value]
+            val coolingDown = rt?.isCoolingDown(now) == true
+            val hydratedComp = baseComp.copy(
+                supportsHindi = baseComp.supportsHindi || profile.supportsHindi,
+                supportsMultiRes = baseComp.supportsMultiRes || profile.supportsMultiRes,
+                supportsDownloads = baseComp.supportsDownloads && profile.supportsDownloads &&
+                    baseComp.level != VegaCompatibilityLevel.STREAMING_ONLY,
+                compositeScore = VegaProviderProfileRegistry.computeCompositeScore(
+                    providerId = entry.value,
+                    compatibility = baseComp,
+                    isCoolingDown = coolingDown
+                )
+            )
             VegaProviderUiState(
                 manifest = entry,
                 switchState = sw,
-                compatibility = comp,
+                compatibility = hydratedComp,
                 customBaseUrl = urls[entry.value].orEmpty()
             )
-        }
+        }.sortedWith(
+            compareBy<VegaProviderUiState> { it.manifest.disabled }
+                .thenBy { state ->
+                    when (state.compatibility.level) {
+                        VegaCompatibilityLevel.WORKING -> 0
+                        VegaCompatibilityLevel.STREAMING_ONLY -> 1
+                        VegaCompatibilityLevel.UNCHECKED -> 2
+                        VegaCompatibilityLevel.LIMITED -> 3
+                        VegaCompatibilityLevel.UNAVAILABLE -> 4
+                        VegaCompatibilityLevel.DISABLED_UPSTREAM -> 5
+                    }
+                }
+                .thenByDescending { it.compatibility.compositeScore }
+                .thenBy { providerExecutionPriority(it.manifest.value) }
+                .thenBy { it.manifest.displayName.lowercase(Locale.US) }
+        )
     }
 
     /**
@@ -859,8 +902,9 @@ class VegaProviderRepository(
     }
 
     /**
-     * Verifies a specific Vega provider's script bundle and QuickJS compatibility,
-     * saving the resulting [VegaProviderCompatibility] badge in DataStore.
+     * Verifies a specific Vega provider's script bundle, QuickJS compatibility, live latency,
+     * Hindi/Multi-Res/Download capabilities, and fallback domains, saving the resulting
+     * ranked [VegaProviderCompatibility] metrics in DataStore.
      */
     suspend fun testProviderCompatibility(
         providerId: String
@@ -869,12 +913,17 @@ class VegaProviderRepository(
         val manifest = getEffectiveManifestOnce()
         val entry = manifest.firstOrNull { it.value == cleanId }
             ?: return@withContext Result.failure(IllegalArgumentException("Unknown Vega provider: $cleanId"))
+        val profile = VegaProviderProfileRegistry.profileFor(cleanId)
 
         if (entry.disabled) {
             val disabledComp = VegaProviderCompatibility(
                 level = VegaCompatibilityLevel.DISABLED_UPSTREAM,
                 note = "Disabled upstream in official repository",
-                lastCheckedAtMs = System.currentTimeMillis()
+                lastCheckedAtMs = System.currentTimeMillis(),
+                supportsHindi = false,
+                supportsMultiRes = false,
+                supportsDownloads = false,
+                compositeScore = 0
             )
             preferences.saveCompatibility(cleanId, disabledComp)
             return@withContext Result.success(disabledComp)
@@ -885,35 +934,92 @@ class VegaProviderRepository(
             val unavailable = VegaProviderCompatibility(
                 level = VegaCompatibilityLevel.UNAVAILABLE,
                 note = "Script fetch failed: ${err.message?.take(60) ?: "network error"}",
-                lastCheckedAtMs = System.currentTimeMillis()
+                lastCheckedAtMs = System.currentTimeMillis(),
+                supportsHindi = profile.supportsHindi,
+                supportsMultiRes = profile.supportsMultiRes,
+                supportsDownloads = profile.supportsDownloads,
+                compositeScore = 0
             )
             preferences.saveCompatibility(cleanId, unavailable)
+            healthTracker.recordProviderFailure(cleanId, httpStatusCode = null, reason = unavailable.note)
             return@withContext Result.success(unavailable)
         }
 
-        val probeResult = runCatching {
-            withTimeoutOrNull(14_000L) {
-                jsRuntime.executeGetSearchPosts(
-                    providerId = entry.value,
-                    scriptSource = script,
-                    searchQuery = "Stranger Things",
-                    page = 1
-                )
-            }
-        }.getOrNull()
+        val probeQueries = when {
+            cleanId in ANIME_ONLY_PROVIDERS -> listOf("Naruto", "One Piece")
+            profile.supportsHindi -> listOf("Stranger Things", "Pushpa")
+            else -> listOf("Stranger Things", "Avengers")
+        }
 
-        val compatibility = when {
+        suspend fun runProbe(query: String): Pair<Result<List<VegaPost>>?, Long> {
+            val started = System.currentTimeMillis()
+            val res = runCatching {
+                withTimeoutOrNull(12_000L) {
+                    jsRuntime.executeGetSearchPosts(
+                        providerId = entry.value,
+                        scriptSource = script,
+                        searchQuery = query,
+                        page = 1
+                    )
+                }
+            }.getOrNull()
+            val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            return res to elapsed
+        }
+
+        var (probeResult, measuredLatencyMs) = runProbe(probeQueries.first())
+
+        // If primary probe returned 0 results (e.g. Bollywood-only index) try the secondary query
+        if (probeResult != null && probeResult.isSuccess && probeResult.getOrNull().isNullOrEmpty() && probeQueries.size > 1) {
+            val (secondRes, secondLatency) = runProbe(probeQueries[1])
+            if (secondRes != null && secondRes.isSuccess && !secondRes.getOrNull().isNullOrEmpty()) {
+                probeResult = secondRes
+                measuredLatencyMs = secondLatency
+            }
+        }
+
+        // If upstream domain returned 403/503/network error, try known fallback mirrors for this provider
+        if ((probeResult == null || probeResult.isFailure) && profile.fallbackDomains.size > 1) {
+            val currentBase = preferences.getBaseUrl(cleanId).trimEnd('/')
+            for (mirror in profile.fallbackDomains) {
+                val cleanMirror = mirror.trimEnd('/')
+                if (cleanMirror.equals(currentBase, ignoreCase = true)) continue
+                runCatching { preferences.saveBaseUrls(mapOf(cleanId to cleanMirror)) }
+                val (mirrorRes, mirrorLatency) = runProbe(probeQueries.first())
+                if (mirrorRes != null && mirrorRes.isSuccess) {
+                    probeResult = mirrorRes
+                    measuredLatencyMs = mirrorLatency
+                    break
+                }
+            }
+        }
+
+        val isStreamOnly = entry.value in STREAM_ONLY_PROVIDERS || !profile.supportsDownloads
+        val posts = probeResult?.getOrNull().orEmpty()
+        val combinedTitles = posts.joinToString(" ") { it.title }
+        val detectedHindi = profile.supportsHindi ||
+            VegaEngineService.classifyReleaseAudio(combinedTitles).code == "hi"
+        val detectedMultiRes = profile.supportsMultiRes ||
+            Regex("""\b(480p|720p|1080p|2160p|4k|hd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combinedTitles)
+
+        val baseComp = when {
             probeResult != null && probeResult.isSuccess -> {
-                val count = probeResult.getOrNull()?.size ?: 0
-                val isStreamOnly = entry.value in STREAM_ONLY_PROVIDERS
+                val count = posts.size
+                val level = if (isStreamOnly) VegaCompatibilityLevel.STREAMING_ONLY else VegaCompatibilityLevel.WORKING
+                val note = if (count > 0) {
+                    "Verified ($count results · ${measuredLatencyMs}ms)"
+                } else {
+                    "QuickJS verified (${measuredLatencyMs}ms · 0 probe matches)"
+                }
                 VegaProviderCompatibility(
-                    level = if (isStreamOnly) VegaCompatibilityLevel.STREAMING_ONLY else VegaCompatibilityLevel.WORKING,
-                    note = if (count > 0) {
-                        "Verified in QuickJS ($count search results)"
-                    } else {
-                        "QuickJS module verified (0 results for probe)"
-                    },
-                    lastCheckedAtMs = System.currentTimeMillis()
+                    level = level,
+                    note = note,
+                    lastCheckedAtMs = System.currentTimeMillis(),
+                    latencyMs = measuredLatencyMs,
+                    supportsHindi = detectedHindi,
+                    supportsMultiRes = detectedMultiRes,
+                    supportsDownloads = !isStreamOnly,
+                    probeResultCount = count
                 )
             }
             probeResult != null && probeResult.isFailure -> {
@@ -926,17 +1032,35 @@ class VegaProviderRepository(
                 VegaProviderCompatibility(
                     level = VegaCompatibilityLevel.LIMITED,
                     note = note,
-                    lastCheckedAtMs = System.currentTimeMillis()
+                    lastCheckedAtMs = System.currentTimeMillis(),
+                    latencyMs = measuredLatencyMs,
+                    supportsHindi = profile.supportsHindi,
+                    supportsMultiRes = profile.supportsMultiRes,
+                    supportsDownloads = !isStreamOnly,
+                    probeResultCount = 0
                 )
             }
             else -> {
                 VegaProviderCompatibility(
                     level = VegaCompatibilityLevel.LIMITED,
                     note = "QuickJS bundle loaded (upstream probe timed out)",
-                    lastCheckedAtMs = System.currentTimeMillis()
+                    lastCheckedAtMs = System.currentTimeMillis(),
+                    latencyMs = measuredLatencyMs,
+                    supportsHindi = profile.supportsHindi,
+                    supportsMultiRes = profile.supportsMultiRes,
+                    supportsDownloads = !isStreamOnly,
+                    probeResultCount = 0
                 )
             }
         }
+
+        val compatibility = baseComp.copy(
+            compositeScore = VegaProviderProfileRegistry.computeCompositeScore(
+                providerId = cleanId,
+                compatibility = baseComp,
+                isCoolingDown = false
+            )
+        )
         preferences.saveCompatibility(cleanId, compatibility)
         if (compatibility.level == VegaCompatibilityLevel.WORKING || compatibility.level == VegaCompatibilityLevel.STREAMING_ONLY) {
             healthTracker.recordProviderSuccess(cleanId)
@@ -953,7 +1077,8 @@ class VegaProviderRepository(
     }
 
     /**
-     * Checks active (or all non-disabled) Vega providers with controlled concurrency (`Semaphore(3)`).
+     * Checks active (or all non-disabled) Vega providers with controlled concurrency (`Semaphore(4)`),
+     * reporting incremental progress via [testingProgress] so the UI can show live auto-test ranking.
      */
     suspend fun testAllProviders(onlyEnabled: Boolean = false): Map<String, VegaProviderCompatibility> =
         withContext(Dispatchers.IO) {
@@ -968,18 +1093,26 @@ class VegaProviderRepository(
             } else {
                 manifest
             }
-            val checkSemaphore = Semaphore(3)
-            val pairs = coroutineScope {
-                targets.map { entry ->
-                    async(Dispatchers.IO) {
-                        checkSemaphore.withPermit {
-                            val comp = testProviderCompatibility(entry.value).getOrNull()
-                            if (comp != null) entry.value to comp else null
+            val total = targets.size
+            val doneCounter = AtomicInteger(0)
+            _testingProgress.value = 0 to total
+            try {
+                val checkSemaphore = Semaphore(4)
+                val pairs = coroutineScope {
+                    targets.map { entry ->
+                        async(Dispatchers.IO) {
+                            checkSemaphore.withPermit {
+                                val comp = testProviderCompatibility(entry.value).getOrNull()
+                                _testingProgress.value = doneCounter.incrementAndGet() to total
+                                if (comp != null) entry.value to comp else null
+                            }
                         }
-                    }
-                }.awaitAll().filterNotNull()
+                    }.awaitAll().filterNotNull()
+                }
+                pairs.toMap()
+            } finally {
+                _testingProgress.value = 0 to 0
             }
-            pairs.toMap()
         }
 
     suspend fun retryUnavailableProvider(providerId: String) {
@@ -988,6 +1121,46 @@ class VegaProviderRepository(
         resolvedBundleCache.keys.filter { it.contains("|$cleanId|") }.forEach {
             resolvedBundleCache.remove(it)
         }
+    }
+
+    /**
+     * Forces a fresh streaming link lookup on a specific Vega provider (used for bounded 1-shot
+     * recovery when a signed CDN URL expires or hits an early cutoff mid-movie).
+     */
+    suspend fun refreshStreamingForProvider(
+        providerId: String,
+        media: MediaItem,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0,
+        preferredAudioLang: String = "hi",
+        preferredQuality: String = "480p"
+    ): List<PlaybackServer> = withContext(Dispatchers.IO) {
+        if (!preferences.isVegaMasterEnabledOnce()) return@withContext emptyList()
+        val cleanId = VegaProviderIds.extractVegaValue(providerId)
+        val manifest = getEffectiveManifestOnce()
+        val entry = manifest.firstOrNull { !it.disabled && it.value.equals(cleanId, ignoreCase = true) }
+            ?: return@withContext emptyList()
+        val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        val sw = switches[entry.value] ?: VegaProviderSwitchState(entry.value)
+        if (!sw.streamingEnabled) return@withContext emptyList()
+
+        resolvedBundleCache.keys
+            .filter { it.startsWith("STREAMING|${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${entry.value}|") }
+            .forEach { resolvedBundleCache.remove(it) }
+
+        val res = withTimeoutOrNull(16_000L) {
+            resolveSingleProviderForMedia(
+                entry = entry,
+                switchState = sw,
+                mode = VegaUsageMode.STREAMING,
+                media = media,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                preferredAudioLang = preferredAudioLang,
+                preferredQuality = preferredQuality
+            )
+        }
+        res?.getOrNull()?.playbackServers.orEmpty()
     }
 
     /**
@@ -1055,6 +1228,7 @@ class VegaProviderRepository(
         }
         val manifest = getEffectiveManifestOnce()
         val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        val compMap = runCatching { preferences.compatibilityMap.first() }.getOrDefault(emptyMap())
         val allSwitchEnabledStreaming = engineService.filterEnabledProviders(
             providers = manifest,
             switches = switches,
@@ -1066,6 +1240,9 @@ class VegaProviderRepository(
             .sortedWith(
                 compareBy<VegaProviderManifestEntry> { entry ->
                     if (manualClean.isNotBlank() && entry.value.equals(manualClean, ignoreCase = true)) 0 else 1
+                }.thenByDescending { entry ->
+                    val comp = compMap[entry.value] ?: defaultCompatibilityFor(entry)
+                    VegaProviderProfileRegistry.computeCompositeScore(entry.value, comp)
                 }.thenBy { providerExecutionPriority(it.value) }
             )
         if (enabledForStreaming.isEmpty()) return@withContext emptyList()
@@ -1141,6 +1318,7 @@ class VegaProviderRepository(
         }
         val manifest = getEffectiveManifestOnce()
         val switches = runCatching { preferences.providerSwitches.first() }.getOrDefault(emptyMap())
+        val compMap = runCatching { preferences.compatibilityMap.first() }.getOrDefault(emptyMap())
         val allSwitchEnabledDownloading = engineService.filterEnabledProviders(
             providers = manifest,
             switches = switches,
@@ -1149,7 +1327,12 @@ class VegaProviderRepository(
         val enabledForDownloading = allSwitchEnabledDownloading
             .filter { entry -> !healthTracker.isProviderUnavailable(entry.value) }
             .ifEmpty { allSwitchEnabledDownloading }
-            .sortedBy { providerExecutionPriority(it.value) }
+            .sortedWith(
+                compareByDescending<VegaProviderManifestEntry> { entry ->
+                    val comp = compMap[entry.value] ?: defaultCompatibilityFor(entry)
+                    VegaProviderProfileRegistry.computeCompositeScore(entry.value, comp)
+                }.thenBy { providerExecutionPriority(it.value) }
+            )
         if (enabledForDownloading.isEmpty()) return@withContext emptyList()
 
         coroutineScope {
@@ -1759,23 +1942,40 @@ class VegaProviderRepository(
             if (entry.disabled) {
                 return VegaProviderCompatibility(
                     level = VegaCompatibilityLevel.DISABLED_UPSTREAM,
-                    note = "Disabled upstream in official manifest"
+                    note = "Disabled upstream in official manifest",
+                    supportsHindi = false,
+                    supportsMultiRes = false,
+                    supportsDownloads = false,
+                    compositeScore = 0
                 )
             }
-            return when (entry.value) {
-                "movieBoxWeb", "castle", "internetArchive" -> VegaProviderCompatibility(
+            val profile = VegaProviderProfileRegistry.profileFor(entry.value)
+            val base = when (entry.value) {
+                "movieBoxWeb", "castle", "vega", "hdhub4u", "4khdhub", "mod", "drive", "internetArchive" -> VegaProviderCompatibility(
                     level = VegaCompatibilityLevel.WORKING,
-                    note = "Direct MP4/HLS Streaming & Downloading verified"
+                    note = "Direct MP4/HLS Streaming & Downloading ready",
+                    supportsHindi = profile.supportsHindi,
+                    supportsMultiRes = profile.supportsMultiRes,
+                    supportsDownloads = profile.supportsDownloads
                 )
                 in STREAM_ONLY_PROVIDERS -> VegaProviderCompatibility(
                     level = VegaCompatibilityLevel.STREAMING_ONLY,
-                    note = "Adaptive HLS/Stream links · Use Streaming switch"
+                    note = "Adaptive HLS/Stream links · Use Streaming switch",
+                    supportsHindi = profile.supportsHindi,
+                    supportsMultiRes = profile.supportsMultiRes,
+                    supportsDownloads = false
                 )
                 else -> VegaProviderCompatibility(
                     level = VegaCompatibilityLevel.UNCHECKED,
-                    note = "Supports Streaming & Downloading · Tap Test to verify"
+                    note = "Supports Streaming & Downloading · Auto-tested on toggle",
+                    supportsHindi = profile.supportsHindi,
+                    supportsMultiRes = profile.supportsMultiRes,
+                    supportsDownloads = profile.supportsDownloads
                 )
             }
+            return base.copy(
+                compositeScore = VegaProviderProfileRegistry.computeCompositeScore(entry.value, base)
+            )
         }
 
         internal val ANIME_ONLY_PROVIDERS = setOf(

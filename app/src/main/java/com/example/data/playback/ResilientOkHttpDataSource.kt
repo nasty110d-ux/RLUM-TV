@@ -210,9 +210,7 @@ class ResilientOkHttpDataSource(
     }
 
     private fun shouldAttemptHeaderOrProtocolRecovery(httpCode: Int, rawUrl: String): Boolean {
-        if (httpCode == 426 || httpCode == 429) return true
-        if (httpCode == 403 && (NxshaNetworkConfig.isNxshaHost(rawUrl) || rawUrl.contains("moviebox") || rawUrl.contains("hlowb"))) return true
-        return false
+        return httpCode == 403 || httpCode == 426 || httpCode == 429
     }
 
     private fun attemptRecoveryFor426Or403(
@@ -226,20 +224,38 @@ class ResilientOkHttpDataSource(
         val profiles = if (isNxsha) {
             NxshaNetworkConfig.fallbackPlaybackHeaderProfiles(initialHeaders)
         } else {
+            val enriched = com.example.vega.VegaProviderProfileRegistry.mergeProviderHeaders(
+                providerId = "",
+                streamUrl = rawUrl,
+                existingHeaders = initialHeaders
+            )
             buildList {
+                if (enriched.isNotEmpty() && enriched != initialHeaders) {
+                    add(enriched)
+                }
                 if (initialHeaders.isNotEmpty()) {
-                    add(initialHeaders)
                     val withoutOrigin = initialHeaders.filterKeys { !it.equals("Origin", ignoreCase = true) }
                     if (withoutOrigin.size != initialHeaders.size) {
                         add(withoutOrigin)
                     }
                 }
-                add(mapOf("User-Agent" to NxshaNetworkConfig.DEFAULT_USER_AGENT))
+                val withoutOriginAndReferer = initialHeaders.filterKeys {
+                    !it.equals("Origin", ignoreCase = true) && !it.equals("Referer", ignoreCase = true)
+                }
+                if (withoutOriginAndReferer.isNotEmpty()) {
+                    add(withoutOriginAndReferer)
+                }
+                add(
+                    mapOf(
+                        "User-Agent" to NxshaNetworkConfig.DEFAULT_USER_AGENT,
+                        "Accept" to "*/*"
+                    )
+                )
             }
         }
         val attempts = buildList<Pair<OkHttpClient, Map<String, String>>> {
-            if (initialCode == 426 || initialCode == 429) {
-                profiles.firstOrNull()?.let { add(http11FallbackClient to it) }
+            if (initialCode == 426 || initialCode == 429 || initialCode == 403) {
+                add(http11FallbackClient to (profiles.firstOrNull() ?: initialHeaders))
             }
             profiles.forEach { profile ->
                 add(client to profile)

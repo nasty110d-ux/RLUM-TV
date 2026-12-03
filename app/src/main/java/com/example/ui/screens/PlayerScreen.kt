@@ -6,11 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.graphics.Matrix
 import android.graphics.Rect
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -123,11 +126,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -172,6 +177,7 @@ import com.example.data.playback.StreamDiagnosticsService
 import com.example.model.AudioTrackStatus
 import com.example.model.EpisodeItem
 import com.example.model.MediaItem
+import com.example.model.MediaType
 import com.example.model.PlaybackServer
 import com.example.model.PlayerLaunchRequest
 import com.example.model.PreStreamTrackSummary
@@ -182,6 +188,7 @@ import com.example.model.SubtitleCandidate
 import com.example.vega.UnavailableSourceEntry
 import com.example.vega.VegaProviderHealthTracker
 import com.example.vega.VegaProviderIds
+import com.example.vega.VegaProviderProfileRegistry
 import com.example.vega.VegaProviderRuntimeStatus
 import com.example.ui.player.PipHelper
 import com.example.ui.theme.CardSurface
@@ -224,6 +231,62 @@ private enum class PlayerSheetType {
     SPEED,
     EPISODES,
     SETTINGS
+}
+
+@OptIn(UnstableApi::class)
+private fun syncPlayerViewSurfaceLayout(
+    container: FrameLayout,
+    playerView: PlayerView,
+    targetResizeMode: Int
+) {
+    val applyPass = {
+        runCatching {
+            val pvLp = playerView.layoutParams as? FrameLayout.LayoutParams
+            if (pvLp == null ||
+                pvLp.width != FrameLayout.LayoutParams.MATCH_PARENT ||
+                pvLp.height != FrameLayout.LayoutParams.MATCH_PARENT ||
+                pvLp.gravity != Gravity.CENTER
+            ) {
+                playerView.layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+            }
+            if (playerView.resizeMode != targetResizeMode) {
+                playerView.resizeMode = targetResizeMode
+            }
+            val contentFrame = playerView.findViewById<AspectRatioFrameLayout>(
+                androidx.media3.ui.R.id.exo_content_frame
+            )
+            if (contentFrame != null) {
+                contentFrame.resizeMode = targetResizeMode
+                val cfLp = contentFrame.layoutParams as? FrameLayout.LayoutParams
+                if (cfLp != null && cfLp.gravity != Gravity.CENTER) {
+                    cfLp.gravity = Gravity.CENTER
+                    contentFrame.layoutParams = cfLp
+                }
+                contentFrame.requestLayout()
+            }
+            val surfaceView = playerView.videoSurfaceView
+            if (surfaceView is TextureView) {
+                surfaceView.setTransform(Matrix())
+                val svLp = surfaceView.layoutParams as? FrameLayout.LayoutParams
+                if (svLp != null && (svLp.gravity != Gravity.CENTER || svLp.width != FrameLayout.LayoutParams.MATCH_PARENT || svLp.height != FrameLayout.LayoutParams.MATCH_PARENT)) {
+                    svLp.width = FrameLayout.LayoutParams.MATCH_PARENT
+                    svLp.height = FrameLayout.LayoutParams.MATCH_PARENT
+                    svLp.gravity = Gravity.CENTER
+                    surfaceView.layoutParams = svLp
+                }
+                surfaceView.requestLayout()
+            }
+            playerView.requestLayout()
+            playerView.invalidate()
+            container.requestLayout()
+        }
+    }
+    applyPass()
+    playerView.post { applyPass() }
 }
 
 @OptIn(UnstableApi::class)
@@ -282,6 +345,7 @@ fun PlayerScreen(
     vegaRuntimeHealth: Map<String, VegaProviderRuntimeStatus> = emptyMap(),
     vegaActive: Boolean = false,
     onRetryUnavailableProvider: (String) -> Unit = {},
+    onRefreshServerLink: (suspend (PlayerLaunchRequest, String, String, String?) -> List<PlaybackServer>)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -352,6 +416,10 @@ fun PlayerScreen(
         mutableFloatStateOf(defaultPlaybackSpeed.coerceIn(0.5f, 2.0f))
     }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var playerViewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var refreshedProvidersThisSession by remember(request) { mutableStateOf<Set<String>>(emptySet()) }
+    var isRefreshingExpiredLink by remember(request) { mutableStateOf(false) }
+    val playerRefreshScope = rememberCoroutineScope()
     var isDisposed by remember { mutableStateOf(false) }
 
     // Live Stream Diagnostics & Audio Unmute state
@@ -505,14 +573,17 @@ fun PlayerScreen(
         }.ifEmpty { baseResolvedServers }
     }
 
+    var refreshedServers by remember(request) { mutableStateOf<List<PlaybackServer>>(emptyList()) }
+
     // Rank servers smoothly using live simultaneous diagnostic probes while preserving Hindi -> English -> Original Audio priority
-    val servers = remember(healthyResolvedServers, serverProbes, activeServerPriority, selectedLangCode) {
-        StreamDiagnosticsService.rankServersByHealth(
+    val servers = remember(healthyResolvedServers, refreshedServers, serverProbes, activeServerPriority, selectedLangCode) {
+        val ranked = StreamDiagnosticsService.rankServersByHealth(
             servers = healthyResolvedServers,
             probesById = serverProbes,
             preferredPriority = activeServerPriority,
             preferredAudioLang = selectedLangCode
         )
+        if (refreshedServers.isEmpty()) ranked else (refreshedServers + ranked).distinctBy { it.id }
     }
 
     val streamCacheKey = remember(request) {
@@ -1843,6 +1914,25 @@ fun PlayerScreen(
                     } else if (actualDur > 0L) {
                         durationMs = actualDur
                     }
+                    // Detect short ~10-minute preview clips on full-length movies (e.g. Castle TV preview cap)
+                    // and transparently switch to the next verified full-length Vega source.
+                    val srvNow = activeServer
+                    val isSeriesEp = request.media.mediaType == MediaType.SERIES
+                    val isTruncatedPreview = srvNow != null &&
+                        !srvNow.streamUrl.startsWith("file://") &&
+                        VegaProviderProfileRegistry.isTruncatedMoviePreviewDuration(
+                            actualDurationMs = actualDur,
+                            expectedRuntimeMinutes = runtimeMins.takeIf { it > 0 },
+                            isSeriesEpisode = isSeriesEp,
+                            providerId = srvNow.repoId
+                        )
+                    if (isTruncatedPreview && !userManuallySelectedServer && autoProviderFallback) {
+                        val hasAlternateServer = servers.any { it.id != srvNow!!.id && it.id !in failedServerIds }
+                        if (hasAlternateServer) {
+                            tryNextAutoServer("Short preview clip detected — switching to full movie source...")
+                            return
+                        }
+                    }
                     if (pendingSeekPositionMs > 1_500L) {
                         val canSeek = actualDur >= 10_000L || runCatching { exoPlayer.isCurrentMediaItemSeekable }.getOrDefault(false)
                         if (canSeek) {
@@ -1858,7 +1948,74 @@ fun PlayerScreen(
                     }
                 }
                 if (playbackState == Player.STATE_ENDED) {
-                    val dur = runCatching { exoPlayer.duration }.getOrDefault(-1L).takeIf { it >= 30_000L } ?: durationMs
+                    val actualEndDur = runCatching { exoPlayer.duration }.getOrDefault(-1L)
+                    val livePos = runCatching { exoPlayer.currentPosition }.getOrDefault(currentPositionMs)
+                    val srvNow = activeServer
+                    val isMovie = request.media.mediaType == MediaType.MOVIE
+                    val expectedFullMs = if (runtimeMins >= 60) runtimeMins * 60_000L else 0L
+                    val hitPreviewOrEarlyCutoff = isMovie &&
+                        srvNow != null &&
+                        !srvNow.streamUrl.startsWith("file://") &&
+                        (
+                            VegaProviderProfileRegistry.isTruncatedMoviePreviewDuration(
+                                actualDurationMs = actualEndDur.takeIf { it > 0L } ?: livePos,
+                                expectedRuntimeMinutes = runtimeMins.takeIf { it > 0 },
+                                isSeriesEpisode = false,
+                                providerId = srvNow.repoId
+                            ) || (
+                                expectedFullMs >= 3_600_000L &&
+                                    livePos in 120_000L..1_500_000L &&
+                                    livePos < (expectedFullMs * 0.40).toLong()
+                                )
+                            )
+
+                    if (hitPreviewOrEarlyCutoff && !isDisposed && autoProviderFallback) {
+                        if (livePos > 1_500L) pendingSeekPositionMs = livePos
+                        val provId = srvNow!!.repoId
+                        val canRefreshOnce = onRefreshServerLink != null &&
+                            provId.startsWith("vega_") &&
+                            provId !in refreshedProvidersThisSession &&
+                            !isRefreshingExpiredLink &&
+                            !VegaProviderProfileRegistry.isTruncatedMoviePreviewDuration(
+                                actualDurationMs = actualEndDur,
+                                expectedRuntimeMinutes = runtimeMins.takeIf { it > 0 },
+                                isSeriesEpisode = false,
+                                providerId = provId
+                            )
+                        if (canRefreshOnce) {
+                            refreshedProvidersThisSession = refreshedProvidersThisSession + provId
+                            isRefreshingExpiredLink = true
+                            isBuffering = true
+                            autoSwitchNotice = "Refreshing full movie stream..."
+                            playerRefreshScope.launch {
+                                val refreshed = runCatching {
+                                    onRefreshServerLink!!.invoke(
+                                        latestRequest,
+                                        provId,
+                                        selectedLangCode,
+                                        selectedQualityCode
+                                    )
+                                }.getOrDefault(emptyList())
+                                isRefreshingExpiredLink = false
+                                val freshMatch = refreshed.firstOrNull { cand ->
+                                    cand.streamUrl.isNotBlank() && cand.streamUrl != srvNow.streamUrl
+                                }
+                                if (freshMatch != null && !isDisposed) {
+                                    refreshedServers = listOf(freshMatch) + refreshedServers.filter { it.id != freshMatch.id }
+                                    activeServerId = freshMatch.id
+                                    autoSwitchNotice = "Resuming full movie stream..."
+                                } else if (!isDisposed) {
+                                    tryNextAutoServer("Stream ended early — switching to full-length source...")
+                                }
+                            }
+                            return
+                        }
+                        if (tryNextAutoServer("Stream ended early — switching to full-length source...")) {
+                            return
+                        }
+                    }
+
+                    val dur = actualEndDur.takeIf { it >= 30_000L } ?: durationMs
                     latestOnProgressUpdate(latestRequest, dur, dur, latestServerName)
                     if (autoPlayNextEpisode && nextEpisode != null) {
                         nextEpisodeCountdown = 8
@@ -2659,12 +2816,21 @@ fun PlayerScreen(
                 }
             }
         } else {
-            // Native Media3 ExoPlayer View backed by TextureView (prevents SurfaceView black screens in Compose & emulator)
+            // Native Media3 ExoPlayer View backed by TextureView inside a centered FrameLayout.
+            // Explicitly resets stale TextureView transforms & re-centers AspectRatioFrameLayout
+            // on orientation / container size / video aspect changes to prevent left-shifted landscape glitches.
             AndroidView(
                 factory = { ctx ->
+                    val container = FrameLayout(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
                     val inflated = runCatching {
-                        android.view.LayoutInflater.from(ctx)
-                            .inflate(com.example.R.layout.lumtv_texture_player_view, null, false) as PlayerView
+                        LayoutInflater.from(ctx)
+                            .inflate(R.layout.lumtv_texture_player_view, container, false) as PlayerView
                     }.getOrElse {
                         PlayerView(ctx)
                     }
@@ -2672,19 +2838,42 @@ fun PlayerScreen(
                         useController = false
                         player = exoPlayer
                         this.resizeMode = resizeMode
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
+                        layoutParams = FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            Gravity.CENTER
                         )
                         setBackgroundColor(android.graphics.Color.BLACK)
                     }
+                    container.addView(inflated)
+                    container.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                        val wChanged = (right - left) != (oldRight - oldLeft)
+                        val hChanged = (bottom - top) != (oldBottom - oldTop)
+                        if (wChanged || hChanged) {
+                            syncPlayerViewSurfaceLayout(container, inflated, inflated.resizeMode)
+                        }
+                    }
+                    container
                 },
-                update = { view ->
+                update = { container ->
+                    val view = container.getChildAt(0) as? PlayerView ?: return@AndroidView
                     if (view.player !== exoPlayer) view.player = exoPlayer
                     if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
+                    // Read viewport & video dimension states so Compose triggers resync on rotation/aspect updates
+                    val unusedViewportW = playerViewportSize.width
+                    val unusedVideoW = videoWidth
+                    val unusedVideoH = videoHeight
+                    if (unusedViewportW >= 0 && unusedVideoW >= 0 && unusedVideoH >= 0) {
+                        syncPlayerViewSurfaceLayout(container, view, resizeMode)
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()
+                    .onSizeChanged { newSize ->
+                        if (newSize != playerViewportSize) {
+                            playerViewportSize = newSize
+                        }
+                    }
                     .onGloballyPositioned { coords ->
                         val bounds = coords.boundsInWindow()
                         if (bounds.width > 0f && bounds.height > 0f) {

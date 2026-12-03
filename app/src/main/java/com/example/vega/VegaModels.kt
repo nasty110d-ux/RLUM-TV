@@ -46,7 +46,13 @@ enum class VegaCompatibilityLevel(val label: String) {
 data class VegaProviderCompatibility(
     val level: VegaCompatibilityLevel = VegaCompatibilityLevel.UNCHECKED,
     val note: String = "Tap test or enable to check compatibility",
-    val lastCheckedAtMs: Long = 0L
+    val lastCheckedAtMs: Long = 0L,
+    val latencyMs: Long = 0L,
+    val supportsHindi: Boolean = false,
+    val supportsMultiRes: Boolean = true,
+    val supportsDownloads: Boolean = true,
+    val probeResultCount: Int = 0,
+    val compositeScore: Int = 0
 )
 
 /**

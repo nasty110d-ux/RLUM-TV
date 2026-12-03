@@ -44,7 +44,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.NewReleases
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Recommend
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.CloudOff
@@ -68,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,10 +81,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.random.Random
 import com.example.data.catalog.DynamicSuggestionRows
 import com.example.data.catalog.HomeFeedData
 import com.example.model.AuthSession
@@ -114,8 +120,9 @@ import com.example.ui.theme.TextSecondary
 
 enum class HomeFeedFilter(val label: String) {
     ALL("All"),
-    FILMS("Films"),
-    SERIES("Web Series")
+    FILMS("Movies"),
+    SERIES("Series"),
+    ANIME("Anime")
 }
 
 @Composable
@@ -150,7 +157,12 @@ fun HomeScreen(
 ) {
     var isRefreshing by remember { mutableStateOf(false) }
     var activeFilter by remember { mutableStateOf(HomeFeedFilter.ALL) }
+    var hindiOnly by remember { mutableStateOf(false) }
+    var multiResOnly by remember { mutableStateOf(false) }
+    var downloadReadyOnly by remember { mutableStateOf(false) }
+    var rotationSeed by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
     var seeAllSection by remember { mutableStateOf<Pair<String, List<MediaItem>>?>(null) }
+    val hasQuickFilter = hindiOnly || multiResOnly || downloadReadyOnly
     val genreList = remember(categories) { listOf("All") + categories.map { it.title } }
 
     BackHandler(enabled = seeAllSection != null) {
@@ -239,9 +251,10 @@ fun HomeScreen(
             isRefreshing = isRefreshing,
             onRefresh = {
                 isRefreshing = true
+                rotationSeed += 1L
                 onRetry()
                 if (activeFilter == HomeFeedFilter.FILMS) onRetryFilms()
-                if (activeFilter == HomeFeedFilter.SERIES) onRetrySeries()
+                if (activeFilter == HomeFeedFilter.SERIES || activeFilter == HomeFeedFilter.ANIME) onRetrySeries()
             },
             modifier = Modifier.fillMaxSize()
         ) {
@@ -306,20 +319,61 @@ fun HomeScreen(
 
                 is UiState.Success -> {
                     val feed = homeState.data
-                    val filteredHeroItems = remember(feed, activeFilter) {
-                        when (activeFilter) {
-                            HomeFeedFilter.ALL -> feed.featured
-                            HomeFeedFilter.FILMS -> {
-                                (feed.newReleaseMovies + feed.featured.filter { it.mediaType == MediaType.MOVIE } + feed.popularMovies)
+                    val animeCatalog = remember(feed, filmsState, seriesState) {
+                        val combined = buildList {
+                            addAll(feed.animeSpotlight)
+                            addAll(feed.featured.filter { isAnimeItem(it) })
+                            addAll(feed.trendingNow.filter { isAnimeItem(it) })
+                            addAll(feed.hindiIndianHits.filter { isAnimeItem(it) })
+                            if (seriesState is UiState.Success) {
+                                addAll(seriesState.data.filter { isAnimeItem(it) })
+                            }
+                            if (filmsState is UiState.Success) {
+                                addAll(filmsState.data.filter { isAnimeItem(it) })
+                            }
+                        }
+                        combined.distinctBy { it.mediaKey }
+                    }
+                    val filteredHeroItems = remember(
+                        feed,
+                        animeCatalog,
+                        activeFilter,
+                        hindiOnly,
+                        multiResOnly,
+                        downloadReadyOnly,
+                        rotationSeed
+                    ) {
+                        val basePool = when (activeFilter) {
+                            HomeFeedFilter.ALL -> {
+                                (feed.featured + feed.hindiIndianHits.take(4) + feed.newReleaseMovies.take(3) + feed.newReleaseSeries.take(3) + feed.animeSpotlight.take(3))
                                     .distinctBy { it.mediaKey }
-                                    .take(7)
+                            }
+                            HomeFeedFilter.FILMS -> {
+                                (feed.newReleaseMovies + feed.featured.filter { it.mediaType == MediaType.MOVIE } + feed.hindiIndianHits.filter { it.mediaType == MediaType.MOVIE } + feed.popularMovies)
+                                    .distinctBy { it.mediaKey }
                             }
                             HomeFeedFilter.SERIES -> {
                                 (feed.newReleaseSeries + feed.featured.filter { it.mediaType == MediaType.SERIES } + feed.seriesSpotlight)
                                     .distinctBy { it.mediaKey }
-                                    .take(7)
                             }
-                        }.ifEmpty { feed.featured }
+                            HomeFeedFilter.ANIME -> {
+                                animeCatalog.ifEmpty { feed.animeSpotlight }
+                            }
+                        }
+                        val validArtworkPool = basePool.filter { hasVerifiedArtwork(it) }.ifEmpty { basePool }
+                        val capabilityPool = validArtworkPool.filter {
+                            matchesSmartQuickFilters(
+                                item = it,
+                                hindiOnly = hindiOnly,
+                                multiResOnly = multiResOnly,
+                                downloadReadyOnly = downloadReadyOnly
+                            )
+                        }.ifEmpty { validArtworkPool }
+                        rotateVerifiedPosters(
+                            items = capabilityPool,
+                            seed = rotationSeed,
+                            salt = activeFilter.ordinal * 17 + 3
+                        ).take(8).ifEmpty { feed.featured }
                     }
 
                     LazyColumn(
@@ -413,91 +467,154 @@ fun HomeScreen(
                             }
                         }
 
-                        // 2. Dynamic Filter Bar: All | Films | Web Series + Refresh Action
+                        // 2. Dynamic Filter Bar: All | Movies | Series | Anime + Refresh Action
                         item(key = "dynamic_filter_bar") {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(top = 10.dp, bottom = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = CardSurface.copy(alpha = 0.88f),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = CardSurface.copy(alpha = 0.88f),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                                        modifier = Modifier.weight(1f)
                                     ) {
-                                        HomeFeedFilter.entries.forEach { filter ->
-                                            val selected = activeFilter == filter
-                                            val pillBg by animateColorAsState(
-                                                targetValue = if (selected) RubyCrimson else Color.Transparent,
-                                                animationSpec = tween(durationMillis = 220),
-                                                label = "home_filter_pill_bg"
-                                            )
-                                            val pillText by animateColorAsState(
-                                                targetValue = if (selected) Color.White else PearlescentSilver,
-                                                animationSpec = tween(durationMillis = 220),
-                                                label = "home_filter_pill_text"
-                                            )
-                                            Surface(
-                                                onClick = { activeFilter = filter },
-                                                shape = CircleShape,
-                                                color = pillBg,
-                                                border = if (selected) BorderStroke(0.75.dp, PearlWhite.copy(alpha = 0.25f)) else null,
-                                                modifier = Modifier.testTag("home_filter_${filter.name.lowercase()}")
-                                            ) {
-                                                Text(
-                                                    text = filter.label,
-                                                    style = MaterialTheme.typography.labelLarge.copy(
-                                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                                        fontSize = 13.sp
-                                                    ),
-                                                    color = pillText,
-                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                        LazyRow(
+                                            modifier = Modifier.padding(4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            items(HomeFeedFilter.entries, key = { it.name }) { filter ->
+                                                val selected = activeFilter == filter
+                                                val pillBg by animateColorAsState(
+                                                    targetValue = if (selected) RubyCrimson else Color.Transparent,
+                                                    animationSpec = tween(durationMillis = 220),
+                                                    label = "home_filter_pill_bg"
                                                 )
+                                                val pillText by animateColorAsState(
+                                                    targetValue = if (selected) Color.White else PearlescentSilver,
+                                                    animationSpec = tween(durationMillis = 220),
+                                                    label = "home_filter_pill_text"
+                                                )
+                                                Surface(
+                                                    onClick = { activeFilter = filter },
+                                                    shape = CircleShape,
+                                                    color = pillBg,
+                                                    border = if (selected) BorderStroke(0.75.dp, PearlWhite.copy(alpha = 0.25f)) else null,
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 40.dp)
+                                                        .testTag("home_filter_${filter.name.lowercase()}")
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(
+                                                            text = filter.label,
+                                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                                fontSize = 12.5.sp
+                                                            ),
+                                                            color = pillText,
+                                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
+                                        }
+                                    }
+
+                                    val refreshSpinTransition = rememberInfiniteTransition(label = "home_refresh_spin")
+                                    val refreshAngle by refreshSpinTransition.animateFloat(
+                                        initialValue = 0f,
+                                        targetValue = 360f,
+                                        animationSpec = infiniteRepeatable(
+                                            animation = tween(durationMillis = 850, easing = LinearEasing),
+                                            repeatMode = RepeatMode.Restart
+                                        ),
+                                        label = "home_refresh_angle"
+                                    )
+                                    Surface(
+                                        onClick = {
+                                            isRefreshing = true
+                                            rotationSeed += 1L
+                                            onRetry()
+                                        },
+                                        shape = CircleShape,
+                                        color = if (isRefreshing) DeepBurgundy else CardSurface.copy(alpha = 0.88f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isRefreshing) RubyCrimson.copy(alpha = 0.7f) else PearlWhite.copy(alpha = 0.12f)
+                                        ),
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("home_refresh_releases_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = "Refresh and rotate catalog posters",
+                                                tint = if (isRefreshing) PearlWhite else PearlescentSilver,
+                                                modifier = Modifier
+                                                    .size(19.dp)
+                                                    .rotate(if (isRefreshing) refreshAngle else 0f)
+                                            )
                                         }
                                     }
                                 }
 
-                                val refreshSpinTransition = rememberInfiniteTransition(label = "home_refresh_spin")
-                                val refreshAngle by refreshSpinTransition.animateFloat(
-                                    initialValue = 0f,
-                                    targetValue = 360f,
-                                    animationSpec = infiniteRepeatable(
-                                        animation = tween(durationMillis = 850, easing = LinearEasing),
-                                        repeatMode = RepeatMode.Restart
-                                    ),
-                                    label = "home_refresh_angle"
-                                )
-                                Surface(
-                                    onClick = {
-                                        isRefreshing = true
-                                        onRetry()
-                                    },
-                                    shape = CircleShape,
-                                    color = if (isRefreshing) DeepBurgundy else CardSurface.copy(alpha = 0.88f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isRefreshing) RubyCrimson.copy(alpha = 0.7f) else PearlWhite.copy(alpha = 0.12f)
-                                    ),
+                                // Smart capability quick filters: Hindi Audio | Multi-Res HD+ | Download Ready | Shuffle
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier
-                                        .size(40.dp)
-                                        .testTag("home_refresh_releases_button")
+                                        .fillMaxWidth()
+                                        .testTag("home_quick_filters_row")
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Refresh,
-                                            contentDescription = "Refresh new releases",
-                                            tint = if (isRefreshing) PearlWhite else PearlescentSilver,
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .rotate(if (isRefreshing) refreshAngle else 0f)
+                                    item(key = "qf_hindi") {
+                                        SmartQuickFilterChip(
+                                            label = "Hindi Audio",
+                                            icon = Icons.Rounded.GraphicEq,
+                                            selected = hindiOnly,
+                                            accentColor = LumGold,
+                                            testTag = "home_quick_filter_hindi",
+                                            onClick = { hindiOnly = !hindiOnly }
+                                        )
+                                    }
+                                    item(key = "qf_multires") {
+                                        SmartQuickFilterChip(
+                                            label = "Multi-Res HD+",
+                                            icon = Icons.Rounded.HighQuality,
+                                            selected = multiResOnly,
+                                            accentColor = RubyCrimson,
+                                            testTag = "home_quick_filter_multires",
+                                            onClick = { multiResOnly = !multiResOnly }
+                                        )
+                                    }
+                                    item(key = "qf_download") {
+                                        SmartQuickFilterChip(
+                                            label = "Download Ready",
+                                            icon = Icons.Rounded.DownloadDone,
+                                            selected = downloadReadyOnly,
+                                            accentColor = PearlescentSilver,
+                                            testTag = "home_quick_filter_downloads",
+                                            onClick = { downloadReadyOnly = !downloadReadyOnly }
+                                        )
+                                    }
+                                    item(key = "qf_shuffle") {
+                                        SmartQuickFilterChip(
+                                            label = "Fresh Posters",
+                                            icon = Icons.Rounded.Shuffle,
+                                            selected = false,
+                                            accentColor = LumYellow,
+                                            testTag = "home_shuffle_posters_button",
+                                            onClick = { rotationSeed += 1L }
                                         )
                                     }
                                 }
@@ -601,8 +718,10 @@ fun HomeScreen(
                                                 Surface(
                                                     onClick = {
                                                         if (category.id == "anime") {
-                                                            onSelectSeriesGenre(category.title)
-                                                            activeFilter = HomeFeedFilter.SERIES
+                                                            activeFilter = HomeFeedFilter.ANIME
+                                                        } else if (category.id == "hindi") {
+                                                            hindiOnly = true
+                                                            activeFilter = HomeFeedFilter.ALL
                                                         } else {
                                                             onSelectFilmsGenre(category.title)
                                                             activeFilter = HomeFeedFilter.FILMS
@@ -671,8 +790,69 @@ fun HomeScreen(
                                     }
                                 }
 
+                                fun curateShelf(source: List<MediaItem>, salt: Int): List<MediaItem> {
+                                    val verified = source.filter { hasVerifiedArtwork(it) }.ifEmpty { source }
+                                    val filtered = verified.filter {
+                                        matchesSmartQuickFilters(
+                                            item = it,
+                                            hindiOnly = hindiOnly,
+                                            multiResOnly = multiResOnly,
+                                            downloadReadyOnly = downloadReadyOnly
+                                        )
+                                    }
+                                    return rotateVerifiedPosters(filtered, rotationSeed, salt)
+                                }
+
                                 // 1. New Releases
-                                val newReleasesList = dynamicSuggestions.freshNewReleases.ifEmpty { feed.recentlyReleased }
+                                val newReleasesList = curateShelf(
+                                    dynamicSuggestions.freshNewReleases.ifEmpty { feed.recentlyReleased },
+                                    salt = 11
+                                )
+                                // 2. Popular Movies
+                                val popularMoviesList = curateShelf(
+                                    feed.popularMovies.ifEmpty { dynamicSuggestions.suggestedMovies },
+                                    salt = 23
+                                )
+                                // 3. Web Series
+                                val webSeriesList = curateShelf(
+                                    feed.seriesSpotlight.ifEmpty { dynamicSuggestions.suggestedSeries },
+                                    salt = 37
+                                )
+                                val becauseYouWatchedList = curateShelf(
+                                    dynamicSuggestions.becauseYouWatchedItems,
+                                    salt = 41
+                                )
+                                val suggestedMoviesList = curateShelf(
+                                    dynamicSuggestions.suggestedMovies,
+                                    salt = 53
+                                )
+                                val hindiHitsList = curateShelf(feed.hindiIndianHits, salt = 67)
+                                val topAnimeList = curateShelf(animeCatalog.ifEmpty { feed.animeSpotlight }, salt = 79)
+                                val trendingNowList = curateShelf(feed.trendingNow, salt = 83)
+                                val actionHitsList = curateShelf(feed.highAdrenaline, salt = 97)
+                                val horrorList = curateShelf(feed.horrorUnexplained, salt = 109)
+                                val classicsList = curateShelf(feed.classicHits, salt = 127)
+
+                                val allShelvesEmpty = hasQuickFilter &&
+                                    newReleasesList.isEmpty() &&
+                                    popularMoviesList.isEmpty() &&
+                                    webSeriesList.isEmpty() &&
+                                    hindiHitsList.isEmpty() &&
+                                    topAnimeList.isEmpty() &&
+                                    trendingNowList.isEmpty()
+
+                                if (allShelvesEmpty) {
+                                    item(key = "home_empty_quick_filter") {
+                                        SmartFilterEmptyCard(
+                                            onClearFilters = {
+                                                hindiOnly = false
+                                                multiResOnly = false
+                                                downloadReadyOnly = false
+                                            }
+                                        )
+                                    }
+                                }
+
                                 if (newReleasesList.isNotEmpty()) {
                                     item(key = "dynamic_new_releases") {
                                         MediaSectionRow(
@@ -687,8 +867,6 @@ fun HomeScreen(
                                     }
                                 }
 
-                                // 2. Popular Movies
-                                val popularMoviesList = feed.popularMovies.ifEmpty { dynamicSuggestions.suggestedMovies }
                                 if (popularMoviesList.isNotEmpty()) {
                                     item(key = "popular_movies") {
                                         MediaSectionRow(
@@ -703,8 +881,6 @@ fun HomeScreen(
                                     }
                                 }
 
-                                // 3. Web Series
-                                val webSeriesList = feed.seriesSpotlight.ifEmpty { dynamicSuggestions.suggestedSeries }
                                 if (webSeriesList.isNotEmpty()) {
                                     item(key = "web_series_spotlight") {
                                         MediaSectionRow(
@@ -721,16 +897,16 @@ fun HomeScreen(
 
                                 // Dynamic "Because You Watched <Title>" Carousel
                                 val anchorTitle = dynamicSuggestions.becauseYouWatchedTitle
-                                if (!anchorTitle.isNullOrBlank() && dynamicSuggestions.becauseYouWatchedItems.isNotEmpty()) {
+                                if (!anchorTitle.isNullOrBlank() && becauseYouWatchedList.isNotEmpty()) {
                                     item(key = "because_you_watched") {
                                         MediaSectionRow(
                                             title = "Because You Watched $anchorTitle",
                                             sectionKey = "because_you_watched",
                                             icon = Icons.Rounded.Recommend,
-                                            items = dynamicSuggestions.becauseYouWatchedItems,
+                                            items = becauseYouWatchedList,
                                             onItemClick = onOpenDetails,
                                             onSeeAllClick = {
-                                                seeAllSection = "Because You Watched $anchorTitle" to dynamicSuggestions.becauseYouWatchedItems
+                                                seeAllSection = "Because You Watched $anchorTitle" to becauseYouWatchedList
                                             }
                                         )
                                         Spacer(modifier = Modifier.height(24.dp))
@@ -738,99 +914,105 @@ fun HomeScreen(
                                 }
 
                                 // Dynamic Movie Suggestions
-                                if (dynamicSuggestions.suggestedMovies.isNotEmpty()) {
+                                if (suggestedMoviesList.isNotEmpty()) {
                                     item(key = "dynamic_suggested_movies") {
                                         MediaSectionRow(
                                             title = "Suggested Movies",
                                             sectionKey = "suggested_movies",
                                             icon = Icons.Rounded.Movie,
-                                            items = dynamicSuggestions.suggestedMovies,
+                                            items = suggestedMoviesList,
                                             onItemClick = onOpenDetails,
-                                            onSeeAllClick = { seeAllSection = "Suggested Movies" to dynamicSuggestions.suggestedMovies }
+                                            onSeeAllClick = { seeAllSection = "Suggested Movies" to suggestedMoviesList }
                                         )
                                         Spacer(modifier = Modifier.height(24.dp))
                                     }
                                 }
 
                                 // Hindi & Indian Hits
-                                if (feed.hindiIndianHits.isNotEmpty()) {
+                                if (hindiHitsList.isNotEmpty()) {
                                     item(key = "hindi_indian_hits") {
                                         MediaSectionRow(
                                             title = "Hindi & Indian Hits",
                                             sectionKey = "hindi_hits",
                                             icon = Icons.Rounded.GraphicEq,
-                                            items = feed.hindiIndianHits,
+                                            items = hindiHitsList,
                                             onItemClick = onOpenDetails,
-                                            onSeeAllClick = { seeAllSection = "Hindi & Indian Hits" to feed.hindiIndianHits }
+                                            onSeeAllClick = { seeAllSection = "Hindi & Indian Hits" to hindiHitsList }
                                         )
                                         Spacer(modifier = Modifier.height(24.dp))
                                     }
                                 }
 
                                 // Top Anime
-                                if (feed.animeSpotlight.isNotEmpty()) {
+                                if (topAnimeList.isNotEmpty()) {
                                     item(key = "anime_spotlight") {
                                         MediaSectionRow(
                                             title = "Top Anime",
                                             sectionKey = "anime",
                                             icon = Icons.Rounded.AutoAwesome,
-                                            items = feed.animeSpotlight,
+                                            items = topAnimeList,
                                             onItemClick = onOpenDetails,
-                                            onSeeAllClick = { seeAllSection = "Top Anime" to feed.animeSpotlight }
+                                            onSeeAllClick = { seeAllSection = "Top Anime" to topAnimeList }
                                         )
                                         Spacer(modifier = Modifier.height(24.dp))
                                     }
                                 }
 
                                 // Trending Now
-                                item(key = "trending_now") {
-                                    MediaSectionRow(
-                                        title = "Trending Now",
-                                        sectionKey = "trending",
-                                        icon = Icons.Rounded.Whatshot,
-                                        items = feed.trendingNow,
-                                        onItemClick = onOpenDetails,
-                                        onSeeAllClick = { seeAllSection = "Trending Now" to feed.trendingNow }
-                                    )
-                                    Spacer(modifier = Modifier.height(24.dp))
+                                if (trendingNowList.isNotEmpty()) {
+                                    item(key = "trending_now") {
+                                        MediaSectionRow(
+                                            title = "Trending Now",
+                                            sectionKey = "trending",
+                                            icon = Icons.Rounded.Whatshot,
+                                            items = trendingNowList,
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "Trending Now" to trendingNowList }
+                                        )
+                                        Spacer(modifier = Modifier.height(24.dp))
+                                    }
                                 }
 
                                 // Action Hits
-                                item(key = "high_adrenaline") {
-                                    MediaSectionRow(
-                                        title = "Action Hits",
-                                        sectionKey = "action",
-                                        icon = Icons.Rounded.Bolt,
-                                        items = feed.highAdrenaline,
-                                        onItemClick = onOpenDetails,
-                                        onSeeAllClick = { seeAllSection = "Action Hits" to feed.highAdrenaline }
-                                    )
-                                    Spacer(modifier = Modifier.height(24.dp))
+                                if (actionHitsList.isNotEmpty()) {
+                                    item(key = "high_adrenaline") {
+                                        MediaSectionRow(
+                                            title = "Action Hits",
+                                            sectionKey = "action",
+                                            icon = Icons.Rounded.Bolt,
+                                            items = actionHitsList,
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "Action Hits" to actionHitsList }
+                                        )
+                                        Spacer(modifier = Modifier.height(24.dp))
+                                    }
                                 }
 
                                 // Horror & Mystery
-                                item(key = "horror_unexplained") {
-                                    MediaSectionRow(
-                                        title = "Horror & Mystery",
-                                        sectionKey = "horror",
-                                        icon = Icons.Rounded.NightsStay,
-                                        items = feed.horrorUnexplained,
-                                        onItemClick = onOpenDetails,
-                                        onSeeAllClick = { seeAllSection = "Horror & Mystery" to feed.horrorUnexplained }
-                                    )
-                                    Spacer(modifier = Modifier.height(24.dp))
+                                if (horrorList.isNotEmpty()) {
+                                    item(key = "horror_unexplained") {
+                                        MediaSectionRow(
+                                            title = "Horror & Mystery",
+                                            sectionKey = "horror",
+                                            icon = Icons.Rounded.NightsStay,
+                                            items = horrorList,
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "Horror & Mystery" to horrorList }
+                                        )
+                                        Spacer(modifier = Modifier.height(24.dp))
+                                    }
                                 }
 
                                 // Timeless Classics
-                                if (feed.classicHits.isNotEmpty()) {
+                                if (classicsList.isNotEmpty()) {
                                     item(key = "timeless_classics") {
                                         MediaSectionRow(
                                             title = "Timeless Classics",
                                             sectionKey = "classics",
                                             icon = Icons.Rounded.Star,
-                                            items = feed.classicHits,
+                                            items = classicsList,
                                             onItemClick = onOpenDetails,
-                                            onSeeAllClick = { seeAllSection = "Timeless Classics" to feed.classicHits }
+                                            onSeeAllClick = { seeAllSection = "Timeless Classics" to classicsList }
                                         )
                                     }
                                 }
@@ -880,22 +1062,50 @@ fun HomeScreen(
                                         }
                                     }
                                     is UiState.Success -> {
-                                        val rows = filmsState.data.distinctBy { it.mediaKey }.chunked(gridColumns)
+                                        val curatedFilms = rotateVerifiedPosters(
+                                            items = filmsState.data
+                                                .distinctBy { it.mediaKey }
+                                                .filter { hasVerifiedArtwork(it) }
+                                                .ifEmpty { filmsState.data.distinctBy { it.mediaKey } }
+                                                .filter {
+                                                    matchesSmartQuickFilters(
+                                                        item = it,
+                                                        hindiOnly = hindiOnly,
+                                                        multiResOnly = multiResOnly,
+                                                        downloadReadyOnly = downloadReadyOnly
+                                                    )
+                                                },
+                                            seed = rotationSeed,
+                                            salt = 149
+                                        )
+                                        val rows = curatedFilms.chunked(gridColumns)
                                         item(key = "films_grid_header") {
                                             Text(
-                                                text = if (filmsGenre == "All") "All Films" else "$filmsGenre Films",
+                                                text = if (filmsGenre == "All") "All Movies" else "$filmsGenre Movies",
                                                 style = MaterialTheme.typography.headlineMedium,
                                                 color = TextPrimary,
                                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                                             )
                                         }
-                                        items(rows.size, key = { "film_row_$it" }) { rowIdx ->
-                                            PosterGridRow(
-                                                rowItems = rows[rowIdx],
-                                                columns = gridColumns,
-                                                sectionKey = "home_films_grid",
-                                                onOpenDetails = onOpenDetails
-                                            )
+                                        if (rows.isEmpty() && hasQuickFilter) {
+                                            item(key = "films_empty_quick_filter") {
+                                                SmartFilterEmptyCard(
+                                                    onClearFilters = {
+                                                        hindiOnly = false
+                                                        multiResOnly = false
+                                                        downloadReadyOnly = false
+                                                    }
+                                                )
+                                            }
+                                        } else {
+                                            items(rows.size, key = { "film_row_$it" }) { rowIdx ->
+                                                PosterGridRow(
+                                                    rowItems = rows[rowIdx],
+                                                    columns = gridColumns,
+                                                    sectionKey = "home_films_grid",
+                                                    onOpenDetails = onOpenDetails
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -945,7 +1155,23 @@ fun HomeScreen(
                                         }
                                     }
                                     is UiState.Success -> {
-                                        val rows = seriesState.data.distinctBy { it.mediaKey }.chunked(gridColumns)
+                                        val curatedSeries = rotateVerifiedPosters(
+                                            items = seriesState.data
+                                                .distinctBy { it.mediaKey }
+                                                .filter { hasVerifiedArtwork(it) }
+                                                .ifEmpty { seriesState.data.distinctBy { it.mediaKey } }
+                                                .filter {
+                                                    matchesSmartQuickFilters(
+                                                        item = it,
+                                                        hindiOnly = hindiOnly,
+                                                        multiResOnly = multiResOnly,
+                                                        downloadReadyOnly = downloadReadyOnly
+                                                    )
+                                                },
+                                            seed = rotationSeed,
+                                            salt = 163
+                                        )
+                                        val rows = curatedSeries.chunked(gridColumns)
                                         item(key = "series_grid_header") {
                                             Text(
                                                 text = if (seriesGenre == "All") "All Web Series & New Seasons" else "$seriesGenre Series",
@@ -954,14 +1180,86 @@ fun HomeScreen(
                                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                                             )
                                         }
-                                        items(rows.size, key = { "series_row_$it" }) { rowIdx ->
-                                            PosterGridRow(
-                                                rowItems = rows[rowIdx],
-                                                columns = gridColumns,
-                                                sectionKey = "home_series_grid",
-                                                onOpenDetails = onOpenDetails
-                                            )
+                                        if (rows.isEmpty() && hasQuickFilter) {
+                                            item(key = "series_empty_quick_filter") {
+                                                SmartFilterEmptyCard(
+                                                    onClearFilters = {
+                                                        hindiOnly = false
+                                                        multiResOnly = false
+                                                        downloadReadyOnly = false
+                                                    }
+                                                )
+                                            }
+                                        } else {
+                                            items(rows.size, key = { "series_row_$it" }) { rowIdx ->
+                                                PosterGridRow(
+                                                    rowItems = rows[rowIdx],
+                                                    columns = gridColumns,
+                                                    sectionKey = "home_series_grid",
+                                                    onOpenDetails = onOpenDetails
+                                                )
+                                            }
                                         }
+                                    }
+                                }
+                            }
+
+                            HomeFeedFilter.ANIME -> {
+                                val curatedAnime = rotateVerifiedPosters(
+                                    items = animeCatalog
+                                        .filter { hasVerifiedArtwork(it) }
+                                        .ifEmpty { animeCatalog }
+                                        .filter {
+                                            matchesSmartQuickFilters(
+                                                item = it,
+                                                hindiOnly = hindiOnly,
+                                                multiResOnly = multiResOnly,
+                                                downloadReadyOnly = downloadReadyOnly
+                                            )
+                                        },
+                                    seed = rotationSeed,
+                                    salt = 181
+                                )
+                                if (curatedAnime.isNotEmpty()) {
+                                    item(key = "anime_spotlight_row") {
+                                        MediaSectionRow(
+                                            title = "Anime Spotlight",
+                                            sectionKey = "home_anime_spotlight",
+                                            icon = Icons.Rounded.AutoAwesome,
+                                            items = curatedAnime.take(12),
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = "Top Anime" to curatedAnime }
+                                        )
+                                        Spacer(modifier = Modifier.height(20.dp))
+                                    }
+                                }
+                                item(key = "anime_grid_header") {
+                                    Text(
+                                        text = if (hindiOnly) "Hindi & Multi-Audio Anime" else "All Anime Series & Films",
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                    )
+                                }
+                                if (curatedAnime.isEmpty() && hasQuickFilter) {
+                                    item(key = "anime_empty_quick_filter") {
+                                        SmartFilterEmptyCard(
+                                            onClearFilters = {
+                                                hindiOnly = false
+                                                multiResOnly = false
+                                                downloadReadyOnly = false
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    val animeRows = curatedAnime.chunked(gridColumns)
+                                    items(animeRows.size, key = { "anime_row_$it" }) { rowIdx ->
+                                        PosterGridRow(
+                                            rowItems = animeRows[rowIdx],
+                                            columns = gridColumns,
+                                            sectionKey = "home_anime_grid",
+                                            onOpenDetails = onOpenDetails
+                                        )
                                     }
                                 }
                             }
@@ -1061,3 +1359,159 @@ private fun PosterGridRow(
         }
     }
 }
+
+@Composable
+private fun SmartQuickFilterChip(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    accentColor: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) accentColor.copy(alpha = 0.22f) else CardSurface.copy(alpha = 0.85f),
+        border = BorderStroke(
+            width = if (selected) 1.25.dp else 1.dp,
+            color = if (selected) accentColor.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.10f)
+        ),
+        modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = if (selected) Icons.Rounded.Check else icon,
+                contentDescription = label,
+                tint = if (selected) PearlWhite else accentColor,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                ),
+                color = if (selected) PearlWhite else PearlescentSilver
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmartFilterEmptyCard(
+    onClearFilters: () -> Unit
+) {
+    Surface(
+        color = DeepSurface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, SubtleBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 18.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "No titles match these quick filters",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = TextPrimary
+            )
+            Text(
+                text = "Clear one or more filters to browse all Movies, Web Series, Hindi Hits, and Anime.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+            Button(
+                onClick = onClearFilters,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RubyCrimson,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("home_clear_quick_filters_button")
+            ) {
+                Text(
+                    text = "Clear Smart Filters",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+        }
+    }
+}
+
+private fun hasVerifiedArtwork(item: MediaItem): Boolean =
+    item.posterUrl.startsWith("http", ignoreCase = true) ||
+        item.backdropUrl.startsWith("http", ignoreCase = true)
+
+private fun isAnimeItem(item: MediaItem): Boolean =
+    !item.aniListId.isNullOrBlank() ||
+        item.genres.any { it.contains("anime", ignoreCase = true) || it.contains("animation", ignoreCase = true) } ||
+        item.originalLanguage.equals("ja", ignoreCase = true)
+
+private fun matchesSmartQuickFilters(
+    item: MediaItem,
+    hindiOnly: Boolean,
+    multiResOnly: Boolean,
+    downloadReadyOnly: Boolean
+): Boolean {
+    if (hindiOnly) {
+        val hasHindi = item.isHindiDubbed ||
+            item.originalLanguage.equals("hi", ignoreCase = true) ||
+            item.audioBadge.contains("Hindi", ignoreCase = true) ||
+            item.audioBadge.contains("Dual", ignoreCase = true) ||
+            item.spokenLanguages.any { it.equals("hi", ignoreCase = true) || it.contains("Hindi", ignoreCase = true) } ||
+            item.genres.any {
+                it.contains("Hindi", ignoreCase = true) ||
+                    it.contains("Bollywood", ignoreCase = true) ||
+                    it.contains("Indian", ignoreCase = true)
+            }
+        if (!hasHindi) return false
+    }
+    if (multiResOnly) {
+        val year = item.releaseYear.take(4).toIntOrNull() ?: 0
+        val supportsMultiRes = item.hasNxshaPlayableId || item.isFromVegaProvider || item.rating >= 6.5 || year >= 2018
+        if (!supportsMultiRes) return false
+    }
+    if (downloadReadyOnly) {
+        val downloadable = item.isFromVegaProvider ||
+            item.hasNxshaPlayableId ||
+            !item.tmdbId.isNullOrBlank() ||
+            !item.imdbId.isNullOrBlank() ||
+            !item.aniListId.isNullOrBlank() ||
+            !item.archiveId.isNullOrBlank()
+        if (!downloadable) return false
+    }
+    return true
+}
+
+/**
+ * Deterministically rotates and shuffles verified posters per launch / refresh seed
+ * so the home feed stays fresh and visually varied without jittering during scroll.
+ */
+private fun rotateVerifiedPosters(
+    items: List<MediaItem>,
+    seed: Long,
+    salt: Int
+): List<MediaItem> {
+    val distinct = items.distinctBy { it.mediaKey }
+    if (distinct.size <= 2) return distinct
+    val rng = Random(seed * 31L + salt * 997L)
+    val spotlightCap = (distinct.size / 2).coerceIn(3, 8)
+    val head = distinct.take(spotlightCap).shuffled(rng)
+    val tail = distinct.drop(spotlightCap).shuffled(rng)
+    return head + tail
+}
+
