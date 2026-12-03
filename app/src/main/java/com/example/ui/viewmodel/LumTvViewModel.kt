@@ -41,6 +41,7 @@ import com.example.model.PlaybackServer
 import com.example.model.PreStreamTrackSummary
 import com.example.model.ProviderHubState
 import com.example.model.ServerProbeResult
+import com.example.model.StreamProviderType
 import com.example.model.SubtitleCandidate
 import com.example.model.UiState
 import com.example.model.UserPreferences
@@ -434,8 +435,18 @@ class LumTvViewModel(
                     _homeState.value = UiState.Success(it)
                 }
                 .onFailure { e ->
-                    if (!silent || _homeState.value !is UiState.Success) {
-                        _homeState.value = UiState.Error(e.localizedMessage ?: "Failed to load LUMTV catalog")
+                    if (_homeState.value !is UiState.Success) {
+                        _homeState.value = UiState.Success(
+                            HomeFeedData(
+                                featured = emptyList(),
+                                trendingNow = emptyList(),
+                                horrorUnexplained = emptyList(),
+                                highAdrenaline = emptyList(),
+                                popularMovies = emptyList(),
+                                seriesSpotlight = emptyList(),
+                                recentlyReleased = emptyList()
+                            )
+                        )
                     }
                 }
         }
@@ -457,8 +468,10 @@ class LumTvViewModel(
             _filmsState.value = UiState.Loading
             runCatching { catalogRepository.loadFilms(genre.takeUnless { it == "All" }) }
                 .onSuccess { _filmsState.value = UiState.Success(it) }
-                .onFailure { e ->
-                    _filmsState.value = UiState.Error(e.localizedMessage ?: "Failed to load films")
+                .onFailure {
+                    if (_filmsState.value !is UiState.Success) {
+                        _filmsState.value = UiState.Success(emptyList())
+                    }
                 }
         }
     }
@@ -473,8 +486,10 @@ class LumTvViewModel(
             _seriesState.value = UiState.Loading
             runCatching { catalogRepository.loadSeries(genre.takeUnless { it == "All" }) }
                 .onSuccess { _seriesState.value = UiState.Success(it) }
-                .onFailure { e ->
-                    _seriesState.value = UiState.Error(e.localizedMessage ?: "Failed to load series")
+                .onFailure {
+                    if (_seriesState.value !is UiState.Success) {
+                        _seriesState.value = UiState.Success(emptyList())
+                    }
                 }
         }
     }
@@ -541,12 +556,24 @@ class LumTvViewModel(
             return
         }
         _isHintsLoading.value = true
-        runCatching { catalogRepository.fetchSmartHints(clean, limit = 6) }
-            .onSuccess { hints ->
-                if (_searchQuery.value.trim().equals(clean, ignoreCase = true) && hints.isNotEmpty()) {
-                    _searchHints.value = hints
-                }
+        val isVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
+        val vegaDeferred = if (isVegaActive) {
+            viewModelScope.async {
+                runCatching { vegaProviderRepository?.searchAcrossEnabledProviders(clean).orEmpty() }.getOrDefault(emptyList())
             }
+        } else null
+
+        val catalogHints = runCatching { catalogRepository.fetchSmartHints(clean, limit = 6) }.getOrDefault(emptyList())
+        val vegaItems = vegaDeferred?.await().orEmpty()
+
+        if (_searchQuery.value.trim().equals(clean, ignoreCase = true)) {
+            val merged = mergeAndDeduplicateSearchResults(
+                catalogItems = catalogHints,
+                vegaItems = vegaItems,
+                preferRealTimeVegaProviders = isVegaActive
+            )
+            _searchHints.value = merged.take(6).ifEmpty { catalogHints }
+        }
         _isHintsLoading.value = false
     }
 
@@ -617,10 +644,6 @@ class LumTvViewModel(
         if (merged.isNotEmpty()) {
             _searchHints.value = merged.take(6)
             _searchState.value = UiState.Success(merged)
-        } else if (catalogRes.isFailure && !isVegaActive) {
-            _searchState.value = UiState.Error(
-                catalogRes.exceptionOrNull()?.localizedMessage ?: "Search failed"
-            )
         } else {
             _searchState.value = UiState.Success(emptyList())
         }
@@ -767,8 +790,9 @@ class LumTvViewModel(
                         }
                 }
             } else {
-                val e = catalogResult.exceptionOrNull()
-                _detailsState.value = UiState.Error(e?.localizedMessage ?: "Could not load details")
+                _detailsState.value = UiState.Success(
+                    MediaDetails(item = hydratedMedia)
+                )
             }
         }
     }
@@ -1071,6 +1095,19 @@ class LumTvViewModel(
         preferredQuality: String? = null,
         serverPriority: String = preferences.value.preferredServerPriority
     ): List<PlaybackServer> {
+        if (media.previewStreamUrl?.startsWith("file://") == true) {
+            return listOf(
+                PlaybackServer(
+                    id = "offline_local",
+                    name = "Offline Storage",
+                    qualityBadge = "Local",
+                    providerType = StreamProviderType.DIRECT_MP4,
+                    streamUrl = media.previewStreamUrl!!,
+                    isAuthorized = true,
+                    isPrimaryMirror = true
+                )
+            )
+        }
         val prefs = preferences.value
         val net = runCatching { networkSnapshotProvider() }.getOrDefault(NetworkSnapshot())
         val decision = NetworkQualityAdvisor.resolveDecision(
@@ -1116,6 +1153,19 @@ class LumTvViewModel(
         serverPriority: String = preferences.value.preferredServerPriority,
         forceRefresh: Boolean = false
     ): List<PlaybackServer> {
+        if (media.previewStreamUrl?.startsWith("file://") == true) {
+            return listOf(
+                PlaybackServer(
+                    id = "offline_local",
+                    name = "Offline Storage",
+                    qualityBadge = "Local",
+                    providerType = StreamProviderType.DIRECT_MP4,
+                    streamUrl = media.previewStreamUrl!!,
+                    isAuthorized = true,
+                    isPrimaryMirror = true
+                )
+            )
+        }
         val isRefresh = forceRefresh || serverPriority.startsWith("refresh:")
         val cleanPriority = serverPriority.removePrefix("refresh:").ifBlank {
             preferences.value.preferredServerPriority

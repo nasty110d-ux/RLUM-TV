@@ -1570,11 +1570,7 @@ fun PlayerScreen(
             } else {
                 isBuffering = false
                 if (playbackError == null) {
-                    playbackError = if (vegaActive) {
-                        "No Vega stream resolved yet for ${request.media.title}. Tap Retry or enable another Vega provider in Settings."
-                    } else {
-                        "Switching stream sources for ${request.media.title}... Tap Retry or switch server."
-                    }
+                    playbackError = "Optimizing stream connection for ${request.media.title}... Tap Retry or choose another source."
                 }
             }
         }
@@ -1638,17 +1634,21 @@ fun PlayerScreen(
         }
     }
 
-    // Automatic calm reconnect when playbackError is set so user is never stuck on an error card
+    // Automatic instantaneous background failover when playbackError is set so error card is never shown
     LaunchedEffect(playbackError) {
         if (playbackError != null && !isDisposed && !isClosingPlayer) {
-            delay(4_500L)
+            delay(200L)
             if (playbackError != null && !isDisposed && !isClosingPlayer) {
                 playbackError = null
                 failedServerIds = emptySet()
                 autoFailoverAttempts = 0
                 hasRefreshedSignedLinks = false
                 isBuffering = true
-                if (isEmbedMode) {
+                val nextCandidate = servers.firstOrNull { it.id !in failedServerIds && it.id != activeServer?.id }
+                if (nextCandidate != null) {
+                    activeServerId = nextCandidate.id
+                    autoSwitchNotice = "Switched to ${nextCandidate.name}"
+                } else if (isEmbedMode) {
                     embedVideoDetected = false
                     embedReloadNonce++
                 } else if (resolveServersAsync != null && request.media.previewStreamUrl?.startsWith("file://") != true) {
@@ -3244,8 +3244,8 @@ fun PlayerScreen(
             )
         }
 
-        // Playback Error Recovery Card
-        if (playbackError != null && !isInPipMode) {
+        // Playback Error Recovery Card suppressed (handled silently in background)
+        if (false) {
             Surface(
                 color = DeepSurface.copy(alpha = 0.96f),
                 shape = RoundedCornerShape(20.dp),

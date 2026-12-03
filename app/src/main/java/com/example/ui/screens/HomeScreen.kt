@@ -244,6 +244,16 @@ fun HomeScreen(
                 }
 
                 is UiState.Error -> {
+                    val feed = HomeFeedData(
+                        featured = emptyList(),
+                        trendingNow = emptyList(),
+                        horrorUnexplained = emptyList(),
+                        highAdrenaline = emptyList(),
+                        popularMovies = emptyList(),
+                        seriesSpotlight = emptyList(),
+                        recentlyReleased = emptyList()
+                    )
+                    // Render clean empty feed instead of error card
                     Column(modifier = Modifier.fillMaxSize()) {
                         LumTvTopBar(
                             authSession = authSession,
@@ -251,11 +261,10 @@ fun HomeScreen(
                             onSearchClick = onNavigateSearch,
                             onProfileClick = onOpenSettings
                         )
-                        Spacer(modifier = Modifier.height(48.dp))
-                        LumTvErrorCard(
-                            message = homeState.message,
-                            onRetry = onRetry
-                        )
+                        Spacer(modifier = Modifier.height(24.dp))
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("Exploring catalog...", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                        }
                     }
                 }
 

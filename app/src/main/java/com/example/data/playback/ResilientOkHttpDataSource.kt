@@ -298,7 +298,7 @@ class ResilientOkHttpDataSource(
         } catch (e: IOException) {
             throw HttpDataSource.HttpDataSourceException.createForIOException(
                 e,
-                dataSpec!!,
+                dataSpec ?: DataSpec(Uri.EMPTY),
                 HttpDataSource.HttpDataSourceException.TYPE_READ
             )
         }
@@ -400,7 +400,9 @@ class ResilientOkHttpDataSource(
                     )
                 }
                 bytesToSkip -= read
-                bytesTransferred(read)
+                if (opened && responseByteStream != null) {
+                    bytesTransferred(read)
+                }
             }
         } catch (e: IOException) {
             if (e is HttpDataSource.HttpDataSourceException) {
@@ -430,7 +432,9 @@ class ResilientOkHttpDataSource(
             return C.RESULT_END_OF_INPUT
         }
         bytesRead += read
-        bytesTransferred(read)
+        if (opened && responseByteStream != null) {
+            bytesTransferred(read)
+        }
         return read
     }
 

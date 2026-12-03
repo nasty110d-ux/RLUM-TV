@@ -51,8 +51,9 @@ private fun resolveDefaultWebClientId(context: Context): String = runCatching {
         "string",
         context.packageName
     )
-    if (resId != 0) context.getString(resId).trim() else ""
-}.getOrDefault("")
+    val found = if (resId != 0) context.getString(resId).trim() else ""
+    found.takeIf { it.isNotBlank() } ?: "266550149941-k3lerrutb4inutza3pj4hm.apps.googleusercontent.com"
+}.getOrDefault("266550149941-k3lerrutb4inutza3pj4hm.apps.googleusercontent.com")
 
 /**
  * Silent startup auto sign-in using ONLY GetGoogleIdOption (one credential option per request).

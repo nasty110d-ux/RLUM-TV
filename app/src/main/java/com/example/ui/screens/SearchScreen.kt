@@ -1372,6 +1372,24 @@ private fun VegaExpandedSearchResultsView(
         }
     }
 
+    val visibleSections = remember(sections, typeFilter, languageFilter, genreFilter, yearFilter) {
+        sections.filter { section ->
+            val filtered = filterSearchCatalog(
+                items = section.items,
+                typeFilter = typeFilter,
+                languageFilter = languageFilter,
+                genreFilter = genreFilter,
+                yearFilter = yearFilter
+            )
+            when (section.status) {
+                VegaExpandProviderStatus.LOADING -> true
+                VegaExpandProviderStatus.READY -> filtered.isNotEmpty()
+                VegaExpandProviderStatus.ERROR -> filtered.isNotEmpty()
+                VegaExpandProviderStatus.EMPTY -> false
+            }
+        }
+    }
+
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1397,7 +1415,7 @@ private fun VegaExpandedSearchResultsView(
                         )
                     }
                     Text(
-                        text = "${sections.size} providers · $totalMatches results",
+                        text = "${visibleSections.size} providers · $totalMatches results",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = TextSecondary
                     )
@@ -1414,7 +1432,7 @@ private fun VegaExpandedSearchResultsView(
         }
 
         items(
-            items = sections,
+            items = visibleSections,
             key = { "expand_section_${it.providerId}" }
         ) { section ->
             val filteredItems = remember(
