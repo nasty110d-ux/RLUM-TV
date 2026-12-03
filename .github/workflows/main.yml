@@ -207,19 +207,77 @@ jobs:
             printf 'TMDB_API_KEY=TMDB_API_KEY_DEFAULT_VALUE\n' > "$ENV_EXAMPLE"
           fi
 
-          # Restore app/google-services.json from secret if absent in checkout
-          if [ ! -f "$GOOGLE_SERVICES" ] || [ ! -s "$GOOGLE_SERVICES" ]; then
-            if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-              echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret..."
-              python3 - "$GOOGLE_SERVICES" <<'PY'
+          # Restore app/google-services.json using priority order:
+          # 1. GOOGLE_SERVICES_JSON_BASE64 GitHub Secret
+          # 2. Existing ./app/google-services.json in checkout
+          # 3. Reconstruct Firebase client config for com.aistudio.lumtv.xacjho (AI Studio omits google-services.json on GitHub push)
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret..."
+            python3 - "$GOOGLE_SERVICES" <<'PY'
           import base64, os, pathlib, sys
           cleaned = "".join(os.environ["GOOGLE_SERVICES_JSON_BASE64"].split())
+          pathlib.Path(sys.argv[1]).parent.mkdir(parents=True, exist_ok=True)
           pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(cleaned))
           PY
-            else
-              echo "::error::app/google-services.json is missing or empty and GOOGLE_SERVICES_JSON_BASE64 secret is not set."
-              exit 1
-            fi
+          elif [ ! -f "$GOOGLE_SERVICES" ] || [ ! -s "$GOOGLE_SERVICES" ]; then
+            echo "app/google-services.json was omitted in GitHub push; generating Firebase config for com.aistudio.lumtv.xacjho..."
+            python3 - "$GOOGLE_SERVICES" <<'PY'
+          import json, pathlib, sys
+
+          config = {
+              "project_info": {
+                  "project_number": "1070520293874",
+                  "project_id": "unified-skein-440719-s9",
+                  "storage_bucket": "unified-skein-440719-s9.firebasestorage.app",
+              },
+              "client": [
+                  {
+                      "client_info": {
+                          "mobilesdk_app_id": "1:1070520293874:android:f98d9e48b2210b764ab36b",
+                          "android_client_info": {
+                              "package_name": "com.aistudio.lumtv.xacjho",
+                          },
+                      },
+                      "oauth_client": [
+                          {
+                              "client_id": "1070520293874-4lgs5uroskdd80288j9rgsj6bf7h0f65.apps.googleusercontent.com",
+                              "client_type": 1,
+                              "android_info": {
+                                  "package_name": "com.aistudio.lumtv.xacjho",
+                                  "certificate_hash": "2fd9ef18766f48b2226e02076c9c91ecbe1f2277",
+                              },
+                          },
+                          {
+                              "client_id": "1070520293874-u69afd1sqp5gkpvk2s2jpf2ok1pmvabb.apps.googleusercontent.com",
+                              "client_type": 3,
+                          },
+                      ],
+                      "api_key": [
+                          {
+                              "current_key": "AIzaSyAovrnr13G2YvMmGBryhCvfRQzk5mvZ0NM",
+                          },
+                      ],
+                      "services": {
+                          "appinvite_service": {
+                              "other_platform_oauth_client": [
+                                  {
+                                      "client_id": "1070520293874-u69afd1sqp5gkpvk2s2jpf2ok1pmvabb.apps.googleusercontent.com",
+                                      "client_type": 3,
+                                  },
+                              ],
+                          },
+                      },
+                  },
+              ],
+              "configuration_version": "1",
+          }
+
+          out_path = pathlib.Path(sys.argv[1])
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+          out_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+          PY
+          else
+            echo "Using existing app/google-services.json from repository checkout."
           fi
 
           # Restore debug.keystore using priority order:
