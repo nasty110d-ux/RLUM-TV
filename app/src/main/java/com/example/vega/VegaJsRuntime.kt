@@ -5,9 +5,12 @@ import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.define
 import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import com.example.data.playback.NxshaNetworkConfig
@@ -65,6 +68,11 @@ class VegaJsRuntime(
     private val maxExecutionMs: Long = DEFAULT_EXECUTION_TIMEOUT_MS
 ) {
     private val guardedHttpClient: OkHttpClient = httpClient.newBuilder()
+        .apply {
+            if (httpClient.cookieJar == CookieJar.NO_COOKIES) {
+                cookieJar(InMemoryVegaCookieJar())
+            }
+        }
         .addNetworkInterceptor { chain ->
             val req = chain.request()
             validateSafeHttpUrl(req.url, allowLoopbackForTests)
@@ -187,80 +195,88 @@ class VegaJsRuntime(
         parseStreamsJson(raw, providerId = providerId, releaseTitle = releaseTitle)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun evaluateCatalogScript(
         providerId: String,
         scriptSource: String
-    ): String = withContext(Dispatchers.IO) {
-        val domSession = JsoupDomRegistry()
-        val quickJs = QuickJs.create(Dispatchers.IO)
-        val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
-        val isDisposed = AtomicBoolean(false)
-        val inFlightAsync = AtomicInteger(0)
-        try {
-            withTimeout(maxExecutionMs) {
-                installQuickJsBridge(quickJs, providerId, domSession, activeCalls, isDisposed, inFlightAsync)
-                val catalogBootstrap = buildBootstrapJs(
-                    providerId = providerId,
-                    scriptSource = scriptSource,
-                    functionName = "__readCatalogExports",
-                    argsJson = "{}"
-                )
-                val result = quickJs.evaluate<String>(catalogBootstrap)
-                coroutineContext.ensureActive()
-                result
-            }
-        } finally {
-            withContext(NonCancellable) {
-                isDisposed.set(true)
-                activeCalls.values.forEach { runCatching { it.cancel() } }
-                activeCalls.clear()
-                val deadlineMs = System.currentTimeMillis() + 3_000L
-                while (inFlightAsync.get() > 0 && System.currentTimeMillis() < deadlineMs) {
-                    delay(15L)
+    ): String = globalVmSemaphore.withPermit {
+        val vmDispatcher = Dispatchers.IO.limitedParallelism(1)
+        withContext(vmDispatcher) {
+            val domSession = JsoupDomRegistry()
+            val quickJs = QuickJs.create(vmDispatcher)
+            val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
+            val isDisposed = AtomicBoolean(false)
+            val inFlightAsync = AtomicInteger(0)
+            try {
+                withTimeout(maxExecutionMs) {
+                    installQuickJsBridge(quickJs, providerId, domSession, activeCalls, isDisposed, inFlightAsync)
+                    val catalogBootstrap = buildBootstrapJs(
+                        providerId = providerId,
+                        scriptSource = scriptSource,
+                        functionName = "__readCatalogExports",
+                        argsJson = "{}"
+                    )
+                    val result = quickJs.evaluate<String>(catalogBootstrap)
+                    coroutineContext.ensureActive()
+                    result
                 }
-                delay(25L)
-                domSession.clear()
-                runCatching { quickJs.close() }
+            } finally {
+                withContext(vmDispatcher + NonCancellable) {
+                    isDisposed.set(true)
+                    activeCalls.values.forEach { runCatching { it.cancel() } }
+                    activeCalls.clear()
+                    val deadlineMs = System.currentTimeMillis() + 6_000L
+                    while (inFlightAsync.get() > 0 && System.currentTimeMillis() < deadlineMs) {
+                        delay(15L)
+                    }
+                    delay(25L)
+                    domSession.clear()
+                    runCatching { quickJs.close() }
+                }
             }
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun evaluateProviderFunction(
         providerId: String,
         scriptSource: String,
         functionName: String,
         argsJson: String
-    ): String = withContext(Dispatchers.IO) {
-        val domSession = JsoupDomRegistry()
-        val quickJs = QuickJs.create(Dispatchers.IO)
-        val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
-        val isDisposed = AtomicBoolean(false)
-        val inFlightAsync = AtomicInteger(0)
-        try {
-            withTimeout(maxExecutionMs) {
-                installQuickJsBridge(quickJs, providerId, domSession, activeCalls, isDisposed, inFlightAsync)
-                val bootstrapScript = buildBootstrapJs(
-                    providerId = providerId,
-                    scriptSource = scriptSource,
-                    functionName = functionName,
-                    argsJson = argsJson
-                )
-                val result = quickJs.evaluate<String>(bootstrapScript)
-                coroutineContext.ensureActive()
-                result
-            }
-        } finally {
-            withContext(NonCancellable) {
-                isDisposed.set(true)
-                activeCalls.values.forEach { runCatching { it.cancel() } }
-                activeCalls.clear()
-                val deadlineMs = System.currentTimeMillis() + 3_000L
-                while (inFlightAsync.get() > 0 && System.currentTimeMillis() < deadlineMs) {
-                    delay(15L)
+    ): String = globalVmSemaphore.withPermit {
+        val vmDispatcher = Dispatchers.IO.limitedParallelism(1)
+        withContext(vmDispatcher) {
+            val domSession = JsoupDomRegistry()
+            val quickJs = QuickJs.create(vmDispatcher)
+            val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
+            val isDisposed = AtomicBoolean(false)
+            val inFlightAsync = AtomicInteger(0)
+            try {
+                withTimeout(maxExecutionMs) {
+                    installQuickJsBridge(quickJs, providerId, domSession, activeCalls, isDisposed, inFlightAsync)
+                    val bootstrapScript = buildBootstrapJs(
+                        providerId = providerId,
+                        scriptSource = scriptSource,
+                        functionName = functionName,
+                        argsJson = argsJson
+                    )
+                    val result = quickJs.evaluate<String>(bootstrapScript)
+                    coroutineContext.ensureActive()
+                    result
                 }
-                delay(25L)
-                domSession.clear()
-                runCatching { quickJs.close() }
+            } finally {
+                withContext(vmDispatcher + NonCancellable) {
+                    isDisposed.set(true)
+                    activeCalls.values.forEach { runCatching { it.cancel() } }
+                    activeCalls.clear()
+                    val deadlineMs = System.currentTimeMillis() + 6_000L
+                    while (inFlightAsync.get() > 0 && System.currentTimeMillis() < deadlineMs) {
+                        delay(15L)
+                    }
+                    delay(25L)
+                    domSession.clear()
+                    runCatching { quickJs.close() }
+                }
             }
         }
     }
@@ -280,7 +296,13 @@ class VegaJsRuntime(
                 try {
                     coroutineContext.ensureActive()
                     val reqJson = args.getOrNull(0)?.toString().orEmpty()
-                    performHttpRequest(reqJson, activeCalls)
+                    withContext(Dispatchers.IO) {
+                        if (isDisposed.get()) {
+                            """{"status":0,"ok":false,"url":"","headers":{},"dataText":""}"""
+                        } else {
+                            performHttpRequest(reqJson, activeCalls)
+                        }
+                    }
                 } finally {
                     inFlightAsync.decrementAndGet()
                 }
@@ -295,7 +317,9 @@ class VegaJsRuntime(
                 inFlightAsync.incrementAndGet()
                 try {
                     val key = args.getOrNull(0)?.toString().orEmpty()
-                    kvStorage.getString(providerId, key)
+                    withContext(Dispatchers.IO) {
+                        if (isDisposed.get()) null else kvStorage.getString(providerId, key)
+                    }
                 } finally {
                     inFlightAsync.decrementAndGet()
                 }
@@ -306,7 +330,9 @@ class VegaJsRuntime(
                 try {
                     val key = args.getOrNull(0)?.toString().orEmpty()
                     val value = args.getOrNull(1)?.toString().orEmpty()
-                    kvStorage.setString(providerId, key, value)
+                    withContext(Dispatchers.IO) {
+                        if (!isDisposed.get()) kvStorage.setString(providerId, key, value)
+                    }
                     true
                 } finally {
                     inFlightAsync.decrementAndGet()
@@ -317,7 +343,9 @@ class VegaJsRuntime(
                 inFlightAsync.incrementAndGet()
                 try {
                     val key = args.getOrNull(0)?.toString().orEmpty()
-                    kvStorage.deleteKey(providerId, key)
+                    withContext(Dispatchers.IO) {
+                        if (!isDisposed.get()) kvStorage.deleteKey(providerId, key)
+                    }
                     true
                 } finally {
                     inFlightAsync.decrementAndGet()
@@ -328,7 +356,24 @@ class VegaJsRuntime(
                 inFlightAsync.incrementAndGet()
                 try {
                     val targetId = args.getOrNull(0)?.toString()?.takeIf { it.isNotBlank() } ?: providerId
-                    baseUrlResolver(targetId)
+                    withContext(Dispatchers.IO) {
+                        if (isDisposed.get()) "" else baseUrlResolver(targetId)
+                    }
+                } finally {
+                    inFlightAsync.decrementAndGet()
+                }
+            }
+            asyncFunction("delayMs") { args ->
+                if (isDisposed.get()) return@asyncFunction false
+                inFlightAsync.incrementAndGet()
+                try {
+                    val ms = (args.getOrNull(0) as? Number)?.toLong()?.coerceIn(0L, 15_000L) ?: 0L
+                    if (ms > 0L) {
+                        delay(ms)
+                    }
+                    !isDisposed.get()
+                } catch (_: Throwable) {
+                    false
                 } finally {
                     inFlightAsync.decrementAndGet()
                 }
@@ -372,14 +417,39 @@ class VegaJsRuntime(
             }
             function("base64Encode") { args ->
                 val input = args.getOrNull(0)?.toString().orEmpty()
-                Base64.getEncoder().encodeToString(input.toByteArray(StandardCharsets.UTF_8))
+                Base64.getEncoder().encodeToString(input.toByteArray(StandardCharsets.ISO_8859_1))
             }
             function("base64Decode") { args ->
-                val input = args.getOrNull(0)?.toString().orEmpty().trim()
+                val input = args.getOrNull(0)?.toString().orEmpty().replace(Regex("\\s+"), "")
+                if (input.isEmpty()) return@function ""
                 runCatching {
                     val normalized = input.replace('-', '+').replace('_', '/')
                     val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-                    String(Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
+                    val decoded = runCatching { Base64.getMimeDecoder().decode(padded) }
+                        .getOrElse { Base64.getDecoder().decode(padded) }
+                    String(decoded, StandardCharsets.UTF_8)
+                }.getOrDefault("")
+            }
+            function("base64DecodeBytesJson") { args ->
+                val input = args.getOrNull(0)?.toString().orEmpty().replace(Regex("\\s+"), "")
+                if (input.isEmpty()) return@function "[]"
+                runCatching {
+                    val normalized = input.replace('-', '+').replace('_', '/')
+                    val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+                    val decoded = runCatching { Base64.getMimeDecoder().decode(padded) }
+                        .getOrElse { Base64.getDecoder().decode(padded) }
+                    val arr = JSONArray()
+                    decoded.forEach { b -> arr.put(b.toInt() and 0xFF) }
+                    arr.toString()
+                }.getOrDefault("[]")
+            }
+            function("base64EncodeBytesJson") { args ->
+                val json = args.getOrNull(0)?.toString().orEmpty()
+                if (json.isBlank()) return@function ""
+                runCatching {
+                    val arr = JSONArray(json)
+                    val bytes = ByteArray(arr.length()) { idx -> (arr.optInt(idx, 0) and 0xFF).toByte() }
+                    Base64.getEncoder().encodeToString(bytes)
                 }.getOrDefault("")
             }
             function("md5Hex") { args ->
@@ -429,32 +499,92 @@ class VegaJsRuntime(
         else raw.joinToString("") { "%02x".format(it) }
     }.getOrDefault("")
 
+    private fun decodeKeyOrIvString(raw: String): ByteArray {
+        val hexPrefix = "__HEX__:"
+        if (raw.startsWith(hexPrefix)) {
+            val cleanHex = raw.removePrefix(hexPrefix).replace(Regex("[^0-9a-fA-F]"), "")
+            val len = cleanHex.length / 2
+            return ByteArray(len) { idx ->
+                cleanHex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+            }
+        }
+        return raw.toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun evpBytesToKeyMd5(password: ByteArray, salt: ByteArray, keyLen: Int = 32, ivLen: Int = 16): Pair<ByteArray, ByteArray> {
+        val totalLen = keyLen + ivLen
+        val result = ByteArrayOutputStream()
+        var block = ByteArray(0)
+        val md5 = MessageDigest.getInstance("MD5")
+        while (result.size() < totalLen) {
+            md5.reset()
+            if (block.isNotEmpty()) md5.update(block)
+            md5.update(password)
+            md5.update(salt)
+            block = md5.digest()
+            result.write(block)
+        }
+        val all = result.toByteArray()
+        return all.copyOfRange(0, keyLen) to all.copyOfRange(keyLen, keyLen + ivLen)
+    }
+
     private fun aesCbcTransform(input: String, keyStr: String, ivStr: String, encrypt: Boolean): String = runCatching {
-        val rawKey = keyStr.toByteArray(StandardCharsets.UTF_8)
-        val keyLen = when {
-            rawKey.size >= 32 -> 32
-            rawKey.size >= 24 -> 24
-            else -> 16
-        }
-        val keyBytes = ByteArray(keyLen)
-        rawKey.copyInto(keyBytes, 0, 0, minOf(rawKey.size, keyLen))
-        val ivBytes = ByteArray(16)
-        val rawIv = ivStr.toByteArray(StandardCharsets.UTF_8)
-        if (rawIv.isNotEmpty()) {
-            rawIv.copyInto(ivBytes, 0, 0, minOf(rawIv.size, 16))
-        }
-        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-        cipher.init(
-            if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE,
-            SecretKeySpec(keyBytes, "AES"),
-            IvParameterSpec(ivBytes)
-        )
-        if (encrypt) {
-            Base64.getEncoder().encodeToString(cipher.doFinal(input.toByteArray(StandardCharsets.UTF_8)))
-        } else {
-            val normalized = input.trim().replace('-', '+').replace('_', '/')
+        if (!encrypt) {
+            val normalized = input.trim().replace('-', '+').replace('_', '/').replace(Regex("\\s+"), "")
             val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-            String(cipher.doFinal(Base64.getDecoder().decode(padded)), StandardCharsets.UTF_8)
+            val decodedCipher = runCatching { Base64.getMimeDecoder().decode(padded) }
+                .getOrElse { Base64.getDecoder().decode(padded) }
+            // Support CryptoJS OpenSSL passphrase format ("Salted__" + 8-byte salt)
+            if (decodedCipher.size > 16 &&
+                decodedCipher[0] == 'S'.code.toByte() &&
+                decodedCipher[1] == 'a'.code.toByte() &&
+                decodedCipher[2] == 'l'.code.toByte() &&
+                decodedCipher[3] == 't'.code.toByte() &&
+                decodedCipher[4] == 'e'.code.toByte() &&
+                decodedCipher[5] == 'd'.code.toByte() &&
+                decodedCipher[6] == '_'.code.toByte() &&
+                decodedCipher[7] == '_'.code.toByte()
+            ) {
+                val salt = decodedCipher.copyOfRange(8, 16)
+                val body = decodedCipher.copyOfRange(16, decodedCipher.size)
+                val (keyBytes, ivBytes) = evpBytesToKeyMd5(decodeKeyOrIvString(keyStr), salt)
+                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
+                return@runCatching String(cipher.doFinal(body), StandardCharsets.UTF_8)
+            }
+            val rawKey = decodeKeyOrIvString(keyStr)
+            val keyLen = when {
+                rawKey.size >= 32 -> 32
+                rawKey.size >= 24 -> 24
+                else -> 16
+            }
+            val keyBytes = ByteArray(keyLen)
+            rawKey.copyInto(keyBytes, 0, 0, minOf(rawKey.size, keyLen))
+            val ivBytes = ByteArray(16)
+            val rawIv = decodeKeyOrIvString(ivStr)
+            if (rawIv.isNotEmpty()) {
+                rawIv.copyInto(ivBytes, 0, 0, minOf(rawIv.size, 16))
+            }
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
+            String(cipher.doFinal(decodedCipher), StandardCharsets.UTF_8)
+        } else {
+            val rawKey = decodeKeyOrIvString(keyStr)
+            val keyLen = when {
+                rawKey.size >= 32 -> 32
+                rawKey.size >= 24 -> 24
+                else -> 16
+            }
+            val keyBytes = ByteArray(keyLen)
+            rawKey.copyInto(keyBytes, 0, 0, minOf(rawKey.size, keyLen))
+            val ivBytes = ByteArray(16)
+            val rawIv = decodeKeyOrIvString(ivStr)
+            if (rawIv.isNotEmpty()) {
+                rawIv.copyInto(ivBytes, 0, 0, minOf(rawIv.size, 16))
+            }
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
+            Base64.getEncoder().encodeToString(cipher.doFinal(input.toByteArray(StandardCharsets.UTF_8)))
         }
     }.getOrDefault("")
 
@@ -470,6 +600,7 @@ class VegaJsRuntime(
         validateSafeHttpUrl(parsed, allowLoopbackForTests)
 
         val method = reqObj.optString("method", "GET").trim().uppercase()
+        val maxRedirects = reqObj.optInt("maxRedirects", 5)
         val headersObj = reqObj.optJSONObject("headers")
         val builder = Request.Builder().url(parsed)
         if (headersObj != null) {
@@ -504,10 +635,19 @@ class VegaJsRuntime(
         }
 
         val timeoutMs = reqObj.optLong("timeout", 15_000L).coerceIn(1_000L, 30_000L)
-        val callClient = if (timeoutMs != 15_000L) {
+        val noFollow = maxRedirects <= 0
+        val callClient = if (timeoutMs != 15_000L || noFollow) {
             guardedHttpClient.newBuilder()
-                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .apply {
+                    if (timeoutMs != 15_000L) {
+                        connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                        readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    }
+                    if (noFollow) {
+                        followRedirects(false)
+                        followSslRedirects(false)
+                    }
+                }
                 .build()
         } else {
             guardedHttpClient
@@ -517,14 +657,37 @@ class VegaJsRuntime(
         if (callId.isNotBlank()) activeCalls[callId] = call
         return try {
             var resp = call.execute()
-            // Bounded 1-shot HTTP/1.1 + clean browser header recovery for 403 / 426 / 429 on Castle, MovieBox & Vega hosts
-            if (resp.code in setOf(403, 426, 429) && method == "GET") {
-                val retryReq = builtRequest.newBuilder()
+            // Bounded 1-shot HTTP/1.1 + clean browser header recovery for 403 / 426 / 429 / 503 on Castle, MovieBox & Vega hosts
+            if (!noFollow && resp.code in setOf(403, 426, 429, 502, 503) && (method == "GET" || method == "POST")) {
+                val hostLower = parsed.host.lowercase()
+                val pathLower = parsed.encodedPath.lowercase()
+                val isApiRequest = hostLower.contains("aoneroom") ||
+                    hostLower.contains("moviebox") ||
+                    hostLower.contains("hlowb") ||
+                    hostLower.contains("castletv") ||
+                    hostLower.contains("hakunaymatata") ||
+                    pathLower.contains("/wefeed-") ||
+                    pathLower.contains("/api/")
+                val retryBuilder = builtRequest.newBuilder()
                     .header("User-Agent", NxshaNetworkConfig.DEFAULT_USER_AGENT)
-                    .header("Accept", "text/html,application/xhtml+xml,application/json,*/*;q=0.9")
+                    .header("Accept", if (isApiRequest) "application/json, text/plain, */*" else "text/html,application/xhtml+xml,application/json,*/*;q=0.9")
                     .header("Accept-Language", "en-US,en;q=0.9,hi;q=0.8")
-                    .removeHeader("Origin")
-                    .build()
+                if (isApiRequest) {
+                    retryBuilder
+                        .header("Sec-Fetch-Dest", "empty")
+                        .header("Sec-Fetch-Mode", "cors")
+                        .header("Sec-Fetch-Site", "cross-site")
+                } else {
+                    retryBuilder
+                        .header("Sec-Fetch-Dest", "document")
+                        .header("Sec-Fetch-Mode", "navigate")
+                        .header("Sec-Fetch-Site", "same-origin")
+                        .removeHeader("Origin")
+                }
+                if (builtRequest.header("Referer").isNullOrBlank()) {
+                    retryBuilder.header("Referer", "${parsed.scheme}://${parsed.host}/")
+                }
+                val retryReq = retryBuilder.build()
                 val retryResp = runCatching { guardedHttp11Client.newCall(retryReq).execute() }.getOrNull()
                 if (retryResp != null && retryResp.isSuccessful) {
                     runCatching { resp.close() }
@@ -567,8 +730,10 @@ class VegaJsRuntime(
             await (async () => {
               const globalScope = globalThis;
               globalScope.providerGlobal = globalScope;
+              globalScope.global = globalScope;
               globalScope.self = globalScope;
               globalScope.window = globalScope;
+              globalScope.process = { env: {}, version: "v18.0.0", platform: "linux", nextTick: (fn, ...a) => Promise.resolve().then(() => fn(...a)) };
               globalScope.atob = (s) => __lumtvBridge.base64Decode(String(s ?? ""));
               globalScope.btoa = (s) => __lumtvBridge.base64Encode(String(s ?? ""));
               globalScope.console = {
@@ -580,15 +745,29 @@ class VegaJsRuntime(
               };
 
               if (typeof globalScope.setTimeout !== "function") {
-                globalScope.setTimeout = (fn, _ms, ...args) => {
+                let __lumtvTimerSeq = 1;
+                const __lumtvActiveTimers = new Set();
+                globalScope.setTimeout = (fn, ms, ...args) => {
+                  const id = __lumtvTimerSeq++;
                   if (typeof fn === "function") {
-                    Promise.resolve().then(() => { try { fn(...args); } catch (_) {} });
+                    __lumtvActiveTimers.add(id);
+                    const delayVal = Math.max(0, Math.min(15000, Number(ms) || 0));
+                    (async () => {
+                      if (delayVal >= 20) {
+                        const alive = await __lumtvBridge.delayMs(delayVal);
+                        if (!alive) return;
+                      } else {
+                        await Promise.resolve();
+                      }
+                      if (!__lumtvActiveTimers.delete(id)) return;
+                      try { fn(...args); } catch (_) {}
+                    })();
                   }
-                  return 1;
+                  return id;
                 };
-                globalScope.clearTimeout = () => {};
-                globalScope.setInterval = () => 1;
-                globalScope.clearInterval = () => {};
+                globalScope.clearTimeout = (id) => { __lumtvActiveTimers.delete(id); };
+                globalScope.setInterval = (fn, ms, ...args) => globalScope.setTimeout(fn, ms, ...args);
+                globalScope.clearInterval = (id) => { __lumtvActiveTimers.delete(id); };
               }
 
               class LumTextEncoder {
@@ -627,8 +806,9 @@ class VegaJsRuntime(
                   const enc = String(encoding || "utf8").toLowerCase();
                   if (typeof input === "string") {
                     if (enc === "base64" || enc === "base64url") {
-                      const decoded = __lumtvBridge.base64Decode(input);
-                      return new LumBuffer(new LumTextEncoder().encode(decoded));
+                      const jsonBytes = __lumtvBridge.base64DecodeBytesJson(input);
+                      const arr = JSON.parse(jsonBytes || "[]");
+                      return new LumBuffer(arr);
                     }
                     if (enc === "hex") {
                       const clean = input.replace(/[^0-9a-fA-F]/g, "");
@@ -636,6 +816,11 @@ class VegaJsRuntime(
                       for (let i = 0; i < out.length; i++) {
                         out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) & 0xff;
                       }
+                      return out;
+                    }
+                    if (enc === "latin1" || enc === "binary" || enc === "ascii") {
+                      const out = new LumBuffer(input.length);
+                      for (let i = 0; i < input.length; i++) out[i] = input.charCodeAt(i) & 0xff;
                       return out;
                     }
                     return new LumBuffer(new LumTextEncoder().encode(input));
@@ -668,12 +853,17 @@ class VegaJsRuntime(
                     for (let i = 0; i < this.length; i++) s += this[i].toString(16).padStart(2, "0");
                     return s;
                   }
-                  const text = new LumTextDecoder().decode(this);
                   if (enc === "base64" || enc === "base64url") {
-                    const b64 = __lumtvBridge.base64Encode(text);
+                    const arr = Array.from(this);
+                    const b64 = __lumtvBridge.base64EncodeBytesJson(JSON.stringify(arr));
                     return enc === "base64url" ? b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") : b64;
                   }
-                  return text;
+                  if (enc === "latin1" || enc === "binary" || enc === "ascii") {
+                    let s = "";
+                    for (let i = 0; i < this.length; i++) s += String.fromCharCode(this[i]);
+                    return s;
+                  }
+                  return new LumTextDecoder().decode(this);
                 }
               }
               globalScope.Buffer = LumBuffer;
@@ -718,28 +908,49 @@ class VegaJsRuntime(
               }
               globalScope.FormData = LumFormData;
 
+              const __formatWordArray = (w, enc) => {
+                if (!w) return "";
+                const raw = w._raw !== undefined ? String(w._raw) : String(w ?? "");
+                if (enc === cryptoJsShim.enc.Hex) {
+                  if (w._hex !== undefined) return w._hex;
+                  return LumBuffer.from(raw, "utf8").toString("hex");
+                }
+                if (enc === cryptoJsShim.enc.Base64) {
+                  if (w._b64 !== undefined) return w._b64;
+                  return LumBuffer.from(raw, "utf8").toString("base64");
+                }
+                return raw;
+              };
               const cryptoJsShim = {
                 enc: {
                   Utf8: {
-                    parse: (s) => ({ _raw: String(s ?? ""), toString: () => String(s ?? "") }),
+                    parse: (s) => ({ _raw: String(s ?? ""), toString: (enc) => __formatWordArray({ _raw: String(s ?? "") }, enc) }),
                     stringify: (w) => (w && w._raw !== undefined ? String(w._raw) : String(w ?? ""))
                   },
                   Base64: {
-                    parse: (s) => ({ _raw: __lumtvBridge.base64Decode(String(s ?? "")), toString: () => String(s ?? "") }),
-                    stringify: (w) => __lumtvBridge.base64Encode(w && w._raw !== undefined ? String(w._raw) : String(w ?? ""))
+                    parse: (s) => {
+                      const rawStr = __lumtvBridge.base64Decode(String(s ?? ""));
+                      return { _raw: rawStr, _b64: String(s ?? ""), toString: (enc) => __formatWordArray({ _raw: rawStr, _b64: String(s ?? "") }, enc) };
+                    },
+                    stringify: (w) => (w && w._b64 !== undefined ? String(w._b64) : LumBuffer.from(w && w._raw !== undefined ? String(w._raw) : String(w ?? ""), "utf8").toString("base64"))
                   },
                   Hex: {
-                    parse: (s) => ({ _raw: String(s ?? ""), toString: () => String(s ?? "") }),
-                    stringify: (w) => (w && w._raw !== undefined ? String(w._raw) : String(w ?? ""))
+                    parse: (s) => {
+                      const clean = String(s ?? "").replace(/[^0-9a-fA-F]/g, "");
+                      const buf = LumBuffer.from(clean, "hex");
+                      const utf = new LumTextDecoder().decode(buf);
+                      return { _raw: "__HEX__:" + clean, _hex: clean, _utf: utf, toString: (enc) => enc === cryptoJsShim.enc.Utf8 ? utf : clean };
+                    },
+                    stringify: (w) => (w && w._hex !== undefined ? String(w._hex) : LumBuffer.from(w && w._raw !== undefined ? String(w._raw) : String(w ?? ""), "utf8").toString("hex"))
                   }
                 },
                 mode: { CBC: "CBC", ECB: "ECB" },
                 pad: { Pkcs7: "Pkcs7", ZeroPadding: "ZeroPadding" },
-                MD5: (val) => ({ toString: () => __lumtvBridge.md5Hex(String(val && val._raw !== undefined ? val._raw : val ?? "")) }),
-                SHA256: (val) => ({ toString: () => __lumtvBridge.sha256Hex(String(val && val._raw !== undefined ? val._raw : val ?? "")) }),
+                MD5: (val) => ({ toString: () => __lumtvBridge.md5Hex(String((val && val._raw !== undefined ? val._raw : val) ?? "")) }),
+                SHA256: (val) => ({ toString: () => __lumtvBridge.sha256Hex(String((val && val._raw !== undefined ? val._raw : val) ?? "")) }),
                 HmacSHA256: (val, key) => {
-                  const d = String(val && val._raw !== undefined ? val._raw : val ?? "");
-                  const k = String(key && key._raw !== undefined ? key._raw : key ?? "");
+                  const d = String((val && val._raw !== undefined ? val._raw : val) ?? "");
+                  const k = String((key && key._raw !== undefined ? key._raw : key) ?? "");
                   return {
                     toString: (enc) => enc === cryptoJsShim.enc.Base64
                       ? __lumtvBridge.hmacSha256Base64(d, k)
@@ -748,18 +959,18 @@ class VegaJsRuntime(
                 },
                 AES: {
                   decrypt: (cipher, key, cfg) => {
-                    const c = String(cipher && cipher._raw !== undefined ? cipher._raw : cipher ?? "");
-                    const k = String(key && key._raw !== undefined ? key._raw : key ?? "");
-                    const iv = cfg && cfg.iv ? String(cfg.iv._raw !== undefined ? cfg.iv._raw : cfg.iv) : "";
+                    const c = String((cipher && (cipher._b64 !== undefined ? cipher._b64 : (cipher.ciphertext && cipher.ciphertext._b64) || (cipher._raw !== undefined ? cipher._raw : cipher))) ?? "");
+                    const k = String((key && key._raw !== undefined ? key._raw : key) ?? "");
+                    const iv = cfg && cfg.iv ? String((cfg.iv._raw !== undefined ? cfg.iv._raw : cfg.iv) ?? "") : "";
                     const plain = __lumtvBridge.aesCbcDecrypt(c, k, iv);
-                    return { _raw: plain, toString: () => plain };
+                    return { _raw: plain, toString: (enc) => __formatWordArray({ _raw: plain }, enc) };
                   },
                   encrypt: (plain, key, cfg) => {
-                    const p = String(plain && plain._raw !== undefined ? plain._raw : plain ?? "");
-                    const k = String(key && key._raw !== undefined ? key._raw : key ?? "");
-                    const iv = cfg && cfg.iv ? String(cfg.iv._raw !== undefined ? cfg.iv._raw : cfg.iv) : "";
+                    const p = String((plain && plain._raw !== undefined ? plain._raw : plain) ?? "");
+                    const k = String((key && key._raw !== undefined ? key._raw : key) ?? "");
+                    const iv = cfg && cfg.iv ? String((cfg.iv._raw !== undefined ? cfg.iv._raw : cfg.iv) ?? "") : "";
                     const enc = __lumtvBridge.aesCbcEncrypt(p, k, iv);
-                    return { _raw: enc, toString: () => enc };
+                    return { _raw: enc, _b64: enc, toString: (e) => __formatWordArray({ _raw: enc, _b64: enc }, e) };
                   }
                 }
               };
@@ -924,7 +1135,7 @@ class VegaJsRuntime(
                 "Accept-Language": "en-US,en;q=0.9"
               };
 
-              function normalizeAxiosBody(data) {
+              function normalizeAxiosBody(data, headers) {
                 if (data === undefined || data === null) return null;
                 if (typeof data === "string") return data;
                 if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
@@ -933,6 +1144,13 @@ class VegaJsRuntime(
                 if (typeof data === "object") {
                   if (typeof data.toString === "function" && data._isFormEncoded) {
                     return data.toString();
+                  }
+                  const ctHeader = headers && (headers["Content-Type"] || headers["content-type"] || "");
+                  if (String(ctHeader).toLowerCase().includes("application/x-www-form-urlencoded")) {
+                    const pairs = Object.entries(data)
+                      .filter(([, v]) => v !== undefined && v !== null)
+                      .map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(String(v)));
+                    return pairs.join("&");
                   }
                   return JSON.stringify(data);
                 }
@@ -971,8 +1189,9 @@ class VegaJsRuntime(
                   url: finalUrl,
                   method,
                   headers: mergedHeaders,
-                  data: normalizeAxiosBody(cfg.data),
-                  timeout: Number(cfg.timeout || 15000)
+                  data: normalizeAxiosBody(cfg.data, mergedHeaders),
+                  timeout: Number(cfg.timeout || 15000),
+                  maxRedirects: cfg.maxRedirects !== undefined ? Number(cfg.maxRedirects) : 5
                 });
                 const rawResp = await __lumtvBridge.httpRequest(rawPayload);
                 const parsed = JSON.parse(rawResp);
@@ -1340,74 +1559,194 @@ class VegaJsRuntime(
                 load: (html) => createCheerioInstance(html)
               };
 
+              function __lumtvResolveUrl(href, baseUrl) {
+                const raw = String(href || "").trim();
+                if (!raw || raw === "#" || raw.startsWith("javascript:")) return "";
+                if (/^https?:\/\//i.test(raw)) return raw;
+                if (raw.startsWith("//")) return "https:" + raw;
+                const cleanBase = String(baseUrl || "").replace(/\/$/, "");
+                if (!cleanBase) return raw;
+                return raw.startsWith("/") ? (cleanBase + raw) : (cleanBase + "/" + raw);
+              }
+
+              function __lumtvIsSocialOrJunkLink(href) {
+                const h = String(href || "").toLowerCase();
+                return !h || h === "#" || h.includes("t.me/") || h.includes("telegram.") ||
+                  h.includes("youtube.com") || h.includes("youtu.be") ||
+                  h.includes("instagram.com") || h.includes("facebook.com") ||
+                  h.includes("twitter.com") || h.includes("/login") ||
+                  h.includes("/register") || h.includes("mailto:");
+              }
+
               async function hubcloudExtracter(link, signal) {
                 try {
-                  const baseMatch = String(link || "").match(/^https?:\/\/[^\/]+/);
-                  const baseUrl = baseMatch ? baseMatch[0] : "";
-                  const res = await axios.get(link, { headers: commonHeaders, signal });
-                  const text = String(res.data || "");
-                  let vcloudLink = link;
-                  const urlVarMatch = text.match(/var\s+url\s*=\s*['"]([^'"]+)['"]/);
-                  if (urlVarMatch && urlVarMatch[1]) {
-                    vcloudLink = urlVarMatch[1];
-                  } else {
-                    const $0 = cheerio.load(text);
-                    const dlHref = $0("#download").attr("href") || $0("a[href*='gamerxyt'], a[href*='hubcloud'], a[href*='vcloud']").first().attr("href");
-                    if (dlHref) {
-                      vcloudLink = dlHref.startsWith("http") ? dlHref : (baseUrl + dlHref);
+                  let curUrl = String(link || "").trim();
+                  if (!curUrl) return [];
+                  if (curUrl.toLowerCase().includes("gdflix") || curUrl.toLowerCase().includes("/zfile/")) {
+                    const delegated = await gdFlixExtracter(curUrl, signal);
+                    if (delegated && delegated.length > 0) return delegated;
+                  }
+                  const getOrigin = (u) => {
+                    const m = String(u || "").match(/^https?:\/\/[^\/]+/);
+                    return m ? m[0] : "";
+                  };
+                  let html = "";
+                  let lastReferer = curUrl;
+                  for (let hop = 0; hop < 5; hop++) {
+                    const res = await axios.get(curUrl, {
+                      headers: Object.assign({}, commonHeaders, { Referer: lastReferer }),
+                      signal,
+                      validateStatus: () => true
+                    });
+                    html = String(res.data || "");
+                    const curOrigin = getOrigin(curUrl);
+                    const metaRefresh = html.match(/<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'>\s]+)/i);
+                    const urlVarMatch = html.match(/(?:var|let|const)\s+(?:url|link|reUrl|redirectUrl)\s*=\s*['"]([^'"]+)['"]/i);
+                    const atobVarMatch = html.match(/atob\(\s*['"]([A-Za-z0-9+/=]{12,})['"]\s*\)/i);
+                    const decodedAtobUrl = atobVarMatch && atobVarMatch[1] ? (() => {
+                      const d = __lumtvBridge.base64Decode(atobVarMatch[1]);
+                      return /^https?:\/\//i.test(d) ? d : "";
+                    })() : "";
+                    const locMatch = html.match(/window\.location(?:\.href|\.replace|\s*=|\s*\()\s*(?:=\s*)?['"]([^'"]+)['"]/i);
+                    const hopDoc = cheerio.load(html);
+                    const formAction = hopDoc("form[action]").first().attr("action") || "";
+                    const driveNext =
+                      (urlVarMatch && urlVarMatch[1]) ||
+                      decodedAtobUrl ||
+                      (metaRefresh && metaRefresh[1]) ||
+                      (locMatch && locMatch[1]) ||
+                      hopDoc("#download").attr("href") ||
+                      hopDoc("a[href*='gamerxyt'], a[href*='carnewz'], a[href*='cryptoinsights'], a[href*='hubcloud'], a[href*='vcloud'], a[href*='hubdrive'], a[href*='/drive/'], a[href*='/hubcloud']").first().attr("href") ||
+                      (formAction.startsWith("http") ? formAction : "") ||
+                      "";
+                    const resolvedNext = __lumtvResolveUrl(driveNext, curOrigin);
+                    if (
+                      resolvedNext &&
+                      resolvedNext !== curUrl &&
+                      !resolvedNext.includes(".mp4") &&
+                      !resolvedNext.includes(".mkv") &&
+                      !resolvedNext.includes(".m3u8") &&
+                      !resolvedNext.includes("pixeldrain") &&
+                      !resolvedNext.includes("workers.dev") &&
+                      !resolvedNext.includes("r2.dev") &&
+                      !resolvedNext.includes("r2.cloudflarestorage") &&
+                      !resolvedNext.includes("fsl") &&
+                      !resolvedNext.includes("fastdl") &&
+                      !resolvedNext.includes("gpdl") &&
+                      !resolvedNext.includes("hubcdn")
+                    ) {
+                      lastReferer = curUrl;
+                      curUrl = resolvedNext;
+                    } else {
+                      break;
                     }
                   }
-                  if (vcloudLink.includes("/drive/")) {
-                    const rMatch = text.match(/window\.location\.replace\(['"]([^'"]+)['"]\)/);
-                    if (rMatch && rMatch[1]) {
-                      vcloudLink = rMatch[1].startsWith("http") ? rMatch[1] : (baseUrl + rMatch[1]);
-                    }
-                  }
-                  const res2 = (vcloudLink && vcloudLink !== link)
-                    ? await axios.get(vcloudLink, { headers: Object.assign({}, commonHeaders, { Referer: link }), signal })
-                    : res;
-                  const html2 = String(res2.data || "");
-                  const $ = cheerio.load(html2);
+
+                  const curOrigin = getOrigin(curUrl);
+                  const $ = cheerio.load(html);
                   const streamLinks = [];
-                  $("a").each((i, el) => {
-                    const href = String($(el).attr("href") || "").trim();
-                    const label = String($(el).text() || "").trim();
-                    if (!href || !href.startsWith("http")) return;
-                    if (href.includes("pixeldrain.com/u/") || href.includes("pixeldrain.dev/u/")) {
-                      const fileId = href.split("/u/")[1]?.split("?")[0];
+                  const seen = new Set();
+                  const addDirect = (serverName, rawHref) => {
+                    const href = __lumtvResolveUrl(rawHref, curOrigin);
+                    if (!href || !href.startsWith("http") || __lumtvIsSocialOrJunkLink(href) || seen.has(href)) return;
+                    seen.add(href);
+                    if (href.includes("pixeldrain.com/u/") || href.includes("pixeldrain.dev/u/") || href.includes("pixeldrain.net/u/") || href.includes("pixeldrain.com/file/") || href.includes("pixeldrain.dev/file/")) {
+                      const fileId = (href.split("/u/")[1] || href.split("/file/")[1] || "").split(/[?#]/)[0];
                       if (fileId) {
                         streamLinks.push({
                           server: "Pixeldrain",
                           link: "https://pixeldrain.dev/api/file/" + fileId + "?download",
                           type: "mkv"
                         });
+                        return;
                       }
-                    } else if (
-                      label.includes("FSL") ||
-                      label.includes("10Gbps") ||
-                      label.includes("Download") ||
-                      label.includes("Direct") ||
-                      label.includes("Fast") ||
-                      label.includes("Instant") ||
-                      href.includes(".mkv") ||
-                      href.includes(".mp4") ||
-                      href.includes(".m3u8") ||
-                      href.includes("workers.dev") ||
-                      href.includes("r2.dev") ||
-                      href.includes("fsl") ||
-                      href.includes("hubcdn") ||
-                      href.includes("fastdl") ||
-                      href.includes("video-downloads") ||
-                      href.includes("gpdl")
+                    }
+                    const lowerH = href.toLowerCase();
+                    const inferred = lowerH.includes(".m3u8") ? "m3u8" : (lowerH.includes(".mp4") ? "mp4" : "mkv");
+                    streamLinks.push({
+                      server: serverName || "HubCloud Direct",
+                      link: href,
+                      type: inferred,
+                      headers: { Referer: curUrl }
+                    });
+                  };
+
+                  const gdLinks = [];
+                  $("a, button[data-link], [data-url], button[onclick]").each((i, el) => {
+                    const onclickRaw = String($(el).attr("onclick") || "");
+                    const onclickUrlMatch = onclickRaw.match(/https?:\/\/[^'")\s]+/);
+                    const rawHref = $(el).attr("href") || $(el).attr("data-link") || $(el).attr("data-url") || (onclickUrlMatch && onclickUrlMatch[0]) || "";
+                    const href = __lumtvResolveUrl(rawHref, curOrigin);
+                    const label = String($(el).text() || "").trim();
+                    if (!href || !href.startsWith("http") || __lumtvIsSocialOrJunkLink(href)) return;
+                    const lLower = label.toLowerCase();
+                    const hLower = href.toLowerCase();
+                    if ((hLower.includes("gdflix") || hLower.includes("/zfile/")) && !hLower.includes("fsl")) {
+                      gdLinks.push(href);
+                      return;
+                    }
+                    if (
+                      hLower.includes("pixeldrain") ||
+                      lLower.includes("fsl") ||
+                      lLower.includes("10gbps") ||
+                      lLower.includes("gbps") ||
+                      lLower.includes("mbps") ||
+                      lLower.includes("pixel") ||
+                      lLower.includes("pd ") ||
+                      lLower.includes("download") ||
+                      lLower.includes("direct") ||
+                      lLower.includes("fast") ||
+                      lLower.includes("instant") ||
+                      lLower.includes("zip") ||
+                      lLower.includes("cloud") ||
+                      lLower.includes("server") ||
+                      lLower.includes("mirror") ||
+                      lLower.includes("stream") ||
+                      lLower.includes("watch") ||
+                      hLower.includes(".mkv") ||
+                      hLower.includes(".mp4") ||
+                      hLower.includes(".m3u8") ||
+                      hLower.includes("workers.dev") ||
+                      hLower.includes("r2.dev") ||
+                      hLower.includes("r2.cloudflarestorage") ||
+                      hLower.includes("fsl-buckets") ||
+                      hLower.includes("fsl") ||
+                      hLower.includes("hubcdn") ||
+                      hLower.includes("fastdl") ||
+                      hLower.includes("video-downloads") ||
+                      hLower.includes("gpdl") ||
+                      hLower.includes("cdn")
                     ) {
-                      streamLinks.push({
-                        server: label || "HubCloud Direct",
-                        link: href,
-                        type: href.includes(".m3u8") ? "m3u8" : (href.includes(".mp4") ? "mp4" : "mkv"),
-                        headers: { Referer: vcloudLink }
-                      });
+                      addDirect(label, href);
                     }
                   });
+
+                  for (const gd of gdLinks.slice(0, 2)) {
+                    const gdStreams = await gdFlixExtracter(gd, signal);
+                    for (const gs of (gdStreams || [])) {
+                      if (gs && gs.link && !seen.has(gs.link)) {
+                        seen.add(gs.link);
+                        streamLinks.push(gs);
+                      }
+                    }
+                  }
+
+                  for (const gf of $("a[href*='gofile.io/d/']").toArray()) {
+                    const gHref = String($(gf).attr("href") || "").trim();
+                    const gId = gHref.split("/d/")[1]?.split(/[?#]/)[0];
+                    if (gId) {
+                      const resolvedGf = await gofileExtracter(gId);
+                      if (resolvedGf && resolvedGf.link) {
+                        streamLinks.push({
+                          server: "GoFile",
+                          link: resolvedGf.link,
+                          type: "mkv",
+                          headers: resolvedGf.token ? { Cookie: "accountToken=" + resolvedGf.token } : {}
+                        });
+                      }
+                    }
+                  }
+
                   return streamLinks;
                 } catch (err) {
                   return [];
@@ -1419,14 +1758,36 @@ class VegaJsRuntime(
                   const acc = await axios.post("https://api.gofile.io/accounts", {});
                   const token = acc && acc.data && acc.data.data && acc.data.data.token;
                   if (!token) return { link: "", token: "" };
-                  const content = await axios.get("https://api.gofile.io/contents/" + id + "?wt=4fd6sg89d7s6", {
-                    headers: Object.assign({}, commonHeaders, { Authorization: "Bearer " + token })
+                  let wt = "4fd6sg89d7s6";
+                  let content = await axios.get("https://api.gofile.io/contents/" + id + "?wt=" + wt, {
+                    headers: Object.assign({}, commonHeaders, { Authorization: "Bearer " + token }),
+                    validateStatus: () => true
                   });
+                  if (!content || content.status >= 400 || !(content.data && content.data.data && content.data.data.children)) {
+                    try {
+                      const gd = await axios.get("https://gofile.io/dist/js/globaldata.js", {
+                        headers: commonHeaders,
+                        validateStatus: () => true
+                      });
+                      const wtMatch = String(gd && gd.data || "").match(/wt\s*[:=]\s*["']([a-zA-Z0-9]+)["']/);
+                      if (wtMatch && wtMatch[1]) {
+                        wt = wtMatch[1];
+                        content = await axios.get("https://api.gofile.io/contents/" + id + "?wt=" + wt, {
+                          headers: Object.assign({}, commonHeaders, { Authorization: "Bearer " + token }),
+                          validateStatus: () => true
+                        });
+                      }
+                    } catch (_) {}
+                  }
                   const children = content && content.data && content.data.data && content.data.data.children;
                   if (!children) return { link: "", token };
-                  const firstKey = Object.keys(children)[0];
-                  const link = firstKey && children[firstKey] ? children[firstKey].link : "";
-                  return { link: link || "", token };
+                  const nodes = Object.values(children).filter((n) => n && n.link);
+                  if (nodes.length === 0) return { link: "", token };
+                  const bestVideo = nodes
+                    .filter((n) => String(n.mimetype || "").toLowerCase().startsWith("video/") || /\.(mkv|mp4|webm|avi|m3u8)(\?|$)/i.test(String(n.name || n.link || "")))
+                    .sort((a, b) => Number(b.size || 0) - Number(a.size || 0))[0]
+                    || nodes.sort((a, b) => Number(b.size || 0) - Number(a.size || 0))[0];
+                  return { link: (bestVideo && bestVideo.link) || "", token };
                 } catch (err) {
                   return { link: "", token: "" };
                 }
@@ -1434,43 +1795,143 @@ class VegaJsRuntime(
 
               async function gdFlixExtracter(link, signal) {
                 try {
-                  const res = await axios.get(link, { headers: commonHeaders, signal });
-                  const $ = cheerio.load(String(res.data || ""));
+                  let curLink = String(link || "").trim();
+                  const originMatch = curLink.match(/^https?:\/\/[^\/]+/);
+                  let origin = originMatch ? originMatch[0] : "";
+                  let res = await axios.get(curLink, { headers: commonHeaders, signal, validateStatus: () => true });
+                  let html = String(res.data || "");
+                  const metaRef = html.match(/<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'>\s]+)/i);
+                  const winLoc = html.match(/window\.location(?:\.href|\.replace|\s*=|\s*\()\s*(?:=\s*)?['"]([^'"]+)['"]/i);
+                  const redirectUrl = __lumtvResolveUrl((metaRef && metaRef[1]) || (winLoc && winLoc[1]) || "", origin);
+                  if (redirectUrl && redirectUrl !== curLink && redirectUrl.startsWith("http") && !redirectUrl.includes("pixeldrain")) {
+                    curLink = redirectUrl;
+                    const o2 = curLink.match(/^https?:\/\/[^\/]+/);
+                    if (o2) origin = o2[0];
+                    res = await axios.get(curLink, { headers: Object.assign({}, commonHeaders, { Referer: link }), signal, validateStatus: () => true });
+                    html = String(res.data || "");
+                  }
+                  const $ = cheerio.load(html);
                   const streams = [];
-                  $("a").each((i, el) => {
-                    const href = String($(el).attr("href") || "").trim();
-                    const text = String($(el).text() || "").trim();
-                    if (!href || !href.startsWith("http")) return;
-                    if (href.includes("pixeldrain")) {
-                      const fileId = href.split("/u/")[1]?.split("?")[0] || href.split("/file/")[1]?.split("?")[0];
-                      if (fileId) {
+                  const seen = new Set();
+
+                  const scanAnchors = async (docWrap, pageRef) => {
+                    const pOriginMatch = String(pageRef || "").match(/^https?:\/\/[^\/]+/);
+                    const pOrigin = pOriginMatch ? pOriginMatch[0] : origin;
+                    const subZfiles = [];
+                    const hubLinks = [];
+                    docWrap("a, button[data-link], [data-url], button[onclick]").each((i, el) => {
+                      const onclickRaw = String(docWrap(el).attr("onclick") || "");
+                      const onclickUrl = onclickRaw.match(/https?:\/\/[^'")\s]+/);
+                      const rawHref = docWrap(el).attr("href") || docWrap(el).attr("data-link") || docWrap(el).attr("data-url") || (onclickUrl && onclickUrl[0]) || "";
+                      const href = __lumtvResolveUrl(rawHref, pOrigin);
+                      const text = String(docWrap(el).text() || "").trim();
+                      if (!href || !href.startsWith("http") || __lumtvIsSocialOrJunkLink(href) || seen.has(href)) return;
+                      const tLower = text.toLowerCase();
+                      const hLower = href.toLowerCase();
+                      if (hLower.includes("/zfile/") || hLower.includes("/wfile/") || hLower.includes("/file/")) {
+                        if (!hLower.includes("pixeldrain")) {
+                          subZfiles.push(href);
+                          return;
+                        }
+                      }
+                      if (hLower.includes("hubcloud") || hLower.includes("vcloud") || tLower.includes("hubcloud")) {
+                        hubLinks.push(href);
+                        return;
+                      }
+                      if (hLower.includes("pixeldrain")) {
+                        const fileId = (href.split("/u/")[1] || href.split("/file/")[1] || "").split(/[?#]/)[0];
+                        if (fileId) {
+                          seen.add(href);
+                          streams.push({
+                            server: "Pixeldrain",
+                            link: "https://pixeldrain.dev/api/file/" + fileId + "?download",
+                            type: "mkv"
+                          });
+                        }
+                      } else if (hLower.includes("gofile.io/d/")) {
+                        seen.add(href);
+                        subZfiles.push("GOFILE::" + href);
+                      } else if (
+                        tLower.includes("instant") ||
+                        tLower.includes("fast") ||
+                        tLower.includes("direct") ||
+                        tLower.includes("cloud") ||
+                        tLower.includes("download") ||
+                        tLower.includes("mirror") ||
+                        tLower.includes("server") ||
+                        hLower.includes(".mp4") ||
+                        hLower.includes(".mkv") ||
+                        hLower.includes(".m3u8") ||
+                        hLower.includes("workers.dev") ||
+                        hLower.includes("r2.dev") ||
+                        hLower.includes("r2.cloudflarestorage") ||
+                        hLower.includes("fastdl") ||
+                        hLower.includes("fsl") ||
+                        hLower.includes("gpdl") ||
+                        hLower.includes("hubcdn")
+                      ) {
+                        seen.add(href);
                         streams.push({
-                          server: "Pixeldrain",
-                          link: "https://pixeldrain.dev/api/file/" + fileId + "?download",
-                          type: "mkv"
+                          server: text || "GDFlix",
+                          link: href,
+                          type: hLower.includes(".m3u8") ? "m3u8" : (hLower.includes(".mp4") ? "mp4" : "mkv"),
+                          headers: { Referer: pageRef }
                         });
                       }
-                    } else if (
-                      text.includes("Instant") ||
-                      text.includes("Fast") ||
-                      text.includes("Direct") ||
-                      text.includes("Cloud") ||
-                      text.includes("Download") ||
-                      href.includes(".mp4") ||
-                      href.includes(".mkv") ||
-                      href.includes(".m3u8") ||
-                      href.includes("workers.dev") ||
-                      href.includes("r2.dev") ||
-                      href.includes("fastdl")
-                    ) {
-                      streams.push({
-                        server: text || "GDFlix",
-                        link: href,
-                        type: href.includes(".m3u8") ? "m3u8" : (href.includes(".mp4") ? "mp4" : "mkv"),
-                        headers: { Referer: link }
-                      });
+                    });
+                    for (const hb of hubLinks.slice(0, 2)) {
+                      const hStreams = await hubcloudExtracter(hb, signal);
+                      for (const hs of (hStreams || [])) {
+                        if (hs && hs.link && !seen.has(hs.link)) {
+                          seen.add(hs.link);
+                          streams.push(hs);
+                        }
+                      }
                     }
-                  });
+                    for (const sub of subZfiles.slice(0, 4)) {
+                      if (sub.startsWith("GOFILE::")) {
+                        const gUrl = sub.slice(8);
+                        const gId = gUrl.split("/d/")[1]?.split(/[?#]/)[0];
+                        if (gId) {
+                          const gf = await gofileExtracter(gId);
+                          if (gf && gf.link) {
+                            streams.push({
+                              server: "GoFile",
+                              link: gf.link,
+                              type: "mkv",
+                              headers: gf.token ? { Cookie: "accountToken=" + gf.token } : {}
+                            });
+                          }
+                        }
+                      } else {
+                        try {
+                          const subRes = await axios.get(sub, {
+                            headers: Object.assign({}, commonHeaders, { Referer: pageRef }),
+                            signal,
+                            validateStatus: () => true
+                          });
+                          const subDoc = cheerio.load(String(subRes.data || ""));
+                          subDoc("a, button[data-link], [data-url]").each((j, sEl) => {
+                            const sHref = __lumtvResolveUrl(subDoc(sEl).attr("href") || subDoc(sEl).attr("data-link") || subDoc(sEl).attr("data-url") || "", pOrigin);
+                            const sTxt = String(subDoc(sEl).text() || "").trim();
+                            if (!sHref || !sHref.startsWith("http") || __lumtvIsSocialOrJunkLink(sHref) || seen.has(sHref)) return;
+                            const sLow = sHref.toLowerCase();
+                            if (sLow.includes("workers.dev") || sLow.includes("r2.dev") || sLow.includes("r2.cloudflarestorage") || sLow.includes("fastdl") || sLow.includes("fsl") || sLow.includes("hubcdn") || sLow.includes("gpdl") || sLow.includes(".mkv") || sLow.includes(".mp4") || sLow.includes(".m3u8")) {
+                              seen.add(sHref);
+                              streams.push({
+                                server: sTxt || "GDFlix Direct",
+                                link: sHref,
+                                type: sLow.includes(".m3u8") ? "m3u8" : (sLow.includes(".mp4") ? "mp4" : "mkv"),
+                                headers: { Referer: sub }
+                              });
+                            }
+                          });
+                        } catch (_) {}
+                      }
+                    }
+                  };
+
+                  await scanAnchors($, curLink);
                   return streams;
                 } catch (err) {
                   return [];
@@ -1482,6 +1943,8 @@ class VegaJsRuntime(
                   const raw = String(data || "");
                   const directM3u8 = raw.match(/https?:\/\/[^"'\s]+\.m3u8[^"'\s]*/);
                   if (directM3u8 && directM3u8[0]) return directM3u8[0];
+                  const fileField = raw.match(/(?:file|src|url)\s*[:=]\s*["'](https?:\/\/[^"'\s]+\.(?:m3u8|mp4|mkv)[^"'\s]*)["']/i);
+                  if (fileField && fileField[1]) return fileField[1];
                   const packedMatch = raw.match(/eval\(function\(p,a,c,k,e,[dr]\)\{[\s\S]*?\}\('([\s\S]*?)',\s*(\d+),\s*(\d+),\s*'([\s\S]*?)'\.split\('\|'\)/);
                   if (packedMatch) {
                     let p = packedMatch[1];
@@ -1499,11 +1962,16 @@ class VegaJsRuntime(
                     const unpackedMp4 = p.match(/https?:\/\/[^"'\s]+\.mp4[^"'\s]*/);
                     if (unpackedMp4 && unpackedMp4[0]) return unpackedMp4[0];
                   }
+                  const directMp4 = raw.match(/https?:\/\/[^"'\s]+\.(?:mp4|mkv)[^"'\s]*/);
+                  if (directMp4 && directMp4[0]) return directMp4[0];
                   return "";
                 } catch (err) {
                   return "";
                 }
               }
+
+              globalScope.axios = axios;
+              globalScope.cheerio = cheerio;
 
               const providerContext = {
                 axios,
@@ -1522,7 +1990,8 @@ class VegaJsRuntime(
                   gofileExtractor: gofileExtracter,
                   gdFlixExtracter,
                   gdflixExtractor: gdFlixExtracter,
-                  superVideoExtractor
+                  superVideoExtractor,
+                  superVideoExtracter: superVideoExtractor
                 }
               };
 
@@ -1534,8 +2003,45 @@ class VegaJsRuntime(
                 if (modName === "cheerio") return cheerio;
                 if (modName === "crypto-js" || modName === "crypto") return cryptoJsShim;
                 if (modName === "buffer") return { Buffer: LumBuffer };
-                if (modName === "url") return { URL: LumURL, URLSearchParams: LumURLSearchParams };
-                throw new Error("Unsupported Node module in Vega Android sandbox: " + modName);
+                if (modName === "url") return {
+                  URL: LumURL,
+                  URLSearchParams: LumURLSearchParams,
+                  parse: (u) => {
+                    const x = new LumURL(u);
+                    const qObj = {};
+                    x.searchParams.forEach((v, k) => { qObj[k] = v; });
+                    return {
+                      protocol: x.protocol,
+                      host: x.host,
+                      hostname: x.hostname,
+                      port: x.port,
+                      pathname: x.pathname,
+                      search: x.search,
+                      query: qObj,
+                      path: x.pathname + x.search,
+                      href: x.href
+                    };
+                  }
+                };
+                if (modName === "node-fetch" || modName === "cross-fetch") return globalScope.fetch;
+                if (modName === "querystring") return {
+                  parse: (s) => {
+                    const out = {};
+                    new LumURLSearchParams(s).forEach((v, k) => { out[k] = v; });
+                    return out;
+                  },
+                  stringify: (obj) => new LumURLSearchParams(obj).toString()
+                };
+                if (modName === "path") return {
+                  join: (...parts) => parts.filter(Boolean).join("/").replace(/\/+/g, "/"),
+                  resolve: (...parts) => parts.filter(Boolean).join("/").replace(/\/+/g, "/"),
+                  basename: (p) => String(p || "").split("/").pop() || ""
+                };
+                if (modName === "entities") return {
+                  decodeHTML: (s) => String(s || "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#039;/g, "'"),
+                  encodeHTML: (s) => String(s || "")
+                };
+                return {};
               });
 
               const exported = module.exports || exports;
@@ -1564,6 +2070,8 @@ class VegaJsRuntime(
     }
 
     companion object {
+        private const val MAX_DOM_HTML_CHARS = 2_500_000
+        private val globalVmSemaphore = Semaphore(3)
         const val DEFAULT_MAX_RESPONSE_BYTES = 6L * 1024L * 1024L
         const val DEFAULT_EXECUTION_TIMEOUT_MS = 25_000L
 
@@ -1832,11 +2340,12 @@ class VegaJsRuntime(
                             clearKeysJson = it.optJSONObject("clearKeys")?.toString().orEmpty()
                         )
                     }
+                    val explicitType = obj.optString("type", "").trim()
                     add(
                         VegaStream(
                             server = obj.optString("server", "Vega Server ${i + 1}").trim(),
                             link = link,
-                            type = obj.optString("type", inferTypeFromUrl(link)).trim(),
+                            type = explicitType.ifBlank { inferTypeFromUrl(link) },
                             quality = obj.optString("quality", "").trim(),
                             headers = headers,
                             subtitles = subs,
@@ -1858,7 +2367,7 @@ class VegaJsRuntime(
                 lower.contains(".mkv") -> "mkv"
                 lower.contains(".webm") -> "webm"
                 lower.contains(".mp4") -> "mp4"
-                else -> "mp4"
+                else -> ""
             }
         }
     }
@@ -1899,7 +2408,8 @@ private class JsoupDomRegistry {
 
     fun load(html: String): Int {
         val docId = docSeq.getAndIncrement()
-        val doc = Jsoup.parse(html)
+        val boundedHtml = if (html.length > 2_500_000) html.take(2_500_000) else html
+        val doc = runCatching { Jsoup.parse(boundedHtml) }.getOrElse { Document("") }
         docs[docId] = doc
         nodesByDoc[docId] = mutableListOf(doc)
         return docId

@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.R
+import com.example.model.CloudProviderSettings
 import com.example.model.MediaItem
 import com.example.model.MediaType
 import com.example.model.WatchHistoryItem
@@ -49,6 +50,8 @@ interface UserLibraryRepository {
     ): Result<Unit>
     suspend fun removeFromWatchHistory(mediaKey: String): Result<Unit>
     suspend fun clearWatchHistory(): Result<Unit>
+    suspend fun loadProviderSettings(): CloudProviderSettings? = null
+    suspend fun saveProviderSettings(settings: CloudProviderSettings): Result<Unit> = Result.success(Unit)
 }
 
 class FirestoreUserLibraryRepository(
@@ -297,6 +300,87 @@ class FirestoreUserLibraryRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun loadProviderSettings(): CloudProviderSettings? {
+        val uid = auth.currentUser?.uid ?: return null
+        if (uid.isBlank()) return null
+        val docRef = db.collection("users").document(uid).collection("provider_settings").document("default")
+        return try {
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) return null
+            snapshot.toObject(
+                CloudProviderSettings::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            null
+        }
+    }
+
+    override suspend fun saveProviderSettings(settings: CloudProviderSettings): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/provider_settings/default"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("provider_settings").document("default")
+            path = docRef.path
+            val safeStreamingIds = settings.enabledStreamingIds
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(100)
+            val safeDownloadingIds = settings.enabledDownloadingIds
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(100)
+            val safeUrlsJson = settings.customBaseUrlsJson.take(8000)
+            val safeNxshaServer = settings.preferredNxshaServer.take(100)
+            val safeAudioLang = settings.preferredAudioLanguage.ifBlank { "hi" }.take(20)
+            val safeQuality = settings.preferredStreamQuality.ifBlank { "480p" }.take(20)
+
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "vegaMasterEnabled" to settings.vegaMasterEnabled,
+                        "vegaExpandEnabled" to settings.vegaExpandEnabled,
+                        "enabledStreamingIds" to safeStreamingIds,
+                        "enabledDownloadingIds" to safeDownloadingIds,
+                        "customBaseUrlsJson" to safeUrlsJson,
+                        "preferredNxshaServer" to safeNxshaServer,
+                        "preferredAudioLanguage" to safeAudioLang,
+                        "preferredStreamQuality" to safeQuality,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "vegaMasterEnabled" to settings.vegaMasterEnabled,
+                        "vegaExpandEnabled" to settings.vegaExpandEnabled,
+                        "enabledStreamingIds" to safeStreamingIds,
+                        "enabledDownloadingIds" to safeDownloadingIds,
+                        "customBaseUrlsJson" to safeUrlsJson,
+                        "preferredNxshaServer" to safeNxshaServer,
+                        "preferredAudioLanguage" to safeAudioLang,
+                        "preferredStreamQuality" to safeQuality,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

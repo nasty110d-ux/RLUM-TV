@@ -168,6 +168,72 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ProviderSettings": {
+      "title": "Provider Settings",
+      "description": "Persists a signed-in user's chosen Vega providers, streaming/downloading switches, and audio/quality preferences across reinstalls.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "vegaMasterEnabled": {
+          "type": "boolean",
+          "description": "Whether Vega engine is enabled over default Nxsha."
+        },
+        "vegaExpandEnabled": {
+          "type": "boolean",
+          "description": "Whether Vega Expand per-provider search is enabled."
+        },
+        "enabledStreamingIds": {
+          "type": "array",
+          "description": "List of enabled Vega streaming provider IDs (max 100)."
+        },
+        "enabledDownloadingIds": {
+          "type": "array",
+          "description": "List of enabled Vega downloading provider IDs (max 100)."
+        },
+        "customBaseUrlsJson": {
+          "type": "string",
+          "description": "JSON map of custom Vega provider base URLs."
+        },
+        "preferredNxshaServer": {
+          "type": "string",
+          "description": "Preferred Nxsha embed server identifier."
+        },
+        "preferredAudioLanguage": {
+          "type": "string",
+          "description": "Preferred audio language code."
+        },
+        "preferredStreamQuality": {
+          "type": "string",
+          "description": "Preferred resolution label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "vegaMasterEnabled",
+        "vegaExpandEnabled",
+        "enabledStreamingIds",
+        "enabledDownloadingIds",
+        "customBaseUrlsJson",
+        "preferredNxshaServer",
+        "preferredAudioLanguage",
+        "preferredStreamQuality",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -182,6 +248,12 @@
         "$ref": "#/entities/WatchHistoryItem"
       },
       "description": "User-scoped watch history and continue-watching resume positions."
+    },
+    "/users/{userId}/provider_settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/ProviderSettings"
+      },
+      "description": "User-scoped chosen streaming/downloading providers and playback preferences synced across devices and reinstalls."
     }
   }
 }

@@ -23,6 +23,7 @@ import com.example.service.DownloadNotificationHelper
 import com.example.core.LumTvDiagnostics
 import com.example.service.DownloadWorker
 import com.example.vega.VegaProviderHealthTracker
+import com.example.vega.VegaProviderProfileRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -105,52 +106,71 @@ class DownloadRepository(
             )
         }
 
-        val headers = LinkedHashMap<String, String>()
-        if (option.headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-            headers["User-Agent"] =
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-        }
-        option.headers.forEach { (k, v) -> if (k.isNotBlank()) headers[k] = v }
+        val headers = VegaProviderProfileRegistry.mergeProviderHeaders(
+            providerId = option.providerRepoId,
+            streamUrl = cleanUrl,
+            existingHeaders = option.headers
+        )
 
         val isHls = cleanUrl.contains(".m3u8", ignoreCase = true) ||
             option.mimeType.contains("mpegurl", ignoreCase = true)
 
-        val rangeReq = Request.Builder()
-            .url(cleanUrl)
-            .apply {
-                headers.forEach { (k, v) -> header(k, v) }
-                if (!isHls) header("Range", "bytes=0-1023")
-            }
-            .get()
-            .build()
+        fun buildProbeRequest(useRange: Boolean, dropOrigin: Boolean = false): Request {
+            return Request.Builder()
+                .url(cleanUrl)
+                .apply {
+                    headers.forEach { (k, v) ->
+                        if (!(dropOrigin && k.equals("Origin", ignoreCase = true))) {
+                            header(k, v)
+                        }
+                    }
+                    if (useRange && !isHls) header("Range", "bytes=0-1023")
+                }
+                .get()
+                .build()
+        }
 
         return@withContext runCatching {
-            client.newCall(rangeReq).execute().use { resp ->
-                val finalUrl = resp.request.url.toString()
-                val retryAfterSec = VegaProviderHealthTracker.parseRetryAfterSeconds(resp.header("Retry-After"))
-                if (!resp.isSuccessful && resp.code != 206) {
+            var resp = client.newCall(buildProbeRequest(useRange = !isHls)).execute()
+            if (resp.code in setOf(403, 405, 416)) {
+                val fallbackReq = buildProbeRequest(
+                    useRange = false,
+                    dropOrigin = resp.code == 403
+                )
+                val fallbackResp = runCatching { client.newCall(fallbackReq).execute() }.getOrNull()
+                if (fallbackResp != null && (fallbackResp.isSuccessful || fallbackResp.code == 206)) {
+                    runCatching { resp.close() }
+                    resp = fallbackResp
+                } else {
+                    runCatching { fallbackResp?.close() }
+                }
+            }
+            resp.use { finalResp ->
+                val finalUrl = finalResp.request.url.toString()
+                val retryAfterSec = VegaProviderHealthTracker.parseRetryAfterSeconds(finalResp.header("Retry-After"))
+                if (!finalResp.isSuccessful && finalResp.code != 206) {
                     val reason = VegaProviderHealthTracker.formatReason(
-                        resp.code,
-                        "HTTP ${resp.code}",
+                        finalResp.code,
+                        "HTTP ${finalResp.code}",
                         retryAfterSec ?: 0L
                     )
                     healthTracker.recordUrlFailure(
                         url = cleanUrl,
                         providerId = option.providerRepoId,
-                        httpStatusCode = resp.code,
+                        httpStatusCode = finalResp.code,
                         reason = reason,
                         retryAfterSeconds = retryAfterSec
                     )
                     return@use DownloadProbeResult(
                         isHealthy = false,
-                        httpCode = resp.code,
+                        httpCode = finalResp.code,
                         retryAfterSeconds = retryAfterSec,
                         errorReason = reason,
                         resolvedUrl = finalUrl
                     )
                 }
 
-                val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                val ct = finalResp.header("Content-Type").orEmpty().lowercase(Locale.US)
                 if (ct.contains("text/html") ||
                     ct.contains("application/xhtml") ||
                     ct.contains("application/json")
@@ -159,50 +179,76 @@ class DownloadRepository(
                     healthTracker.recordUrlFailure(
                         url = cleanUrl,
                         providerId = option.providerRepoId,
-                        httpStatusCode = resp.code,
+                        httpStatusCode = finalResp.code,
                         reason = reason
                     )
                     return@use DownloadProbeResult(
                         isHealthy = false,
-                        httpCode = resp.code,
+                        httpCode = finalResp.code,
                         errorReason = reason,
                         resolvedUrl = finalUrl
                     )
                 }
 
-                val bodyBytes = resp.body?.bytes() ?: ByteArray(0)
-                if (DownloadWorker.looksLikeHtmlOrErrorPayload(bodyBytes, bodyBytes.size)) {
-                    val reason = "Source returned an HTML error page"
-                    healthTracker.recordUrlFailure(
-                        url = cleanUrl,
-                        providerId = option.providerRepoId,
-                        httpStatusCode = resp.code,
-                        reason = reason
-                    )
-                    return@use DownloadProbeResult(
-                        isHealthy = false,
-                        httpCode = resp.code,
-                        errorReason = reason,
-                        resolvedUrl = finalUrl
-                    )
-                }
-
-                if (isHls) {
-                    val textSample = String(bodyBytes, Charsets.UTF_8)
-                    if (!textSample.contains("#EXTM3U", ignoreCase = true)) {
-                        val reason = "Invalid HLS manifest from source"
-                        healthTracker.recordUrlFailure(
-                            url = cleanUrl,
-                            providerId = option.providerRepoId,
-                            httpStatusCode = resp.code,
-                            reason = reason
-                        )
-                        return@use DownloadProbeResult(
-                            isHealthy = false,
-                            httpCode = resp.code,
-                            errorReason = reason,
-                            resolvedUrl = finalUrl
-                        )
+                // Read bounded sample even on fallback full GET so we don't download gigabytes during a health probe
+                val source = finalResp.body?.source()
+                val sampleBuffer = ByteArray(1024)
+                var readTotal = 0
+                if (source != null) {
+                    if (isHls) {
+                        val fullTextBytes = finalResp.body?.bytes() ?: ByteArray(0)
+                        if (DownloadWorker.looksLikeHtmlOrErrorPayload(fullTextBytes, fullTextBytes.size)) {
+                            val reason = "Source returned an HTML error page"
+                            healthTracker.recordUrlFailure(
+                                url = cleanUrl,
+                                providerId = option.providerRepoId,
+                                httpStatusCode = finalResp.code,
+                                reason = reason
+                            )
+                            return@use DownloadProbeResult(
+                                isHealthy = false,
+                                httpCode = finalResp.code,
+                                errorReason = reason,
+                                resolvedUrl = finalUrl
+                            )
+                        }
+                        val textSample = String(fullTextBytes, Charsets.UTF_8)
+                        if (!textSample.contains("#EXTM3U", ignoreCase = true)) {
+                            val reason = "Invalid HLS manifest from source"
+                            healthTracker.recordUrlFailure(
+                                url = cleanUrl,
+                                providerId = option.providerRepoId,
+                                httpStatusCode = finalResp.code,
+                                reason = reason
+                            )
+                            return@use DownloadProbeResult(
+                                isHealthy = false,
+                                httpCode = finalResp.code,
+                                errorReason = reason,
+                                resolvedUrl = finalUrl
+                            )
+                        }
+                    } else {
+                        while (readTotal < sampleBuffer.size) {
+                            val n = source.read(sampleBuffer, readTotal, sampleBuffer.size - readTotal)
+                            if (n <= 0) break
+                            readTotal += n
+                        }
+                        if (DownloadWorker.looksLikeHtmlOrErrorPayload(sampleBuffer, readTotal)) {
+                            val reason = "Source returned an HTML error page"
+                            healthTracker.recordUrlFailure(
+                                url = cleanUrl,
+                                providerId = option.providerRepoId,
+                                httpStatusCode = finalResp.code,
+                                reason = reason
+                            )
+                            return@use DownloadProbeResult(
+                                isHealthy = false,
+                                httpCode = finalResp.code,
+                                errorReason = reason,
+                                resolvedUrl = finalUrl
+                            )
+                        }
                     }
                 }
 
@@ -211,15 +257,15 @@ class DownloadRepository(
                     -1L
                 } else {
                     parseTotalBytesFromResponse(
-                        httpCode = resp.code,
-                        contentRange = resp.header("Content-Range"),
-                        contentLength = resp.header("Content-Length")
+                        httpCode = finalResp.code,
+                        contentRange = finalResp.header("Content-Range"),
+                        contentLength = finalResp.header("Content-Length")
                     )
                 }
                 healthTracker.recordUrlSuccess(cleanUrl, option.providerRepoId)
                 DownloadProbeResult(
                     isHealthy = true,
-                    httpCode = resp.code,
+                    httpCode = finalResp.code,
                     contentLengthBytes = totalLen,
                     resolvedUrl = finalUrl
                 )

@@ -42,8 +42,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -68,15 +70,19 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPicture
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -175,6 +181,7 @@ import com.example.data.playback.PlaybackProvider
 import com.example.data.playback.ResilientOkHttpDataSource
 import com.example.data.playback.StreamDiagnosticsService
 import com.example.model.AudioTrackStatus
+import com.example.model.DownloadOption
 import com.example.model.EpisodeItem
 import com.example.model.MediaItem
 import com.example.model.MediaType
@@ -185,6 +192,7 @@ import com.example.model.ServerHealthStatus
 import com.example.model.ServerProbeResult
 import com.example.model.StreamProviderType
 import com.example.model.SubtitleCandidate
+import com.example.vega.SmartVegaProviderRecommendation
 import com.example.vega.UnavailableSourceEntry
 import com.example.vega.VegaProviderHealthTracker
 import com.example.vega.VegaProviderIds
@@ -230,6 +238,7 @@ private enum class PlayerSheetType {
     DIAGNOSTICS,
     SPEED,
     EPISODES,
+    DOWNLOAD,
     SETTINGS
 }
 
@@ -344,6 +353,14 @@ fun PlayerScreen(
     unavailableProviders: List<UnavailableSourceEntry> = emptyList(),
     vegaRuntimeHealth: Map<String, VegaProviderRuntimeStatus> = emptyMap(),
     vegaActive: Boolean = false,
+    isInAppMiniMode: Boolean = false,
+    onToggleInAppMiniMode: () -> Unit = {},
+    onExpandFromMiniMode: () -> Unit = {},
+    smartVegaRecommendations: List<SmartVegaProviderRecommendation> = emptyList(),
+    resolveVerifiedDownloadCandidates: (suspend (MediaItem, Int, Int, String) -> Pair<List<DownloadOption>, List<UnavailableSourceEntry>>)? = null,
+    onActivateVegaProviderForDownload: (String, MediaItem, Int, Int, String, (List<DownloadOption>, List<UnavailableSourceEntry>) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onStartDownload: (MediaItem, DownloadOption, Int, Int, String) -> Unit = { _, _, _, _, _ -> },
+    onSwitchToVegaForDownloads: () -> Unit = {},
     onRetryUnavailableProvider: (String) -> Unit = {},
     onRefreshServerLink: (suspend (PlayerLaunchRequest, String, String, String?) -> List<PlaybackServer>)? = null,
     modifier: Modifier = Modifier
@@ -492,7 +509,9 @@ fun PlayerScreen(
     var linkRefreshNonce by remember(request) { mutableIntStateOf(0) }
     var hasRefreshedSignedLinks by remember(request) { mutableStateOf(false) }
     var hasAttemptedCrossEngineFailover by remember(request) { mutableStateOf(false) }
+    var isResolvingCrossEngineFailover by remember(request) { mutableStateOf(false) }
     var retryPlaybackNonce by remember(request) { mutableIntStateOf(0) }
+    val isRecoveringFailover = !asyncResolutionCompleted || isResolvingCrossEngineFailover || isRefreshingExpiredLink
 
     LaunchedEffect(
         request.media.mediaKey,
@@ -575,13 +594,15 @@ fun PlayerScreen(
 
     var refreshedServers by remember(request) { mutableStateOf<List<PlaybackServer>>(emptyList()) }
 
-    // Rank servers smoothly using live simultaneous diagnostic probes while preserving Hindi -> English -> Original Audio priority
-    val servers = remember(healthyResolvedServers, refreshedServers, serverProbes, activeServerPriority, selectedLangCode) {
+    // Rank servers smoothly using live simultaneous diagnostic probes while preserving Hindi -> English -> Original Audio & Resolution priority
+    val servers = remember(healthyResolvedServers, refreshedServers, serverProbes, activeServerPriority, selectedLangCode, effectiveResolutionCode, request.media.originalLanguage) {
         val ranked = StreamDiagnosticsService.rankServersByHealth(
             servers = healthyResolvedServers,
             probesById = serverProbes,
             preferredPriority = activeServerPriority,
-            preferredAudioLang = selectedLangCode
+            preferredAudioLang = selectedLangCode,
+            targetResolutionCode = effectiveResolutionCode,
+            originalLanguage = request.media.originalLanguage
         )
         if (refreshedServers.isEmpty()) ranked else (refreshedServers + ranked).distinctBy { it.id }
     }
@@ -625,31 +646,41 @@ fun PlayerScreen(
             // Keep Direct Vega/Native streams strictly ahead of Nxsha WEB_EMBED when Vega is active
             val candidatePool = directHealthy.ifEmpty { allHealthy }
             if (candidatePool.isNotEmpty()) {
-                val targetHeight = selectedQualityCode
-                    ?.filter { it.isDigit() }
-                    ?.toIntOrNull()
-                    ?.takeIf { it > 0 }
+                val targetHeight = (NxshaResolutionPolicy.parseHeight(selectedQualityCode) ?: 0)
+                    .takeIf { it > 0 }
                     ?: 480
                 val bestCandidate = candidatePool.minWithOrNull(
                     compareBy<PlaybackServer> { srv ->
                         // #1 Priority: Preferred Audio Track (Hindi -> English -> Original)
-                        StreamDiagnosticsService.resolveServerAudioRank(srv, selectedLangCode)
+                        StreamDiagnosticsService.resolveServerAudioRank(
+                            server = srv,
+                            preferredAudioLang = selectedLangCode,
+                            originalLanguage = request.media.originalLanguage
+                        )
                     }.thenBy { srv ->
                         // #2 Priority: Preferred Resolution (480p -> 720p -> 1080p -> higher in Auto)
                         if (isAutoQualityMode) {
                             NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                         } else {
-                            val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull() ?: 480
+                            val h = (NxshaResolutionPolicy.parseHeight(srv.resolutionLabel) ?: 0).takeIf { it > 0 } ?: 480
                             kotlin.math.abs(h - targetHeight)
                         }
                     }
                 )
                 val current = activeServer
                 val currentAudioRank = current?.let {
-                    StreamDiagnosticsService.resolveServerAudioRank(it, selectedLangCode)
+                    StreamDiagnosticsService.resolveServerAudioRank(
+                        server = it,
+                        preferredAudioLang = selectedLangCode,
+                        originalLanguage = request.media.originalLanguage
+                    )
                 } ?: Int.MAX_VALUE
                 val bestAudioRank = bestCandidate?.let {
-                    StreamDiagnosticsService.resolveServerAudioRank(it, selectedLangCode)
+                    StreamDiagnosticsService.resolveServerAudioRank(
+                        server = it,
+                        preferredAudioLang = selectedLangCode,
+                        originalLanguage = request.media.originalLanguage
+                    )
                 } ?: Int.MAX_VALUE
                 if (bestCandidate != null && (
                         current == null ||
@@ -849,10 +880,8 @@ fun PlayerScreen(
         val remainingDirect = remainingAll.filter { it.providerType != StreamProviderType.WEB_EMBED }
         val candidatePool = remainingDirect.ifEmpty { remainingAll }
 
-        val targetHeight = effectiveResolutionCode
-            .filter { it.isDigit() }
-            .toIntOrNull()
-            ?.takeIf { it > 0 }
+        val targetHeight = (NxshaResolutionPolicy.parseHeight(effectiveResolutionCode) ?: 0)
+            .takeIf { it > 0 }
             ?: 480
 
         val nextCandidate = candidatePool.minWithOrNull(
@@ -865,7 +894,11 @@ fun PlayerScreen(
                 }
             }.thenBy { srv ->
                 // #1 Priority: Preferred Audio Track
-                StreamDiagnosticsService.resolveServerAudioRank(srv, selectedLangCode)
+                StreamDiagnosticsService.resolveServerAudioRank(
+                    server = srv,
+                    preferredAudioLang = selectedLangCode,
+                    originalLanguage = request.media.originalLanguage
+                )
             }.thenBy { srv ->
                 if (srv.upstreamGroup !in failedGroups) 0 else 1
             }.thenBy { srv ->
@@ -873,8 +906,8 @@ fun PlayerScreen(
                 if (isAutoQualityMode) {
                     NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                 } else {
-                    val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull()
-                    if (h != null && h > 0) kotlin.math.abs(h - targetHeight)
+                    val h = NxshaResolutionPolicy.parseHeight(srv.resolutionLabel) ?: 0
+                    if (h > 0) kotlin.math.abs(h - targetHeight)
                     else NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                 }
             }
@@ -970,6 +1003,18 @@ fun PlayerScreen(
                     }
                     activeServerId = emergencyNxsha.first().id
                     true
+                } else if (
+                    autoProviderFallback &&
+                    !hasAttemptedCrossEngineFailover &&
+                    resolveFailoverServersAsync != null &&
+                    request.media.hasNxshaPlayableId &&
+                    request.media.previewStreamUrl?.startsWith("file://") != true
+                ) {
+                    isResolvingCrossEngineFailover = true
+                    isBuffering = true
+                    autoSwitchNotice = "Switching to backup streaming engine..."
+                    playbackError = reason
+                    true
                 } else {
                     com.example.core.LumTvDiagnostics.recordPlaybackError(reason)
                     playbackError = reason
@@ -1008,7 +1053,9 @@ fun PlayerScreen(
                     servers = baseResolvedServers,
                     probesById = map,
                     preferredPriority = activeServerPriority,
-                    preferredAudioLang = selectedLangCode
+                    preferredAudioLang = selectedLangCode,
+                    targetResolutionCode = effectiveResolutionCode,
+                    originalLanguage = request.media.originalLanguage
                 )
                 val best = ranked.firstOrNull { srv ->
                     srv.id != currentSrv.id &&
@@ -1227,10 +1274,17 @@ fun PlayerScreen(
         }
     }
 
-    // Fullscreen Landscape / Portrait orientation + Lock layout orientation control + Keep Screen On
-    LaunchedEffect(isScreenLocked, isInPipMode, isPortraitMode) {
+    // Fullscreen Landscape / Portrait orientation + In-App Mini-Player portrait restoration + Keep Screen On
+    LaunchedEffect(isScreenLocked, isInPipMode, isInAppMiniMode, isPortraitMode) {
         activity?.let { act ->
-            if (!isInPipMode) {
+            if (isInAppMiniMode) {
+                runCatching {
+                    act.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    WindowCompat.getInsetsController(act.window, act.window.decorView)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            } else if (!isInPipMode) {
                 runCatching {
                     act.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     act.requestedOrientation = when {
@@ -1601,7 +1655,7 @@ fun PlayerScreen(
         }
     }
 
-    BackHandler {
+    BackHandler(enabled = !isInAppMiniMode) {
         handleBackOrExit()
     }
 
@@ -1637,7 +1691,8 @@ fun PlayerScreen(
     }
 
     // Resilient empty-stream recovery: when Vega is OFF, auto-populate Nxsha routes;
-    // when Vega is ON, keep Nxsha strictly disabled and show a clean retryable Vega prompt.
+    // when Vega is ON and returns 0 streams, immediately invoke cross-engine Nxsha failover
+    // BEFORE ever raising a visible error card.
     LaunchedEffect(asyncResolutionCompleted, servers.size, isDisposed, isClosingPlayer, vegaActive) {
         if (asyncResolutionCompleted && servers.isEmpty() && !isDisposed && !isClosingPlayer) {
             val emergencyRoutes = if (!vegaActive && request.media.hasNxshaPlayableId) {
@@ -1652,17 +1707,38 @@ fun PlayerScreen(
                     dataSaverEnabled = dataSaverEnabled,
                     preferredMaxQuality = preferredMaxQuality
                 )
+            } else if (
+                autoProviderFallback &&
+                !hasAttemptedCrossEngineFailover &&
+                resolveFailoverServersAsync != null &&
+                request.media.hasNxshaPlayableId &&
+                request.media.previewStreamUrl?.startsWith("file://") != true
+            ) {
+                isResolvingCrossEngineFailover = true
+                hasAttemptedCrossEngineFailover = true
+                isBuffering = true
+                autoSwitchNotice = "Connecting to Nxsha backup..."
+                runCatching {
+                    resolveFailoverServersAsync(
+                        request,
+                        selectedLangCode,
+                        selectedSubCode,
+                        selectedQualityCode ?: effectiveResolutionCode,
+                        activeServerPriority
+                    )
+                }.getOrDefault(emptyList())
             } else {
                 emptyList()
             }
-            if (emergencyRoutes.isNotEmpty()) {
+            isResolvingCrossEngineFailover = false
+            if (emergencyRoutes.isNotEmpty() && !isDisposed && !isClosingPlayer) {
                 asyncResolvedServers = emergencyRoutes
                 playbackError = null
                 isBuffering = true
-            } else {
+            } else if (!isDisposed && !isClosingPlayer) {
                 isBuffering = false
                 if (playbackError == null) {
-                    playbackError = "Optimizing stream connection for ${request.media.title}... Tap Retry or choose another source."
+                    playbackError = "Unable to connect for ${request.media.title}. Tap Retry or choose another source."
                 }
             }
         }
@@ -1680,7 +1756,7 @@ fun PlayerScreen(
             currentSrv != null &&
             !currentSrv.streamUrl.startsWith("file://")
         ) {
-            val currentHeight = currentSrv.resolutionLabel.filter { it.isDigit() }.toIntOrNull() ?: 0
+            val currentHeight = NxshaResolutionPolicy.parseHeight(currentSrv.resolutionLabel) ?: 0
             if (currentHeight > 480) {
                 delay(6_500L)
                 if (isBuffering && !isDisposed && !isClosingPlayer && playbackError == null) {
@@ -1690,11 +1766,18 @@ fun PlayerScreen(
                                 srv.id !in failedServerIds &&
                                 srv.providerType != StreamProviderType.WEB_EMBED &&
                                 !srv.streamUrl.startsWith("file://") &&
-                                StreamDiagnosticsService.resolveServerAudioRank(srv, selectedLangCode) <=
-                                StreamDiagnosticsService.resolveServerAudioRank(currentSrv, selectedLangCode)
+                                StreamDiagnosticsService.resolveServerAudioRank(
+                                    server = srv,
+                                    preferredAudioLang = selectedLangCode,
+                                    originalLanguage = request.media.originalLanguage
+                                ) <= StreamDiagnosticsService.resolveServerAudioRank(
+                                    server = currentSrv,
+                                    preferredAudioLang = selectedLangCode,
+                                    originalLanguage = request.media.originalLanguage
+                                )
                         }
                         .filter { srv ->
-                            val h = srv.resolutionLabel.filter { it.isDigit() }.toIntOrNull() ?: 0
+                            val h = NxshaResolutionPolicy.parseHeight(srv.resolutionLabel) ?: 0
                             h in 480 until currentHeight
                         }
                         .minByOrNull { NetworkQualityAdvisor.resolutionLadderRank(it.resolutionLabel) }
@@ -1738,6 +1821,7 @@ fun PlayerScreen(
             request.media.hasNxshaPlayableId &&
             request.media.previewStreamUrl?.startsWith("file://") != true
         ) {
+            isResolvingCrossEngineFailover = true
             hasAttemptedCrossEngineFailover = true
             val existingIds = servers.map { it.id }.toSet()
             val backupServers = runCatching {
@@ -1749,6 +1833,7 @@ fun PlayerScreen(
                     activeServerPriority
                 )
             }.getOrDefault(emptyList()).filter { it.id !in existingIds }
+            isResolvingCrossEngineFailover = false
 
             if (backupServers.isNotEmpty() && !isDisposed && !isClosingPlayer) {
                 asyncResolvedServers = (asyncResolvedServers.orEmpty() + backupServers).distinctBy { it.id }
@@ -1760,6 +1845,7 @@ fun PlayerScreen(
                 isBuffering = false
             }
         } else if (playbackError != null) {
+            isResolvingCrossEngineFailover = false
             isBuffering = false
         }
     }
@@ -2090,7 +2176,11 @@ fun PlayerScreen(
                         val betterHindiServer = servers.firstOrNull { candidate ->
                             candidate.id != currentSrv.id &&
                                 candidate.id !in failedServerIds &&
-                                StreamDiagnosticsService.resolveServerAudioRank(candidate, NxshaAudioPolicy.CODE_HINDI) == 0
+                                StreamDiagnosticsService.resolveServerAudioRank(
+                                    server = candidate,
+                                    preferredAudioLang = NxshaAudioPolicy.CODE_HINDI,
+                                    originalLanguage = request.media.originalLanguage
+                                ) == 0
                         }
                         if (betterHindiServer != null) {
                             failedServerIds = failedServerIds + currentSrv.id
@@ -2289,7 +2379,8 @@ fun PlayerScreen(
                     preferredResolutionCode = selectedQualityCode ?: effectiveResolutionCode,
                     isAutoQuality = isAutoQualityMode,
                     resumePositionMs = maxOf(pendingSeekPositionMs, currentPositionMs, request.resumePositionMs),
-                    isInPipMode = isInPipMode,
+                    isInPipMode = isInPipMode || isInAppMiniMode,
+                    onDownloadRequested = { activeSheet = PlayerSheetType.DOWNLOAD },
                     onLoadingChanged = { loading -> isBuffering = loading },
                     onPlayingChanged = { playing ->
                         isPlaying = playing
@@ -2470,7 +2561,7 @@ fun PlayerScreen(
             }
 
             // Prominent One-Tap Unmute Pill if any embed player starts muted
-            if (!isInPipMode && isStreamMuted && playbackError == null) {
+            if (!isInPipMode && !isInAppMiniMode && isStreamMuted && playbackError == null && !isRecoveringFailover) {
                 Surface(
                     onClick = {
                         isStreamMuted = false
@@ -2512,8 +2603,8 @@ fun PlayerScreen(
                 }
             }
 
-            // Clean minimal floating top & bottom bars in fullscreen player (hidden in PiP or when locked)
-            if (!isInPipMode && !isScreenLocked) {
+            // Clean minimal floating top & bottom bars in fullscreen player (hidden in PiP/mini mode or when locked)
+            if (!isInPipMode && !isInAppMiniMode && !isScreenLocked) {
                 androidx.compose.animation.AnimatedVisibility(
                     visible = embedControlsExpanded,
                     enter = fadeIn(),
@@ -2528,6 +2619,10 @@ fun PlayerScreen(
                         onBack = handleBackOrExit,
                         onClose = pauseAndExitPlayer,
                         onEnterPip = { enterPipManually() },
+                        onToggleInAppMiniMode = {
+                            activeSheet = null
+                            onToggleInAppMiniMode()
+                        },
                         onToggleOrientation = { isPortraitMode = !isPortraitMode },
                         onToggleLock = {
                             isScreenLocked = true
@@ -2746,6 +2841,17 @@ fun PlayerScreen(
                                         testTag = "embed_server_priority_button"
                                     )
                                 }
+                                if (request.media.previewStreamUrl?.startsWith("file://") != true) {
+                                    item {
+                                        PlayerActionChip(
+                                            icon = Icons.Rounded.Download,
+                                            label = "Download",
+                                            highlighted = true,
+                                            onClick = { activeSheet = PlayerSheetType.DOWNLOAD },
+                                            testTag = "embed_download_button"
+                                        )
+                                    }
+                                }
                                 if (request.episodesInSeason.isNotEmpty()) {
                                     item {
                                         PlayerActionChip(
@@ -2885,8 +2991,8 @@ fun PlayerScreen(
                             )
                         }
                     }
-                    .pointerInput(isScreenLocked, isInPipMode) {
-                        if (isScreenLocked || isInPipMode) return@pointerInput
+                    .pointerInput(isScreenLocked, isInPipMode, isInAppMiniMode) {
+                        if (isScreenLocked || isInPipMode || isInAppMiniMode) return@pointerInput
                         detectTapGestures(
                             onTap = { controlsVisible = !controlsVisible },
                             onDoubleTap = { offset ->
@@ -2915,10 +3021,10 @@ fun PlayerScreen(
                     }
             )
 
-            // Native ExoPlayer Controls Overlay (hidden in PiP or when locked)
-            if (!isInPipMode && !isScreenLocked) {
+            // Native ExoPlayer Controls Overlay (hidden in PiP/mini mode or when locked)
+            if (!isInPipMode && !isInAppMiniMode && !isScreenLocked) {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = controlsVisible || playbackError != null,
+                    visible = controlsVisible || (playbackError != null && !isRecoveringFailover),
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.fillMaxSize()
@@ -2945,6 +3051,10 @@ fun PlayerScreen(
                             onBack = handleBackOrExit,
                             onClose = pauseAndExitPlayer,
                             onEnterPip = { enterPipManually() },
+                            onToggleInAppMiniMode = {
+                                activeSheet = null
+                                onToggleInAppMiniMode()
+                            },
                             onToggleOrientation = { isPortraitMode = !isPortraitMode },
                             onToggleLock = {
                                 isScreenLocked = true
@@ -3200,6 +3310,17 @@ fun PlayerScreen(
                                                 testTag = "player_server_priority_button"
                                             )
                                         }
+                                        if (request.media.previewStreamUrl?.startsWith("file://") != true) {
+                                            item {
+                                                PlayerActionChip(
+                                                    icon = Icons.Rounded.Download,
+                                                    label = "Download",
+                                                    highlighted = true,
+                                                    onClick = { activeSheet = PlayerSheetType.DOWNLOAD },
+                                                    testTag = "player_download_button"
+                                                )
+                                            }
+                                        }
                                         if (request.episodesInSeason.isNotEmpty()) {
                                             item {
                                                 PlayerActionChip(
@@ -3281,7 +3402,7 @@ fun PlayerScreen(
         }
 
         // Double-tap seek feedback HUD
-        if (!isInPipMode && seekHudText != null) {
+        if (!isInPipMode && !isInAppMiniMode && seekHudText != null) {
             Surface(
                 color = ObsidianBlack.copy(alpha = 0.78f),
                 shape = CircleShape,
@@ -3298,7 +3419,7 @@ fun PlayerScreen(
         }
 
         // Brightness / Volume vertical swipe HUD
-        if (!isInPipMode && gestureHudKind != null) {
+        if (!isInPipMode && !isInAppMiniMode && gestureHudKind != null) {
             val isBrightness = gestureHudKind == "brightness"
             Surface(
                 color = ObsidianBlack.copy(alpha = 0.84f),
@@ -3347,7 +3468,7 @@ fun PlayerScreen(
         }
 
         // Screen Lock Transparent Touch Shield + Floating Unlock Pill
-        if (isScreenLocked && !isInPipMode) {
+        if (isScreenLocked && !isInPipMode && !isInAppMiniMode) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -3402,7 +3523,7 @@ fun PlayerScreen(
         }
 
         // Auto-Server Switch Notice Banner
-        if (!isInPipMode && autoSwitchNotice != null) {
+        if (!isInPipMode && !isInAppMiniMode && autoSwitchNotice != null) {
             Surface(
                 color = ObsidianBlack.copy(alpha = 0.86f),
                 shape = CircleShape,
@@ -3420,8 +3541,8 @@ fun PlayerScreen(
             }
         }
 
-        // Buffering spinner
-        if (isBuffering && playbackError == null) {
+        // Buffering spinner (stays active while async resolution or automatic failover is recovering)
+        if ((isBuffering || isRecoveringFailover) && (playbackError == null || isRecoveringFailover)) {
             CircularProgressIndicator(
                 color = LumGold,
                 modifier = Modifier.align(Alignment.Center)
@@ -3429,7 +3550,7 @@ fun PlayerScreen(
         }
 
         // Clean Playback Recovery Card (shown ONLY after all automatic failovers are exhausted)
-        if (!isInPipMode && playbackError != null) {
+        if (!isInPipMode && !isInAppMiniMode && playbackError != null && !isRecoveringFailover) {
             Surface(
                 color = DeepSurface.copy(alpha = 0.96f),
                 shape = RoundedCornerShape(20.dp),
@@ -3544,8 +3665,84 @@ fun PlayerScreen(
             }
         }
 
+        // In-App Floating PiP Mini-Player Compact Corner Controls
+        if (isInAppMiniMode && !isInPipMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { onExpandFromMiniMode() }
+                    .padding(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.align(Alignment.TopEnd),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Surface(
+                        onClick = onExpandFromMiniMode,
+                        shape = CircleShape,
+                        color = ObsidianBlack.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .size(28.dp)
+                            .testTag("mini_pip_expand_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fullscreen,
+                                contentDescription = "Expand player",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = pauseAndExitPlayer,
+                        shape = CircleShape,
+                        color = ObsidianBlack.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .size(28.dp)
+                            .testTag("mini_pip_close_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close mini player",
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    onClick = {
+                        val nextPlaying = !isPlaying
+                        isPlaying = nextPlaying
+                        if (isEmbedMode) {
+                            embedCommandInvoker?.invoke(if (nextPlaying) "play" else "pause")
+                        } else if (!isDisposed) {
+                            if (nextPlaying) exoPlayer.play() else exoPlayer.pause()
+                        }
+                    },
+                    shape = CircleShape,
+                    color = ObsidianBlack.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .size(32.dp)
+                        .testTag("mini_pip_play_pause_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause mini player" else "Play mini player",
+                            tint = LumGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         // Auto-Play Next Episode Overlay
-        if (showNextEpisodeOverlay && nextEpisode != null && !isInPipMode) {
+        if (showNextEpisodeOverlay && nextEpisode != null && !isInPipMode && !isInAppMiniMode) {
             Surface(
                 color = DeepSurface.copy(alpha = 0.95f),
                 shape = RoundedCornerShape(18.dp),
@@ -3608,7 +3805,7 @@ fun PlayerScreen(
         }
 
         // Bottom Selection Sheets
-        if (!isInPipMode) {
+        if (!isInPipMode && !isInAppMiniMode) {
             when (activeSheet) {
                 PlayerSheetType.QUALITY -> {
                     if (isEmbedMode) {
@@ -4384,6 +4581,37 @@ fun PlayerScreen(
                     )
                 }
 
+                PlayerSheetType.DOWNLOAD -> {
+                    PlayerDownloadOptionsSheet(
+                        media = request.media,
+                        seasonNumber = request.seasonNumber,
+                        episodeNumber = request.episodeNumber,
+                        episodeTitle = request.episodeTitle,
+                        preferredAudioLang = selectedLangCode,
+                        preferredQualityCode = selectedQualityCode ?: effectiveResolutionCode,
+                        vegaActive = vegaActive,
+                        smartVegaRecommendations = smartVegaRecommendations,
+                        resolveVerifiedCandidates = resolveVerifiedDownloadCandidates,
+                        onActivateVegaProviderForDownload = onActivateVegaProviderForDownload,
+                        onSwitchToVegaForDownloads = {
+                            onSwitchToVegaForDownloads()
+                            activeSheet = null
+                        },
+                        onStartDownload = { opt ->
+                            onStartDownload(
+                                request.media,
+                                opt,
+                                request.seasonNumber,
+                                request.episodeNumber,
+                                request.episodeTitle
+                            )
+                            autoSwitchNotice = "Downloading ${opt.resolutionLabel}..."
+                            activeSheet = null
+                        },
+                        onDismiss = { activeSheet = null }
+                    )
+                }
+
                 PlayerSheetType.SETTINGS -> {
                     PlayerSettingsSheet(
                         autoPlayNextEpisode = autoPlayNextEpisode,
@@ -4391,6 +4619,10 @@ fun PlayerScreen(
                         isPipSupported = isPipSupported,
                         onToggleAutoPlayNextEpisode = onToggleAutoPlayNextEpisode,
                         onToggleAutoPip = onTogglePipEnabledByDefault,
+                        onEnterInAppMiniMode = {
+                            activeSheet = null
+                            onToggleInAppMiniMode()
+                        },
                         onOpenServers = { activeSheet = PlayerSheetType.SERVERS },
                         onOpenAudio = { activeSheet = PlayerSheetType.AUDIO },
                         onOpenDiagnostics = { activeSheet = PlayerSheetType.DIAGNOSTICS },
@@ -4650,6 +4882,7 @@ private fun PlayerTopBar(
     onBack: () -> Unit,
     onClose: () -> Unit,
     onEnterPip: () -> Unit,
+    onToggleInAppMiniMode: () -> Unit = {},
     onToggleOrientation: () -> Unit = {},
     onToggleLock: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -4748,6 +4981,17 @@ private fun PlayerTopBar(
                     )
                 }
 
+                IconButton(
+                    onClick = onToggleInAppMiniMode,
+                    modifier = Modifier.testTag("player_inapp_pip_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PictureInPicture,
+                        contentDescription = "In-app mini player",
+                        tint = LumYellow
+                    )
+                }
+
                 if (showPipButton) {
                     IconButton(
                         onClick = onEnterPip,
@@ -4795,6 +5039,7 @@ private fun PlayerSettingsSheet(
     isPipSupported: Boolean,
     onToggleAutoPlayNextEpisode: (Boolean) -> Unit,
     onToggleAutoPip: (Boolean) -> Unit,
+    onEnterInAppMiniMode: () -> Unit = {},
     onOpenServers: () -> Unit,
     onOpenAudio: () -> Unit,
     onOpenDiagnostics: () -> Unit = {},
@@ -4919,6 +5164,25 @@ private fun PlayerSettingsSheet(
                         Icon(Icons.Rounded.Dns, contentDescription = null, tint = LumGold, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Switch Stream", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                    }
+                }
+                Surface(
+                    onClick = onEnterInAppMiniMode,
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardSurface,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("player_sheet_inapp_pip_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Rounded.PictureInPicture, contentDescription = null, tint = LumYellow, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Mini Player", style = MaterialTheme.typography.labelLarge, color = LumYellow)
                     }
                 }
             }
@@ -5579,6 +5843,7 @@ private fun EmbedStreamWebView(
     isAutoQuality: Boolean = true,
     isInPipMode: Boolean = false,
     resumePositionMs: Long = 0L,
+    onDownloadRequested: () -> Unit = {},
     onLoadingChanged: (Boolean) -> Unit,
     onPlayingChanged: (Boolean) -> Unit = {},
     onVideoDetected: () -> Unit = {},
@@ -5608,6 +5873,7 @@ private fun EmbedStreamWebView(
     }
     val inspectedMediaUrls = remember(embedUrl, reloadNonce) { ConcurrentHashMap.newKeySet<String>() }
     val latestOnLoadingChanged by rememberUpdatedState(onLoadingChanged)
+    val latestOnDownloadRequested by rememberUpdatedState(onDownloadRequested)
     val latestOnPlayingChanged by rememberUpdatedState(onPlayingChanged)
     val latestOnVideoDetected by rememberUpdatedState(onVideoDetected)
     val latestOnStreamCaptured by rememberUpdatedState(onStreamCaptured)
@@ -5978,6 +6244,11 @@ private fun EmbedStreamWebView(
                             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             userAgentString = NxshaNetworkConfig.DEFAULT_USER_AGENT
                         }
+                        setDownloadListener { _, _, _, _, _ ->
+                            if (!isDestroyed.get()) {
+                                post { latestOnDownloadRequested() }
+                            }
+                        }
                         addJavascriptInterface(
                             object {
                                 @android.webkit.JavascriptInterface
@@ -6281,7 +6552,11 @@ private fun EmbedStreamWebView(
                                             var cascade = [];
                                             if (pref === 'en') {
                                               cascade = ['en', 'hi'];
-                                            } else if (pref && pref !== 'default' && pref !== 'hi') {
+                                            } else if (pref === 'default' || pref === 'orig' || pref === 'original') {
+                                              if (originalLang) cascade.push(originalLang);
+                                              cascade.push('hi');
+                                              cascade.push('en');
+                                            } else if (pref && pref !== 'hi') {
                                               cascade = [pref, 'hi', 'en'];
                                             } else {
                                               cascade = ['hi', 'en'];
@@ -6851,5 +7126,254 @@ private fun formatDurationMs(ms: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerDownloadOptionsSheet(
+    media: MediaItem,
+    seasonNumber: Int,
+    episodeNumber: Int,
+    episodeTitle: String,
+    preferredAudioLang: String,
+    preferredQualityCode: String,
+    vegaActive: Boolean,
+    smartVegaRecommendations: List<SmartVegaProviderRecommendation>,
+    resolveVerifiedCandidates: (suspend (MediaItem, Int, Int, String) -> Pair<List<DownloadOption>, List<UnavailableSourceEntry>>)?,
+    onActivateVegaProviderForDownload: (String, MediaItem, Int, Int, String, (List<DownloadOption>, List<UnavailableSourceEntry>) -> Unit) -> Unit,
+    onSwitchToVegaForDownloads: () -> Unit,
+    onStartDownload: (DownloadOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var isLoading by remember(media.mediaKey, seasonNumber, episodeNumber, preferredAudioLang, vegaActive) {
+        mutableStateOf(vegaActive)
+    }
+    var activatingProviderId by remember(media.mediaKey, seasonNumber, episodeNumber) {
+        mutableStateOf<String?>(null)
+    }
+    var resolvedOptions by remember(media.mediaKey, seasonNumber, episodeNumber, preferredAudioLang, vegaActive) {
+        mutableStateOf<List<DownloadOption>>(emptyList())
+    }
+
+    LaunchedEffect(media.mediaKey, seasonNumber, episodeNumber, preferredAudioLang, vegaActive) {
+        if (!vegaActive || resolveVerifiedCandidates == null) {
+            isLoading = false
+            return@LaunchedEffect
+        }
+        isLoading = true
+        val pair = runCatching {
+            resolveVerifiedCandidates(media, seasonNumber, episodeNumber, preferredAudioLang)
+        }.getOrNull()
+        resolvedOptions = pair?.first.orEmpty()
+        isLoading = false
+    }
+
+    val sortedOptions = remember(resolvedOptions, preferredAudioLang, preferredQualityCode) {
+        val prefCode = NxshaAudioPolicy.normalizeCode(preferredAudioLang)
+        val isAutoPref = preferredQualityCode.isBlank() || preferredQualityCode.equals("auto", ignoreCase = true)
+        val targetHeight = (NxshaResolutionPolicy.parseHeight(preferredQualityCode) ?: 0).takeIf { it > 0 } ?: 480
+        resolvedOptions
+            .filter { it.isAuthorizedDirect }
+            .distinctBy { "${it.resolutionCode}|${it.providerRepoId}|${it.audioLabel}" }
+            .sortedWith(
+                compareBy<DownloadOption> { opt ->
+                    val code = NxshaAudioPolicy.normalizeCode(opt.audioLabel)
+                    if (prefCode != NxshaAudioPolicy.CODE_DEFAULT && code == prefCode) 0
+                    else if (prefCode == NxshaAudioPolicy.CODE_HINDI && opt.audioLabel.contains("dual", ignoreCase = true)) 1
+                    else 2
+                }.thenBy { opt ->
+                    val h = NxshaResolutionPolicy.parseHeight(opt.resolutionCode) ?: 0
+                    if (isAutoPref || h <= 0) NxshaResolutionPolicy.rankNear480pOrMore(opt.resolutionCode)
+                    else kotlin.math.abs(h - targetHeight)
+                }
+            )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = DeepSurface,
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = if (seasonNumber > 0 && episodeNumber > 0) {
+                    "Download ${media.title} · S${seasonNumber}E${episodeNumber}"
+                } else {
+                    "Download ${media.title}"
+                },
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (episodeTitle.isNotBlank()) {
+                Text(
+                    text = episodeTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (isLoading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LumGold, strokeWidth = 2.dp)
+                    Text(
+                        text = "Resolving verified Vega download links...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            } else if (sortedOptions.isEmpty()) {
+                Surface(
+                    color = CardSurface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Info, contentDescription = null, tint = LumGold, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (!vegaActive) {
+                                    "Nxsha is streaming-only. Pick a Smart Vega provider below to fetch direct downloads:"
+                                } else {
+                                    "No direct downloads resolved from active providers. Try enabling one of these Smart Vega providers:"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary
+                            )
+                        }
+                        if (smartVegaRecommendations.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(smartVegaRecommendations) { _, rec ->
+                                    Surface(
+                                        onClick = {
+                                            if (activatingProviderId == null) {
+                                                activatingProviderId = rec.providerId
+                                                isLoading = true
+                                                onActivateVegaProviderForDownload(
+                                                    rec.providerId,
+                                                    media,
+                                                    seasonNumber,
+                                                    episodeNumber,
+                                                    preferredAudioLang
+                                                ) { opts, _ ->
+                                                    resolvedOptions = opts
+                                                    activatingProviderId = null
+                                                    isLoading = false
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = LumGold.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, LumGold.copy(alpha = 0.55f)),
+                                        modifier = Modifier.testTag("player_smart_vega_dl_${rec.providerId}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Download, contentDescription = null, tint = LumGold, modifier = Modifier.size(14.dp))
+                                            Column {
+                                                Text(
+                                                    text = rec.displayName,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = TextPrimary
+                                                )
+                                                Text(
+                                                    text = rec.reasonBadge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LumYellow
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (!vegaActive) {
+                            Button(
+                                onClick = onSwitchToVegaForDownloads,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 46.dp)
+                            ) {
+                                Text("Enable Vega Engine", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(sortedOptions) { idx, opt ->
+                        Surface(
+                            onClick = { onStartDownload(opt) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardSurface,
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("player_download_option_$idx")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${opt.resolutionLabel} · ${opt.audioLabel.ifBlank { "Multi Audio" }}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = TextPrimary
+                                    )
+                                    val sub = listOfNotNull(
+                                        opt.providerRepoName.takeIf { it.isNotBlank() },
+                                        opt.estimatedSizeLabel.takeIf { it.isNotBlank() }
+                                    ).joinToString(" · ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = LumYellow
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Download ${opt.resolutionLabel}",
+                                    tint = LumGold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
     }
 }

@@ -93,6 +93,34 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidProviderSettings(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'vegaMasterEnabled', 'vegaExpandEnabled',
+               'enabledStreamingIds', 'enabledDownloadingIds', 'customBaseUrlsJson',
+               'preferredNxshaServer', 'preferredAudioLanguage', 'preferredStreamQuality',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'vegaMasterEnabled', 'vegaExpandEnabled',
+               'enabledStreamingIds', 'enabledDownloadingIds', 'customBaseUrlsJson',
+               'preferredNxshaServer', 'preferredAudioLanguage', 'preferredStreamQuality',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+             data.vegaMasterEnabled is bool &&
+             data.vegaExpandEnabled is bool &&
+             data.enabledStreamingIds is list && data.enabledStreamingIds.size() <= 100 &&
+             (data.enabledStreamingIds.size() == 0 || data.enabledStreamingIds[0] is string) &&
+             data.enabledDownloadingIds is list && data.enabledDownloadingIds.size() <= 100 &&
+             (data.enabledDownloadingIds.size() == 0 || data.enabledDownloadingIds[0] is string) &&
+             data.customBaseUrlsJson is string && data.customBaseUrlsJson.size() <= 8000 &&
+             data.preferredNxshaServer is string && data.preferredNxshaServer.size() <= 100 &&
+             data.preferredAudioLanguage is string && data.preferredAudioLanguage.size() <= 20 &&
+             data.preferredStreamQuality is string && data.preferredStreamQuality.size() <= 20 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /users/{userId} {
       match /watchlist/{mediaKey} {
         allow get: if isOwner(userId) && isValidId(mediaKey);
@@ -139,6 +167,29 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(mediaKey);
+      }
+
+      match /provider_settings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(settingId) &&
+                         isValidProviderSettings(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(settingId) &&
+                         isValidProviderSettings(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'vegaMasterEnabled', 'vegaExpandEnabled',
+                           'enabledStreamingIds', 'enabledDownloadingIds', 'customBaseUrlsJson',
+                           'preferredNxshaServer', 'preferredAudioLanguage', 'preferredStreamQuality',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(settingId);
       }
     }
   }

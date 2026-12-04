@@ -33,6 +33,7 @@ import com.example.model.DownloadOption
 import com.example.model.DownloadRecord
 import com.example.model.DownloadState
 import com.example.model.DownloadStorageTarget
+import com.example.model.CloudProviderSettings
 import com.example.model.MediaCategory
 import com.example.model.MediaDetails
 import com.example.model.MediaItem
@@ -47,6 +48,7 @@ import com.example.model.UiState
 import com.example.model.UserPreferences
 import com.example.model.WatchHistoryItem
 import com.example.model.WatchlistItem
+import com.example.vega.SmartVegaProviderRecommendation
 import com.example.vega.UnavailableSourceEntry
 import com.example.vega.VegaExpandedProviderSection
 import com.example.vega.VegaProviderHealthTracker
@@ -54,6 +56,7 @@ import com.example.vega.VegaProviderRepository
 import com.example.vega.VegaProviderRuntimeStatus
 import com.example.vega.VegaProviderUiState
 import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -171,6 +174,19 @@ class LumTvViewModel(
                 started = SharingStarted.WhileSubscribed(5000L),
                 initialValue = emptyMap()
             )
+
+    val smartVegaRecommendations: StateFlow<List<SmartVegaProviderRecommendation>> = vegaProviders
+        .map { states ->
+            VegaProviderRepository.buildRecommendedSmartProvidersForDownloads(states, limit = 5)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    private var cloudSettingsSaveJob: Job? = null
+    private var lastSyncedAuthState: Boolean? = null
 
     val unavailableVegaProviders: StateFlow<List<UnavailableSourceEntry>> = combine(
         vegaProviders,
@@ -434,6 +450,80 @@ class LumTvViewModel(
                     performSearch(query)
                 }
         }
+
+        if (libraryRepository.isCloudSynced) {
+            syncCloudProviderSettingsOnAuthChanged(true)
+        }
+    }
+
+    fun syncCloudProviderSettingsOnAuthChanged(isSignedIn: Boolean) {
+        if (!isSignedIn) {
+            lastSyncedAuthState = false
+            return
+        }
+        if (lastSyncedAuthState == true) return
+        lastSyncedAuthState = true
+        viewModelScope.launch {
+            runCatching {
+                val repo = vegaProviderRepository ?: return@runCatching
+                val cloud = libraryRepository.loadProviderSettings()
+                val hasLocal = repo.hasAnyConfiguredProviders()
+                if (cloud != null && (!hasLocal || cloud.enabledStreamingIds.isNotEmpty() || cloud.enabledDownloadingIds.isNotEmpty())) {
+                    if (!hasLocal) {
+                        repo.restoreCloudSnapshot(
+                            com.example.vega.CloudVegaSettingsSnapshot(
+                                vegaMasterEnabled = cloud.vegaMasterEnabled,
+                                vegaExpandEnabled = cloud.vegaExpandEnabled,
+                                enabledStreamingIds = cloud.enabledStreamingIds,
+                                enabledDownloadingIds = cloud.enabledDownloadingIds,
+                                customBaseUrlsJson = cloud.customBaseUrlsJson
+                            )
+                        )
+                        if (cloud.preferredNxshaServer.isNotBlank()) {
+                            preferencesRepository.setPreferredNxshaServer(cloud.preferredNxshaServer)
+                        }
+                        if (cloud.preferredAudioLanguage.isNotBlank()) {
+                            preferencesRepository.setPreferredAudioLanguage(cloud.preferredAudioLanguage)
+                        }
+                        if (cloud.preferredStreamQuality.isNotBlank()) {
+                            preferencesRepository.setPreferredStreamQuality(cloud.preferredStreamQuality)
+                        }
+                    }
+                } else if (hasLocal) {
+                    persistCloudProviderSettingsNow()
+                }
+            }
+        }
+    }
+
+    private fun scheduleCloudProviderSettingsSave() {
+        if (!libraryRepository.isCloudSynced) return
+        cloudSettingsSaveJob?.cancel()
+        cloudSettingsSaveJob = viewModelScope.launch {
+            delay(450L)
+            persistCloudProviderSettingsNow()
+        }
+    }
+
+    private suspend fun persistCloudProviderSettingsNow() {
+        if (!libraryRepository.isCloudSynced) return
+        val repo = vegaProviderRepository ?: return
+        val snap = runCatching { repo.exportCloudSnapshot() }.getOrNull() ?: return
+        val prefs = preferences.value
+        runCatching {
+            libraryRepository.saveProviderSettings(
+                CloudProviderSettings(
+                    vegaMasterEnabled = snap.vegaMasterEnabled,
+                    vegaExpandEnabled = snap.vegaExpandEnabled,
+                    enabledStreamingIds = snap.enabledStreamingIds,
+                    enabledDownloadingIds = snap.enabledDownloadingIds,
+                    customBaseUrlsJson = snap.customBaseUrlsJson,
+                    preferredNxshaServer = prefs.preferredNxshaServer,
+                    preferredAudioLanguage = prefs.preferredAudioLanguage,
+                    preferredStreamQuality = prefs.preferredStreamQuality
+                )
+            )
+        }
     }
 
     private fun rehydrateAllPosterAudioBadgesWithNxsha() {
@@ -538,7 +628,7 @@ class LumTvViewModel(
             _vegaExpandSections.value = emptyList()
             _searchState.value = UiState.Success(emptyList())
         } else {
-            _searchHints.value = catalogRepository.getLocalHints(query, limit = 6)
+            _searchHints.value = emptyList()
             if (query.trim().length >= 2) {
                 _isHintsLoading.value = true
             }
@@ -549,7 +639,7 @@ class LumTvViewModel(
         val clean = query.trim()
         _searchQuery.value = clean
         if (clean.isNotEmpty()) {
-            _searchHints.value = catalogRepository.getLocalHints(clean, limit = 6)
+            _searchHints.value = emptyList()
             viewModelScope.launch {
                 preferencesRepository.addRecentSearch(clean)
                 performSearch(clean)
@@ -580,21 +670,18 @@ class LumTvViewModel(
 
     private suspend fun fetchLiveHints(query: String) {
         val clean = query.trim()
-        if (clean.isEmpty()) {
-            _isHintsLoading.value = false
-            _searchHints.value = emptyList()
-            return
-        }
         if (clean.length < 2) {
             _isHintsLoading.value = false
-            _searchHints.value = catalogRepository.getLocalHints(clean, limit = 6)
+            _searchHints.value = emptyList()
             return
         }
         _isHintsLoading.value = true
         val isVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
         val vegaDeferred = if (isVegaActive) {
             viewModelScope.async {
-                runCatching { vegaProviderRepository?.searchAcrossEnabledProviders(clean).orEmpty() }.getOrDefault(emptyList())
+                runCatching {
+                    vegaProviderRepository?.searchAcrossEnabledProviders(clean, maxProviders = 4).orEmpty()
+                }.getOrDefault(emptyList())
             }
         } else null
 
@@ -607,7 +694,7 @@ class LumTvViewModel(
                 vegaItems = vegaItems,
                 preferRealTimeVegaProviders = isVegaActive
             )
-            _searchHints.value = merged.take(6).ifEmpty { catalogHints }
+            _searchHints.value = merged.take(6)
         }
         _isHintsLoading.value = false
     }
@@ -1436,11 +1523,43 @@ class LumTvViewModel(
         return healthy to unavailable.distinctBy { "${it.providerId}|${it.url}|${it.reason}" }
     }
 
+    fun activateVegaProviderForDownloads(
+        providerId: String,
+        media: MediaItem,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0,
+        preferredLang: String = preferences.value.preferredAudioLanguage,
+        onResolved: (List<DownloadOption>, List<UnavailableSourceEntry>) -> Unit = { _, _ -> }
+    ) {
+        val repo = vegaProviderRepository ?: return
+        viewModelScope.launch {
+            runCatching {
+                repo.activateProviderForDownloads(providerId)
+                scheduleCloudProviderSettingsSave()
+                refreshActiveDetailsAfterEngineSwitch()
+                val (healthy, unavailable) = resolveVerifiedDownloadCandidates(
+                    media = media,
+                    seasonNumber = seasonNumber,
+                    episodeNumber = episodeNumber,
+                    preferredLang = preferredLang
+                )
+                onResolved(healthy, unavailable)
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Unable to activate Smart Vega provider")
+                onResolved(emptyList(), emptyList())
+            }
+        }
+    }
+
     private fun filterDirectVegaDownloads(
         options: List<DownloadOption>,
-        preferredLang: String
+        preferredLang: String,
+        preferredQuality: String = preferences.value.preferredStreamQuality
     ): List<DownloadOption> {
-        val targetLabel = playbackProvider.resolveAudioTrackLabel(preferredLang)
+        val targetCode = NxshaAudioPolicy.normalizeCode(preferredLang)
+        val isAutoRes = preferredQuality.isBlank() || preferredQuality.equals("auto", ignoreCase = true)
+        val targetResCode = com.example.vega.VegaEngineService.normalizeResolutionCode(preferredQuality)
+        val targetHeight = com.example.data.playback.NxshaResolutionPolicy.parseHeight(targetResCode) ?: 480
         val healthTracker = vegaProviderRepository?.healthTracker ?: VegaProviderHealthTracker.shared
         // Nxsha is strictly streaming-only: never return Nxsha in-player or embed download options
         val valid = options.filter {
@@ -1454,16 +1573,38 @@ class LumTvViewModel(
         }
         if (valid.isEmpty()) return emptyList()
 
-        val matchingAudio = valid.filter {
-            it.audioLabel.equals(targetLabel, ignoreCase = true) ||
-                it.audioLabel.contains(targetLabel, ignoreCase = true)
-        }
-        val otherAudio = valid.filterNot {
-            it.audioLabel.equals(targetLabel, ignoreCase = true) ||
-                it.audioLabel.contains(targetLabel, ignoreCase = true)
-        }
-        return (matchingAudio + otherAudio)
-            .distinctBy { "${it.providerRepoId.lowercase()}|${it.providerServerName.lowercase()}|${it.resolutionCode.lowercase()}|${it.audioLabel.lowercase()}" }
+        return valid.sortedWith(
+            compareBy<DownloadOption> { opt ->
+                val optCode = NxshaAudioPolicy.normalizeCode(opt.audioLabel)
+                when (targetCode) {
+                    NxshaAudioPolicy.CODE_ENG -> when (optCode) {
+                        NxshaAudioPolicy.CODE_ENG -> 0
+                        NxshaAudioPolicy.CODE_HINDI -> 1
+                        else -> 2
+                    }
+                    NxshaAudioPolicy.CODE_DEFAULT -> when (optCode) {
+                        NxshaAudioPolicy.CODE_DEFAULT -> 0
+                        NxshaAudioPolicy.CODE_HINDI -> 1
+                        NxshaAudioPolicy.CODE_ENG -> 2
+                        else -> 3
+                    }
+                    else -> when (optCode) {
+                        NxshaAudioPolicy.CODE_HINDI -> 0
+                        NxshaAudioPolicy.CODE_ENG -> 1
+                        else -> 2
+                    }
+                }
+            }.thenBy { opt ->
+                val code = com.example.vega.VegaEngineService.normalizeResolutionCode(opt.resolutionCode)
+                if (code == targetResCode) 0
+                else if (!isAutoRes && targetResCode != "480p") {
+                    val h = com.example.data.playback.NxshaResolutionPolicy.parseHeight(code) ?: 0
+                    if (h > 0) kotlin.math.abs(h - targetHeight) + 10 else 2000
+                } else {
+                    com.example.data.playback.NxshaResolutionPolicy.rankNear480pOrMore(code) + 1
+                }
+            }
+        ).distinctBy { "${it.providerRepoId.lowercase()}|${it.providerServerName.lowercase()}|${it.resolutionCode.lowercase()}|${it.audioLabel.lowercase()}" }
     }
 
     fun startDownload(
@@ -1699,6 +1840,7 @@ class LumTvViewModel(
         }
         viewModelScope.launch {
             vegaProviderRepository?.setVegaMasterEnabled(false)
+            scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
             _snackbarEvents.tryEmit("Nxsha active · Vega disabled")
         }
@@ -1707,22 +1849,21 @@ class LumTvViewModel(
     fun setVegaMasterEnabled(enabled: Boolean) {
         viewModelScope.launch {
             vegaProviderRepository?.setVegaMasterEnabled(enabled)
+            scheduleCloudProviderSettingsSave()
             if (!enabled) {
                 _vegaExpandSections.value = emptyList()
                 _isVegaExpandSearching.value = false
             }
             refreshActiveDetailsAfterEngineSwitch()
             if (enabled) {
-                // Sync official manifest & base URLs, then automatically test all Vega providers
-                // so working fast Hindi & Multi-Res providers move to the top of the list immediately.
                 viewModelScope.launch {
                     runCatching { vegaProviderRepository?.syncManifest() }
-                    testAllVegaProviders(onlyEnabled = false, silentStart = true)
+                    testAllVegaProviders(onlyEnabled = true, skipRecentlyTestedHours = 6, silentStart = true)
                 }
             }
             val nowVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
             _snackbarEvents.tryEmit(
-                if (nowVegaActive) "Vega active · Auto-testing & ranking working providers..."
+                if (nowVegaActive) "Vega active · Ranking enabled providers..."
                 else "Nxsha active · Vega disabled"
             )
             if (_searchQuery.value.trim().length >= 2) {
@@ -1755,6 +1896,7 @@ class LumTvViewModel(
     fun setVegaExpandEnabled(enabled: Boolean) {
         viewModelScope.launch {
             vegaProviderRepository?.setVegaExpandEnabled(enabled, autoActivateVegaIfNeeded = true)
+            scheduleCloudProviderSettingsSave()
             if (!enabled) {
                 _vegaExpandSections.value = emptyList()
                 _isVegaExpandSearching.value = false
@@ -1787,12 +1929,13 @@ class LumTvViewModel(
     fun setVegaProviderStreaming(providerId: String, enabled: Boolean) {
         viewModelScope.launch {
             vegaProviderRepository?.setProviderStreamingEnabled(providerId, enabled)
+            scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
             val name = vegaProviders.value.firstOrNull { it.manifest.value == providerId }?.manifest?.displayName ?: providerId
             val nowVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
             _snackbarEvents.tryEmit(
                 when {
-                    enabled -> "$name ON · Nxsha disabled"
+                    enabled -> "$name ON · Streaming active"
                     !nowVegaActive -> "$name OFF · Nxsha re-enabled"
                     else -> "$name Streaming OFF"
                 }
@@ -1803,12 +1946,13 @@ class LumTvViewModel(
     fun setVegaProviderDownloading(providerId: String, enabled: Boolean) {
         viewModelScope.launch {
             vegaProviderRepository?.setProviderDownloadingEnabled(providerId, enabled)
+            scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
             val name = vegaProviders.value.firstOrNull { it.manifest.value == providerId }?.manifest?.displayName ?: providerId
             val nowVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
             _snackbarEvents.tryEmit(
                 when {
-                    enabled -> "$name Downloads ON · Nxsha disabled"
+                    enabled -> "$name Downloads ON"
                     !nowVegaActive -> "$name OFF · Nxsha re-enabled"
                     else -> "$name Downloads OFF"
                 }
@@ -1819,12 +1963,13 @@ class LumTvViewModel(
     fun setVegaProviderEnabled(providerId: String, enabled: Boolean) {
         viewModelScope.launch {
             vegaProviderRepository?.setProviderEnabled(providerId, enabled)
+            scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
             val name = vegaProviders.value.firstOrNull { it.manifest.value == providerId }?.manifest?.displayName ?: providerId
             val nowVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
             _snackbarEvents.tryEmit(
                 when {
-                    enabled -> "$name ON · Nxsha disabled"
+                    enabled -> "$name ON"
                     !nowVegaActive -> "$name OFF · Nxsha re-enabled"
                     else -> "$name disabled"
                 }
@@ -1835,18 +1980,20 @@ class LumTvViewModel(
     fun enableAllVegaProviders() {
         viewModelScope.launch {
             vegaProviderRepository?.enableAllCompatibleProviders()
+            scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
             viewModelScope.launch {
                 runCatching { vegaProviderRepository?.syncManifest() }
-                testAllVegaProviders(onlyEnabled = false, silentStart = true)
+                testAllVegaProviders(onlyEnabled = true, skipRecentlyTestedHours = 6, silentStart = true)
             }
-            _snackbarEvents.tryEmit("All compatible Vega providers ON · Auto-testing...")
+            _snackbarEvents.tryEmit("All compatible Vega providers ON · Verifying in background...")
         }
     }
 
     fun disableAllVegaProviders() {
         viewModelScope.launch {
             vegaProviderRepository?.disableAllProviders()
+            scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
             _snackbarEvents.tryEmit("All Vega providers OFF · Nxsha active")
         }
@@ -1855,12 +2002,26 @@ class LumTvViewModel(
     fun enableRecommendedVegaProviders() {
         viewModelScope.launch {
             vegaProviderRepository?.enableRecommendedProviders()
+            scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
             viewModelScope.launch {
                 runCatching { vegaProviderRepository?.syncManifest() }
-                testAllVegaProviders(onlyEnabled = false, silentStart = true)
+                testAllVegaProviders(onlyEnabled = true, skipRecentlyTestedHours = 6, silentStart = true)
             }
-            _snackbarEvents.tryEmit("Recommended Hindi & Multi-Res providers ON · Auto-testing...")
+            _snackbarEvents.tryEmit("Recommended Hindi & Multi-Res providers ON · Verifying...")
+        }
+    }
+
+    fun enableCastleAndMovieBoxProviders() {
+        viewModelScope.launch {
+            vegaProviderRepository?.enableCastleAndMovieBoxProviders()
+            scheduleCloudProviderSettingsSave()
+            refreshActiveDetailsAfterEngineSwitch()
+            viewModelScope.launch {
+                runCatching { vegaProviderRepository?.syncManifest() }
+                testAllVegaProviders(onlyEnabled = true, skipRecentlyTestedHours = 6, silentStart = true)
+            }
+            _snackbarEvents.tryEmit("Castle TV & MovieBox Web ON · Optimized for streaming & downloading")
         }
     }
 
@@ -1900,7 +2061,11 @@ class LumTvViewModel(
         }
     }
 
-    fun testAllVegaProviders(onlyEnabled: Boolean = false, silentStart: Boolean = false) {
+    fun testAllVegaProviders(
+        onlyEnabled: Boolean = false,
+        skipRecentlyTestedHours: Int = 0,
+        silentStart: Boolean = false
+    ) {
         val repo = vegaProviderRepository ?: return
         viewModelScope.launch {
             if (_isTestingAllVegaProviders.value) return@launch
@@ -1909,13 +2074,18 @@ class LumTvViewModel(
                 _snackbarEvents.tryEmit("Checking & ranking Vega providers by speed, Hindi & Multi-Res...")
             }
             runCatching {
-                repo.testAllProviders(onlyEnabled = onlyEnabled)
+                repo.testAllProviders(
+                    onlyEnabled = onlyEnabled,
+                    skipRecentlyTestedHours = skipRecentlyTestedHours
+                )
             }.onSuccess { results ->
                 val working = results.values.count {
                     it.level == com.example.vega.VegaCompatibilityLevel.WORKING ||
                         it.level == com.example.vega.VegaCompatibilityLevel.STREAMING_ONLY
                 }
-                _snackbarEvents.tryEmit("Auto-tested ${results.size} providers: $working working & ranked first")
+                if (!silentStart || results.isNotEmpty()) {
+                    _snackbarEvents.tryEmit("Auto-tested ${results.size} providers: $working working & ranked first")
+                }
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Batch provider check failed")
             }
@@ -1946,6 +2116,7 @@ class LumTvViewModel(
                 preferencesRepository.setPreferredMaxQuality(cleanCode)
             }
             providerOrchestrator?.clearSessionCache()
+            scheduleCloudProviderSettingsSave()
         }
     }
 
@@ -1954,6 +2125,7 @@ class LumTvViewModel(
         viewModelScope.launch {
             preferencesRepository.setPreferredAudioLanguage(cleanCode)
             providerOrchestrator?.clearSessionCache()
+            scheduleCloudProviderSettingsSave()
         }
     }
 
@@ -2010,6 +2182,7 @@ class LumTvViewModel(
         viewModelScope.launch {
             preferencesRepository.setPreferredNxshaServer(serverName)
             providerOrchestrator?.clearSessionCache()
+            scheduleCloudProviderSettingsSave()
             val label = serverName.ifBlank { "Auto (Nxsha Smart Routing)" }
             _snackbarEvents.tryEmit("Nxsha server: $label")
         }

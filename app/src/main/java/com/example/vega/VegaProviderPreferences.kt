@@ -130,6 +130,20 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
         }
     }
 
+    suspend fun setBatchProviderSwitches(updates: Map<String, VegaProviderSwitchState>) {
+        if (updates.isEmpty()) return
+        context.vegaPocDataStore.edit { prefs ->
+            val current = decodeSwitches(prefs[switchesJsonKey].orEmpty()).toMutableMap()
+            updates.forEach { (rawId, state) ->
+                val cleanId = VegaProviderIds.extractVegaValue(rawId)
+                if (cleanId.isNotBlank()) {
+                    current[cleanId] = state.copy(providerId = cleanId)
+                }
+            }
+            prefs[switchesJsonKey] = encodeSwitches(current)
+        }
+    }
+
     suspend fun setStreamingEnabled(providerId: String, enabled: Boolean) {
         val cleanId = VegaProviderIds.extractVegaValue(providerId)
         context.vegaPocDataStore.edit { prefs ->
@@ -195,6 +209,78 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
             val current = decodeCompatibilityMap(prefs[compatibilityJsonKey].orEmpty()).toMutableMap()
             current[cleanId] = compatibility
             prefs[compatibilityJsonKey] = encodeCompatibilityMap(current)
+        }
+    }
+
+    suspend fun saveBatchCompatibility(updates: Map<String, VegaProviderCompatibility>) {
+        if (updates.isEmpty()) return
+        context.vegaPocDataStore.edit { prefs ->
+            val current = decodeCompatibilityMap(prefs[compatibilityJsonKey].orEmpty()).toMutableMap()
+            updates.forEach { (rawId, comp) ->
+                val cleanId = VegaProviderIds.extractVegaValue(rawId)
+                if (cleanId.isNotBlank()) {
+                    current[cleanId] = comp
+                }
+            }
+            prefs[compatibilityJsonKey] = encodeCompatibilityMap(current)
+        }
+    }
+
+    suspend fun exportCloudSnapshot(): CloudVegaSettingsSnapshot {
+        val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull()
+        val switches = decodeSwitches(prefs?.get(switchesJsonKey).orEmpty())
+        val baseUrlsMap = decodeStringMap(prefs?.get(baseUrlsJsonKey).orEmpty())
+        return CloudVegaSettingsSnapshot(
+            vegaMasterEnabled = prefs?.get(masterEnabledKey) ?: false,
+            vegaExpandEnabled = prefs?.get(expandEnabledKey) ?: false,
+            enabledStreamingIds = switches.values
+                .filter { it.streamingEnabled }
+                .map { it.providerId }
+                .distinct()
+                .take(100),
+            enabledDownloadingIds = switches.values
+                .filter { it.downloadingEnabled }
+                .map { it.providerId }
+                .distinct()
+                .take(100),
+            customBaseUrlsJson = encodeStringMap(baseUrlsMap).take(8000)
+        )
+    }
+
+    suspend fun hasAnyConfiguredProviders(): Boolean {
+        val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull() ?: return false
+        val masterOn = prefs[masterEnabledKey] ?: false
+        val switches = decodeSwitches(prefs[switchesJsonKey].orEmpty())
+        return masterOn || switches.values.any { it.streamingEnabled || it.downloadingEnabled }
+    }
+
+    suspend fun restoreCloudSnapshot(
+        vegaMasterEnabled: Boolean,
+        vegaExpandEnabled: Boolean,
+        enabledStreamingIds: List<String>,
+        enabledDownloadingIds: List<String>,
+        customBaseUrlsJson: String
+    ) {
+        val streamSet = enabledStreamingIds.mapNotNull { VegaProviderIds.extractVegaValue(it).takeIf(String::isNotBlank) }.toSet()
+        val dlSet = enabledDownloadingIds.mapNotNull { VegaProviderIds.extractVegaValue(it).takeIf(String::isNotBlank) }.toSet()
+        val allIds = (streamSet + dlSet)
+        val restoredSwitches = allIds.associateWith { id ->
+            VegaProviderSwitchState(
+                providerId = id,
+                streamingEnabled = id in streamSet,
+                downloadingEnabled = id in dlSet
+            )
+        }
+        val restoredBaseUrls = decodeStringMap(customBaseUrlsJson)
+        context.vegaPocDataStore.edit { prefs ->
+            prefs[masterEnabledKey] = vegaMasterEnabled && allIds.isNotEmpty()
+            prefs[expandEnabledKey] = vegaExpandEnabled
+            prefs[switchesJsonKey] = encodeSwitches(restoredSwitches)
+            if (restoredBaseUrls.isNotEmpty()) {
+                val mergedUrls = decodeStringMap(prefs[baseUrlsJsonKey].orEmpty()).toMutableMap()
+                mergedUrls.putAll(restoredBaseUrls)
+                prefs[baseUrlsJsonKey] = encodeStringMap(mergedUrls)
+            }
         }
     }
 

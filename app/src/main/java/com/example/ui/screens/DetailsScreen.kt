@@ -104,6 +104,7 @@ import com.example.data.playback.NxshaResolutionPolicy
 import com.example.data.playback.PlaybackProvider
 import com.example.model.AudioLanguageResolver
 import java.util.Locale
+import com.example.vega.SmartVegaProviderRecommendation
 import com.example.vega.UnavailableSourceEntry
 import com.example.model.CastMember
 import com.example.model.DownloadOption
@@ -175,6 +176,8 @@ fun DetailsScreen(
     subtitleStatusMessage: String? = null,
     preStreamTracks: PreStreamTrackSummary = PreStreamTrackSummary(),
     vegaActive: Boolean = false,
+    smartVegaRecommendations: List<SmartVegaProviderRecommendation> = emptyList(),
+    onActivateVegaProviderForDownload: (String, MediaItem, Int, Int, String, (List<DownloadOption>, List<UnavailableSourceEntry>) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
     onSwitchToVegaForDownloads: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -1382,7 +1385,9 @@ fun DetailsScreen(
                 resolveStreamingServersAsync = resolveStreamingServersAsync,
                 preStreamTracksKey = activePreStream,
                 vegaActive = vegaActive,
+                smartVegaRecommendations = smartVegaRecommendations,
                 globalUnavailableProviders = unavailableProviders,
+                onActivateVegaProviderForDownload = onActivateVegaProviderForDownload,
                 onSwitchToVegaForDownloads = onSwitchToVegaForDownloads,
                 onRetryUnavailableProvider = onRetryUnavailableProvider,
                 onSelectAudio = { code ->
@@ -1800,7 +1805,9 @@ private fun MultiResolutionDownloadSheet(
     resolveStreamingServersAsync: (suspend (MediaItem, Int, Int, String) -> List<PlaybackServer>)? = null,
     preStreamTracksKey: Any? = null,
     vegaActive: Boolean = false,
+    smartVegaRecommendations: List<SmartVegaProviderRecommendation> = emptyList(),
     globalUnavailableProviders: List<UnavailableSourceEntry> = emptyList(),
+    onActivateVegaProviderForDownload: (String, MediaItem, Int, Int, String, (List<DownloadOption>, List<UnavailableSourceEntry>) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
     onSwitchToVegaForDownloads: () -> Unit = {},
     onRetryUnavailableProvider: (String) -> Unit = {},
     onSelectAudio: (String) -> Unit,
@@ -1839,6 +1846,9 @@ private fun MultiResolutionDownloadSheet(
     }
     var verificationRefreshNonce by remember(media.mediaKey, targetSeason, targetEpisode) {
         mutableIntStateOf(0)
+    }
+    var activatingSmartProviderId by remember(media.mediaKey, targetSeason, targetEpisode) {
+        mutableStateOf<String?>(null)
     }
 
     val audioPool = remember(availableAudioOptions, asyncResolvedOptions) {
@@ -1922,16 +1932,31 @@ private fun MultiResolutionDownloadSheet(
         streamingServers = resolved
         isResolvingStreaming = false
     }
-    val downloadOptions = remember(asyncResolvedOptions, syncOptions, chosenAudioLabel) {
+    val downloadOptions = remember(asyncResolvedOptions, syncOptions, chosenAudioLang, chosenAudioLabel, preferredQualityCode) {
         val raw = asyncResolvedOptions ?: syncOptions
         val valid = raw.filter { it.isAuthorizedDirect }
-        val filteredByAudio = if (audioPool.size > 1) {
-            valid.filter { it.audioLabel.equals(chosenAudioLabel, ignoreCase = true) }.ifEmpty { valid }
-        } else {
-            valid
-        }
-        filteredByAudio.sortedWith(
-            compareBy<DownloadOption> { opt -> NxshaResolutionPolicy.rankNear480pOrMore(opt.resolutionCode) }
+        val isAutoPref = preferredQualityCode.isBlank() || preferredQualityCode.equals("auto", ignoreCase = true)
+        val targetHeight = (NxshaResolutionPolicy.parseHeight(preferredQualityCode) ?: 0).takeIf { it > 0 } ?: 480
+        val prefCode = NxshaAudioPolicy.normalizeCode(chosenAudioLang)
+        valid.sortedWith(
+            compareBy<DownloadOption> { opt ->
+                val optCode = NxshaAudioPolicy.normalizeCode(opt.audioLabel)
+                when {
+                    opt.audioLabel.equals(chosenAudioLabel, ignoreCase = true) -> 0
+                    prefCode != NxshaAudioPolicy.CODE_DEFAULT && optCode == prefCode -> 0
+                    opt.audioLabel.contains("dual", ignoreCase = true) && prefCode == NxshaAudioPolicy.CODE_HINDI -> 1
+                    else -> 2
+                }
+            }.thenBy { opt ->
+                val h = NxshaResolutionPolicy.parseHeight(opt.resolutionCode) ?: 0
+                if (isAutoPref || h <= 0) {
+                    NxshaResolutionPolicy.rankNear480pOrMore(opt.resolutionCode)
+                } else {
+                    kotlin.math.abs(h - targetHeight)
+                }
+            }.thenBy { opt ->
+                NxshaResolutionPolicy.rankNear480pOrMore(opt.resolutionCode)
+            }
         )
     }
     val matchingDownloads = remember(downloads, media.mediaKey, targetSeason, targetEpisode) {
@@ -2668,6 +2693,78 @@ private fun MultiResolutionDownloadSheet(
                                 color = if (!vegaActive) TextPrimary else LumYellow
                             )
                         }
+                        if (smartVegaRecommendations.isNotEmpty()) {
+                            Text(
+                                text = "Smart Vega Providers (Tap to Enable & Download)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = LumYellow
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(smartVegaRecommendations.size) { recIdx ->
+                                    val rec = smartVegaRecommendations[recIdx]
+                                    val isActivatingThis = activatingSmartProviderId == rec.providerId
+                                    Surface(
+                                        onClick = {
+                                            if (activatingSmartProviderId == null) {
+                                                activatingSmartProviderId = rec.providerId
+                                                isResolvingDirectLinks = true
+                                                onActivateVegaProviderForDownload(
+                                                    rec.providerId,
+                                                    media,
+                                                    targetSeason,
+                                                    targetEpisode,
+                                                    chosenAudioLang
+                                                ) { resolvedOpts, unavail ->
+                                                    asyncResolvedOptions = resolvedOpts
+                                                    unavailableSources = unavail
+                                                    activatingSmartProviderId = null
+                                                    isResolvingDirectLinks = false
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = LumGold.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, LumGold.copy(alpha = 0.55f)),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 40.dp)
+                                            .testTag("smart_vega_download_chip_${rec.providerId}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (isActivatingThis) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(13.dp),
+                                                    color = LumGold,
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Download,
+                                                    contentDescription = null,
+                                                    tint = LumGold,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = rec.displayName,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = TextPrimary
+                                                )
+                                                Text(
+                                                    text = rec.reasonBadge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LumYellow
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (!vegaActive) {
                             Button(
                                 onClick = onSwitchToVegaForDownloads,
@@ -2707,15 +2804,33 @@ private fun MultiResolutionDownloadSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val deduplicatedOptions = remember(downloadOptions) {
+                val deduplicatedOptions = remember(downloadOptions, chosenAudioLang, chosenAudioLabel, preferredQualityCode) {
+                    val isAutoPref = preferredQualityCode.isBlank() || preferredQualityCode.equals("auto", ignoreCase = true)
+                    val targetHeight = (NxshaResolutionPolicy.parseHeight(preferredQualityCode) ?: 0).takeIf { it > 0 } ?: 480
+                    val prefCode = NxshaAudioPolicy.normalizeCode(chosenAudioLang)
                     downloadOptions
                         .filter { it.isAuthorizedDirect }
                         .distinctBy { opt ->
                             "${opt.resolutionCode.lowercase(Locale.US)}|${opt.providerRepoName.ifBlank { opt.providerRepoId }.lowercase(Locale.US)}|${opt.audioLabel.lowercase(Locale.US)}"
                         }
                         .sortedWith(
-                            compareBy<DownloadOption> {
-                                NetworkQualityAdvisor.resolutionLadderRank(it.resolutionCode)
+                            compareBy<DownloadOption> { opt ->
+                                val optCode = NxshaAudioPolicy.normalizeCode(opt.audioLabel)
+                                when {
+                                    opt.audioLabel.equals(chosenAudioLabel, ignoreCase = true) -> 0
+                                    prefCode != NxshaAudioPolicy.CODE_DEFAULT && optCode == prefCode -> 0
+                                    opt.audioLabel.contains("dual", ignoreCase = true) && prefCode == NxshaAudioPolicy.CODE_HINDI -> 1
+                                    else -> 2
+                                }
+                            }.thenBy { opt ->
+                                val h = NxshaResolutionPolicy.parseHeight(opt.resolutionCode) ?: 0
+                                if (isAutoPref || h <= 0) {
+                                    NxshaResolutionPolicy.rankNear480pOrMore(opt.resolutionCode)
+                                } else {
+                                    kotlin.math.abs(h - targetHeight)
+                                }
+                            }.thenBy { opt ->
+                                NetworkQualityAdvisor.resolutionLadderRank(opt.resolutionCode)
                             }.thenBy { it.providerRepoName.lowercase(Locale.US) }
                         )
                 }

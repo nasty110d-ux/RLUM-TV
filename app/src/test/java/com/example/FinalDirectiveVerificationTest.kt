@@ -546,6 +546,11 @@ class FinalDirectiveVerificationTest {
                 manifest = VegaProviderManifestEntry(displayName = "MoviesMod", value = "mod", version = "1.9"),
                 switchState = VegaProviderSwitchState("mod", streamingEnabled = true, downloadingEnabled = true),
                 compatibility = VegaProviderCompatibility(VegaCompatibilityLevel.WORKING, "HTTP 403")
+            ),
+            VegaProviderUiState(
+                manifest = VegaProviderManifestEntry(displayName = "MoviesDrive", value = "drive", version = "1.4"),
+                switchState = VegaProviderSwitchState("drive", streamingEnabled = false, downloadingEnabled = false),
+                compatibility = VegaProviderCompatibility(VegaCompatibilityLevel.UNAVAILABLE, "HTTP 503")
             )
         )
         val runtimeHealth = mapOf(
@@ -554,6 +559,13 @@ class FinalDirectiveVerificationTest {
                 isTemporarilyUnavailable = true,
                 httpStatusCode = 403,
                 reason = "Source blocked (HTTP 403)",
+                unavailableUntilMs = System.currentTimeMillis() + 60_000L
+            ),
+            "drive" to VegaProviderRuntimeStatus(
+                providerId = "drive",
+                isTemporarilyUnavailable = true,
+                httpStatusCode = 503,
+                reason = "Source offline (HTTP 503)",
                 unavailableUntilMs = System.currentTimeMillis() + 60_000L
             )
         )
@@ -564,26 +576,33 @@ class FinalDirectiveVerificationTest {
                     vegaEffectiveActive = true,
                     vegaProviders = vegaUi,
                     runtimeHealth = runtimeHealth,
-                    onRetryUnavailableProvider = { if (it == "mod") retried.incrementAndGet() },
+                    onRetryUnavailableProvider = {
+                        if (it == "mod" || it == "drive") retried.incrementAndGet()
+                    },
                     onBack = {}
                 )
             }
         }
 
-        // Primary list shows VegaMovies, excludes MoviesMod automatically
+        // Primary list keeps toggled-ON VegaMovies and MoviesMod visible (never hidden on toggle-ON),
+        // while non-enabled unavailable MoviesDrive moves behind Unavailable Sources.
         composeRule.onNodeWithTag("manage_provider_card_vega").assertIsDisplayed()
-        composeRule.onNodeWithTag("manage_provider_card_mod").assertDoesNotExist()
+        composeRule.onNodeWithTag("manage_providers_list")
+            .performScrollToNode(hasTestTag("manage_provider_card_mod"))
+        composeRule.onNodeWithTag("manage_provider_card_mod").assertIsDisplayed()
+        composeRule.onNodeWithTag("manage_provider_retry_inline_mod").performClick()
+        composeRule.onNodeWithTag("manage_provider_card_drive").assertDoesNotExist()
 
-        // Expand Unavailable Sources -> shows MoviesMod + Retry button
+        // Expand Unavailable Sources -> shows MoviesDrive + Retry button
         composeRule.onNodeWithTag("manage_providers_list")
             .performScrollToNode(hasTestTag("manage_providers_unavailable_section"))
         composeRule.onNodeWithTag("manage_providers_unavailable_section").assertIsDisplayed()
         composeRule.onNodeWithTag("manage_providers_unavailable_section").performClick()
         composeRule.onNodeWithTag("manage_providers_list")
-            .performScrollToNode(hasTestTag("manage_provider_retry_mod"))
-        composeRule.onNodeWithTag("manage_provider_unavailable_mod").assertIsDisplayed()
-        composeRule.onNodeWithTag("manage_provider_retry_mod").performClick()
-        assertEquals(1, retried.get())
+            .performScrollToNode(hasTestTag("manage_provider_retry_drive"))
+        composeRule.onNodeWithTag("manage_provider_unavailable_drive").assertIsDisplayed()
+        composeRule.onNodeWithTag("manage_provider_retry_drive").performClick()
+        assertEquals(2, retried.get())
 
         // Search filter hides non-matching cards cleanly
         composeRule.onNodeWithTag("manage_providers_search_field").performTextInput("zzzzz")

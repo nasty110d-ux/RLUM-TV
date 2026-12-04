@@ -160,20 +160,65 @@ data class VegaStream(
     val releaseTitle: String = ""
 ) {
     val normalizedType: String
-        get() = type.trim().lowercase(Locale.US)
+        get() {
+            val raw = type.trim().lowercase(Locale.US)
+            return when {
+                raw in setOf("mp4", "video/mp4", "m4v") -> "mp4"
+                raw in setOf("m3u8", "hls", "application/x-mpegurl", "application/vnd.apple.mpegurl") -> "m3u8"
+                raw in setOf("mkv", "video/x-matroska", "matroska") -> "mkv"
+                raw in setOf("webm", "video/webm") -> "webm"
+                raw in setOf("dash", "mpd", "application/dash+xml") -> "mpd"
+                raw in setOf("file", "direct", "video", "stream", "video/*") -> ""
+                else -> raw
+            }
+        }
 
     val isDirectPlayableInMedia3: Boolean
         get() {
             val lowerLink = link.trim().lowercase(Locale.US)
             if (!lowerLink.startsWith("http://") && !lowerLink.startsWith("https://")) return false
             if (normalizedType in setOf("embed", "iframe", "html", "webpage")) return false
-            if (lowerLink.endsWith(".html") || lowerLink.endsWith(".htm")) return false
-            return normalizedType in setOf("mp4", "m3u8", "hls", "mkv", "webm", "dash", "mpd") ||
-                lowerLink.contains(".mp4") ||
+            val pathOnly = lowerLink.substringBefore('?').substringBefore('#')
+            if (pathOnly.endsWith(".html") || pathOnly.endsWith(".htm") || pathOnly.endsWith(".php")) {
+                return false
+            }
+            if (lowerLink.contains("nxsha.space/embed") ||
+                lowerLink.contains("youtube.com/") ||
+                lowerLink.contains("youtu.be/") ||
+                lowerLink.contains("t.me/")
+            ) {
+                return false
+            }
+            if (normalizedType in setOf("mp4", "m3u8", "hls", "mkv", "webm", "dash", "mpd")) {
+                return true
+            }
+            if (lowerLink.contains(".mp4") ||
                 lowerLink.contains(".m3u8") ||
                 lowerLink.contains(".mkv") ||
                 lowerLink.contains(".webm") ||
                 lowerLink.contains(".mpd")
+            ) {
+                return true
+            }
+            // Allow extensionless CDN direct file URLs (Pixeldrain API, Gofile store, FSL/Workers/R2, HubCDN, MovieBox/Castle CDN)
+            val isDirectCdnUrl = lowerLink.contains("pixeldrain.") ||
+                lowerLink.contains("gofile.io/") ||
+                lowerLink.contains("workers.dev") ||
+                lowerLink.contains("r2.dev") ||
+                lowerLink.contains("hubcdn") ||
+                lowerLink.contains("fsl") ||
+                lowerLink.contains("fastdl") ||
+                lowerLink.contains("gpdl") ||
+                lowerLink.contains("video-downloads") ||
+                lowerLink.contains("archive.org/download/") ||
+                lowerLink.contains("mbcdn") ||
+                lowerLink.contains("aoneroom") ||
+                lowerLink.contains("hlowb") ||
+                lowerLink.contains("googleapis.com") ||
+                lowerLink.contains("/download") ||
+                lowerLink.contains("/file/") ||
+                lowerLink.contains("mime=video")
+            return normalizedType.isBlank() || isDirectCdnUrl
         }
 
     val isDownloadableByWorkManager: Boolean
@@ -223,6 +268,19 @@ enum class VegaExpandProviderStatus {
     ERROR
 }
 
+data class SmartVegaProviderRecommendation(
+    val providerId: String,
+    val displayName: String,
+    val compositeScore: Int,
+    val latencyMs: Long = 0L,
+    val supportsHindi: Boolean = false,
+    val supportsMultiRes: Boolean = true,
+    val supportsDownloads: Boolean = true,
+    val isVerifiedWorking: Boolean = false,
+    val isEnabledNow: Boolean = false,
+    val reasonBadge: String = ""
+)
+
 data class VegaExpandedProviderSection(
     val providerId: String,
     val providerName: String,
@@ -232,4 +290,12 @@ data class VegaExpandedProviderSection(
     val errorMessage: String? = null,
     val supportsStreaming: Boolean = true,
     val supportsDownloading: Boolean = false
+)
+
+data class CloudVegaSettingsSnapshot(
+    val vegaMasterEnabled: Boolean = false,
+    val vegaExpandEnabled: Boolean = false,
+    val enabledStreamingIds: List<String> = emptyList(),
+    val enabledDownloadingIds: List<String> = emptyList(),
+    val customBaseUrlsJson: String = ""
 )

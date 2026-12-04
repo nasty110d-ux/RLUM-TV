@@ -265,3 +265,103 @@ test("Cross-user isolation blocks Bob from reading or modifying Alice's data", a
       .update({ positionMs: 0, updatedAt: new Date(Date.now() - 500) })
   );
 });
+
+function validProviderSettingsPayload(uid, timestamp = new Date(Date.now() - 2000)) {
+  return {
+    userId: uid,
+    vegaMasterEnabled: true,
+    vegaExpandEnabled: false,
+    enabledStreamingIds: ["vega", "hdhub4u"],
+    enabledDownloadingIds: ["vega", "hdhub4u"],
+    customBaseUrlsJson: "{\"vega\":\"https://vegamovies.rs\"}",
+    preferredNxshaServer: "vidlink",
+    preferredAudioLanguage: "hi",
+    preferredStreamQuality: "480p",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+test("Owner can create, read, update, and delete provider_settings; cross-user and unauth blocked", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const aliceRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("provider_settings")
+    .doc("default");
+
+  await assertFails(
+    unauthDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("provider_settings")
+      .doc("default")
+      .set(validProviderSettingsPayload(ALICE_UID))
+  );
+
+  await assertSucceeds(aliceRef.set(validProviderSettingsPayload(ALICE_UID)));
+  await assertSucceeds(aliceRef.get());
+
+  // Partial update preserving immutable createdAt & userId
+  await assertSucceeds(
+    aliceRef.update({
+      vegaMasterEnabled: true,
+      vegaExpandEnabled: true,
+      enabledStreamingIds: ["vega", "hdhub4u", "4khdhub"],
+      enabledDownloadingIds: ["vega", "hdhub4u", "4khdhub"],
+      customBaseUrlsJson: "{\"vega\":\"https://vegamovies.rs\"}",
+      preferredNxshaServer: "vidlink",
+      preferredAudioLanguage: "hi",
+      preferredStreamQuality: "720p",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject mutating createdAt or spoofing userId
+  await assertFails(
+    aliceRef.update({
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("provider_settings")
+      .doc("spoof")
+      .set(validProviderSettingsPayload(BOB_UID))
+  );
+
+  // Cross-user isolation
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("provider_settings")
+      .doc("default")
+      .get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("provider_settings")
+      .doc("default")
+      .update({ vegaMasterEnabled: false, updatedAt: new Date(Date.now() - 500) })
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("provider_settings")
+      .doc("default")
+      .delete()
+  );
+
+  await assertSucceeds(aliceRef.delete());
+});
+

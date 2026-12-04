@@ -260,6 +260,19 @@ enum class DownloadStorageTarget(val label: String) {
     }
 }
 
+object MediaTitleSanitizer {
+    fun cleanTitle(raw: String): String {
+        val stripped = raw
+            .replace(Regex("""\[[^\]]*\]"""), " ")
+            .replace(Regex("""\([^\)]*\)"""), " ")
+            .replace(Regex("""\{[^\}]*\}"""), " ")
+            .replace(Regex("""\b(?:480p|720p|1080p|2160p|4k|uhd|hdrip|web[\s\-_]*dl|webrip|bluray|brrip|dvdrip|hdcam|x264|x265|hevc|10bit|esub|subtitles?|subs?|dubbed|dual[\s\-_]*audio|multi[\s\-_]*audio|hindi|english|season\s*\d+(?:\s*[-–to]+\s*\d+)?|s\d+(?:\s*-\s*s?\d+)?)\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return stripped.ifBlank { raw.trim() }
+    }
+}
+
 data class MediaItem(
     val id: String,
     val mediaType: MediaType,
@@ -764,6 +777,23 @@ data class UserPreferences(
     val maxConcurrentDownloads: Int = 2,
     val recentSearches: List<String> = emptyList(),
     val recentSearchedItems: List<MediaItem> = emptyList()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CloudProviderSettings(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vegaMasterEnabled: Boolean = false,
+    val vegaExpandEnabled: Boolean = false,
+    val enabledStreamingIds: List<String> = emptyList(),
+    val enabledDownloadingIds: List<String> = emptyList(),
+    val customBaseUrlsJson: String = "",
+    val preferredNxshaServer: String = "",
+    val preferredAudioLanguage: String = "hi",
+    val preferredStreamQuality: String = "480p",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 @Keep

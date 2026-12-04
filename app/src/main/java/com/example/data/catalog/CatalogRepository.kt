@@ -949,10 +949,6 @@ class CatalogRepository(
             }
         }
 
-        if (merged.isEmpty()) {
-            merged = getLocalHints(trimmed, limit = 16)
-        }
-
         cacheAll(merged)
         if (merged.isNotEmpty()) {
             searchCache[cacheKey] = TimedEntry(merged, System.currentTimeMillis())
@@ -1161,11 +1157,130 @@ class CatalogRepository(
             return@coroutineScope enrichedTv
         }
 
+        val finalFallbackItem = if (!enrichedInput.hasNxshaPlayableId) {
+            ensurePlayableExternalIds(enrichedInput)
+        } else {
+            enrichedInput
+        }
         val similar = cachedItems.values
-            .filter { it.mediaKey != enrichedInput.mediaKey && it.mediaType == enrichedInput.mediaType && it.hasNxshaPlayableId }
+            .filter { it.mediaKey != finalFallbackItem.mediaKey && it.mediaType == finalFallbackItem.mediaType && it.hasNxshaPlayableId }
             .map(::hydrateWithNxshaSync)
             .take(12)
-        MediaDetails(item = enrichedInput, similar = similar)
+        val fallbackDetails = MediaDetails(item = finalFallbackItem, similar = similar)
+        if (finalFallbackItem.hasNxshaPlayableId) {
+            cacheAll(listOf(finalFallbackItem))
+            detailsCache[media.mediaKey] = TimedEntry(fallbackDetails, System.currentTimeMillis())
+        }
+        fallbackDetails
+    }
+
+    /**
+     * Resolves a verified TMDB/IMDb external ID for Vega-origin or AniList-only items whose IDs
+     * are missing (`hasNxshaPlayableId == false`), enabling seamless Nxsha automatic failover.
+     */
+    suspend fun ensurePlayableExternalIds(media: MediaItem): MediaItem {
+        val initial = hydrateWithNxshaSync(media)
+        if (initial.hasNxshaPlayableId) return initial
+
+        val cleanedTitle = com.example.model.MediaTitleSanitizer.cleanTitle(initial.title)
+        val normTarget = normalizeTitleKey(cleanedTitle)
+        if (normTarget.length < 2) return initial
+
+        // 1. Fast in-memory catalog check
+        val localMatch = cachedItems.values
+            .filter { it.hasNxshaPlayableId }
+            .sortedByDescending { if (it.mediaType == initial.mediaType) 1 else 0 }
+            .firstOrNull { candidate ->
+                val normCand = normalizeTitleKey(com.example.model.MediaTitleSanitizer.cleanTitle(candidate.title))
+                normCand == normTarget ||
+                    (normTarget.length >= 6 && (normCand.startsWith(normTarget) || normTarget.startsWith(normCand)))
+            }
+        if (localMatch != null) {
+            return hydrateWithNxshaSync(
+                initial.copy(
+                    imdbId = localMatch.imdbId ?: initial.imdbId,
+                    tmdbId = localMatch.tmdbId ?: initial.tmdbId,
+                    mediaType = if (initial.isFromVegaProvider || initial.id.startsWith("vega_")) localMatch.mediaType else initial.mediaType
+                )
+            )
+        }
+
+        // 2. Network resolution across title variants (TMDB + zero-key Cinemeta)
+        val variants = com.example.vega.VegaProviderRepository.buildSmartSearchQueryVariants(cleanedTitle)
+            .ifEmpty { listOf(cleanedTitle) }
+            .take(3)
+
+        for (variant in variants) {
+            val match = findPlayableMatchAcrossTypes(variant, initial.mediaType, initial.releaseYear)
+            if (match != null && match.hasNxshaPlayableId) {
+                val resolved = hydrateWithNxshaSync(
+                    initial.copy(
+                        imdbId = match.imdbId ?: initial.imdbId,
+                        tmdbId = match.tmdbId ?: initial.tmdbId,
+                        mediaType = if (initial.isFromVegaProvider || initial.id.startsWith("vega_")) match.mediaType else initial.mediaType
+                    )
+                )
+                cacheAll(listOf(match))
+                return resolved
+            }
+        }
+        return initial
+    }
+
+    private suspend fun findPlayableMatchAcrossTypes(
+        title: String,
+        preferredType: MediaType,
+        releaseYear: String
+    ): MediaItem? = coroutineScope {
+        val clean = title.trim()
+        if (clean.length < 2) return@coroutineScope null
+        val normClean = normalizeTitleKey(clean)
+
+        val tmdbDef = async {
+            withTimeoutOrNull(3000L) { multiApi.searchTmdbMulti(clean) }.orEmpty()
+                .filter { it.hasNxshaPlayableId }
+        }
+        val seriesDef = async {
+            withTimeoutOrNull(3000L) {
+                runCatching { cinemetaApi.searchSeries(clean).metas }.getOrDefault(emptyList())
+                    .mapNotNull { it.toMediaItem(MediaType.SERIES) }
+                    .filter { it.hasNxshaPlayableId }
+            }.orEmpty()
+        }
+        val moviesDef = async {
+            withTimeoutOrNull(3000L) {
+                runCatching { cinemetaApi.searchMovies(clean).metas }.getOrDefault(emptyList())
+                    .mapNotNull { it.toMediaItem(MediaType.MOVIE) }
+                    .filter { it.hasNxshaPlayableId }
+            }.orEmpty()
+        }
+
+        val candidates = (tmdbDef.await() + seriesDef.await() + moviesDef.await())
+            .filter { cand ->
+                val normCand = normalizeTitleKey(com.example.model.MediaTitleSanitizer.cleanTitle(cand.title))
+                normCand == normClean ||
+                    normCand.startsWith(normClean) ||
+                    normClean.startsWith(normCand) ||
+                    com.example.vega.VegaProviderRepository.isAcceptableTitleMatch(
+                        candidateTitle = cand.title,
+                        targetTitle = clean,
+                        releaseYear = releaseYear,
+                        mediaType = cand.mediaType
+                    )
+            }
+        if (candidates.isEmpty()) return@coroutineScope null
+
+        candidates.maxByOrNull { cand ->
+            val normCand = normalizeTitleKey(com.example.model.MediaTitleSanitizer.cleanTitle(cand.title))
+            var score = 0
+            if (normCand == normClean) score += 200
+            else if (normCand.startsWith(normClean)) score += 120
+            if (cand.mediaType == preferredType) score += 40
+            if (!cand.tmdbId.isNullOrBlank()) score += 25
+            if (!cand.imdbId.isNullOrBlank()) score += 20
+            if (releaseYear.isNotBlank() && cand.releaseYear == releaseYear) score += 30
+            score
+        }
     }
 
     private suspend fun enrichTvSeasonsFromTvMaze(imdbId: String, media: MediaItem): List<SeasonInfo> {
@@ -1952,7 +2067,8 @@ class CatalogRepository(
     }
 
     fun rehydrateList(items: List<MediaItem>): List<MediaItem> =
-        items.filter { it.hasNxshaPlayableId }.map(::hydrateWithNxshaSync)
+        items.filter { it.hasNxshaPlayableId || it.isFromVegaProvider }
+            .map { item -> if (item.isFromVegaProvider) item else hydrateWithNxshaSync(item) }
 
     fun rehydrateHomeFeed(feed: HomeFeedData): HomeFeedData = feed.copy(
         featured = rehydrateList(feed.featured),

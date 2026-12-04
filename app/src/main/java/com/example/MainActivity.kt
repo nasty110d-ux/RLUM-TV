@@ -26,18 +26,24 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Download
@@ -61,6 +67,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -68,16 +75,21 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -523,6 +535,7 @@ private fun LumTvMainScaffold(
     val isTestingAllVegaProviders by viewModel.isTestingAllVegaProviders.collectAsStateWithLifecycle()
     val vegaTestingProgress by viewModel.vegaTestingProgress.collectAsStateWithLifecycle()
     val vegaRuntimeHealth by viewModel.vegaRuntimeHealth.collectAsStateWithLifecycle()
+    val smartVegaRecommendations by viewModel.smartVegaRecommendations.collectAsStateWithLifecycle()
     val unavailableVegaProviders by viewModel.unavailableVegaProviders.collectAsStateWithLifecycle()
     val vegaExpandEnabled by viewModel.vegaExpandEnabled.collectAsStateWithLifecycle()
     val vegaExpandSections by viewModel.vegaExpandSections.collectAsStateWithLifecycle()
@@ -531,6 +544,10 @@ private fun LumTvMainScaffold(
 
     LaunchedEffect(preferences) {
         prefsHolder.set(preferences)
+    }
+
+    LaunchedEffect(isCloudAccount) {
+        viewModel.syncCloudProviderSettingsOnAuthChanged(isCloudAccount)
     }
 
     // Automatically refresh new releases & dynamic suggestions whenever user resumes the app after staleness window
@@ -548,9 +565,20 @@ private fun LumTvMainScaffold(
     var libraryTab by remember { mutableStateOf(LibraryTab.WATCHLIST) }
     var selectedDetailsNav by remember { mutableStateOf<DetailsNavState?>(null) }
     var activePlayerRequest by remember { mutableStateOf<PlayerLaunchRequest?>(null) }
+    var isInAppMiniMode by remember { mutableStateOf(false) }
+    var miniOffsetX by remember { mutableFloatStateOf(0f) }
+    var miniOffsetY by remember { mutableFloatStateOf(0f) }
     var showProviderSettingsSheet by remember { mutableStateOf(false) }
     var providerSheetInitialTab by remember { mutableStateOf(1) }
     var showManageProvidersScreen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activePlayerRequest?.media?.mediaKey, activePlayerRequest?.seasonNumber, activePlayerRequest?.episodeNumber) {
+        if (activePlayerRequest == null) {
+            isInAppMiniMode = false
+            miniOffsetX = 0f
+            miniOffsetY = 0f
+        }
+    }
 
     val homeListState = rememberLazyListState()
 
@@ -613,14 +641,14 @@ private fun LumTvMainScaffold(
         listOf("All") + viewModel.categories.map { it.title }
     }
 
-    // Root container unmounts background screens while fullscreen PlayerScreen is active to free memory and prevent Lookahead relayout crashes during orientation changes
+    // Keep main navigation UI mounted when player is closed or minimized into the in-app floating PiP window
     val playerReq = activePlayerRequest
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBlack)
     ) {
-        if (playerReq == null) {
+        if (playerReq == null || isInAppMiniMode) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -715,12 +743,26 @@ private fun LumTvMainScaffold(
                             onBack = { selectedDetailsNav = null },
                             onRetry = { viewModel.loadDetails(detailsNav.media) },
                             onToggleWatchlist = { viewModel.toggleWatchlist(it) },
-                            onPlayRequest = { req -> activePlayerRequest = req },
+                            onPlayRequest = { req ->
+                                isInAppMiniMode = false
+                                activePlayerRequest = req
+                            },
                             onOpenSimilar = openDetails,
                             preStreamTracks = preStreamTracks,
                             subtitles = subtitlesState,
                             subtitleStatusMessage = subtitleStatusMessage,
                             vegaActive = vegaEffectiveActive,
+                            smartVegaRecommendations = smartVegaRecommendations,
+                            onActivateVegaProviderForDownload = { provId, media, s, e, lang, onRes ->
+                                viewModel.activateVegaProviderForDownloads(
+                                    providerId = provId,
+                                    media = media,
+                                    seasonNumber = s,
+                                    episodeNumber = e,
+                                    preferredLang = lang,
+                                    onResolved = onRes
+                                )
+                            },
                             onSwitchToVegaForDownloads = { viewModel.setVegaMasterEnabled(true) }
                         )
                     } else if (showManageProvidersScreen) {
@@ -739,6 +781,7 @@ private fun LumTvMainScaffold(
                             onToggleStreaming = { id, enabled -> viewModel.setVegaProviderStreaming(id, enabled) },
                             onToggleDownloading = { id, enabled -> viewModel.setVegaProviderDownloading(id, enabled) },
                             onEnableRecommended = { viewModel.enableRecommendedVegaProviders() },
+                            onEnableCastleAndMovieBox = { viewModel.enableCastleAndMovieBoxProviders() },
                             onEnableAll = { viewModel.enableAllVegaProviders() },
                             onDisableAll = { viewModel.disableAllVegaProviders() },
                             onSyncManifest = { viewModel.syncVegaManifest(silent = false) },
@@ -1088,128 +1131,196 @@ private fun LumTvMainScaffold(
             }
         }
 
-        // Dedicated Direct-to-Landscape Video Player
+        // Dedicated Direct-to-Landscape Video Player + Draggable In-App Floating PiP Mini Window
         if (playerReq != null) {
-            PlayerScreen(
-                request = playerReq,
-                defaultAudioLanguage = preferences.preferredAudioLanguage,
-                defaultSubtitleLanguage = preferences.preferredSubtitleLanguage,
-                autoAudioSelectionEnabled = preferences.autoAudioSelectionEnabled,
-                defaultStreamQuality = preferences.preferredStreamQuality,
-                defaultServerPriority = preferences.preferredServerPriority,
-                dataSaverEnabled = preferences.dataSaverEnabled,
-                preferredMaxQuality = preferences.preferredMaxQuality,
-                autoProviderFallback = preferences.autoProviderFallback,
-                vegaActive = vegaEffectiveActive,
-                pipEnabledByDefault = preferences.pipEnabledByDefault,
-                isInPipMode = isInPipMode,
-                autoPlayNextEpisode = preferences.autoPlayNextEpisode,
-                defaultPlaybackSpeed = preferences.preferredPlaybackSpeed,
-                onSelectPlaybackSpeed = { viewModel.updatePreferredPlaybackSpeed(it) },
-                onToggleAutoPlayNextEpisode = { viewModel.updateAutoPlayNextEpisode(it) },
-                onTogglePipEnabledByDefault = { viewModel.updatePipEnabledByDefault(it) },
-                onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
-                onSelectSubtitleLanguage = { viewModel.updatePreferredSubtitleLanguage(it) },
-                onSelectStreamQuality = { viewModel.updatePreferredStreamQuality(it) },
-                onSelectServerPriority = { viewModel.updatePreferredServerPriority(it) },
-                onReportServerHealth = { srvId, ok, code ->
-                    viewModel.reportServerHealth(srvId, ok, code)
-                },
-                probeServers = { srvs -> viewModel.probeServersSimultaneously(srvs) },
-                resolveServers = { req, lang, sub, quality, priority ->
-                    viewModel.resolvePlaybackServers(
-                        media = req.media,
-                        seasonNumber = req.seasonNumber,
-                        episodeNumber = req.episodeNumber,
-                        preferredLang = lang,
-                        preferredSub = sub,
-                        preferredQuality = quality,
-                        serverPriority = priority
-                    )
-                },
-                resolveServersAsync = { req, lang, sub, quality, priority ->
-                    viewModel.resolvePlaybackServersAsync(
-                        media = req.media,
-                        seasonNumber = req.seasonNumber,
-                        episodeNumber = req.episodeNumber,
-                        preferredLang = lang,
-                        preferredSub = sub,
-                        preferredQuality = quality,
-                        serverPriority = priority
-                    )
-                },
-                resolveFailoverServersAsync = { req, lang, sub, quality, priority ->
-                    viewModel.resolveFailoverServersAsync(
-                        media = req.media,
-                        seasonNumber = req.seasonNumber,
-                        episodeNumber = req.episodeNumber,
-                        preferredLang = lang,
-                        preferredSub = sub,
-                        preferredQuality = quality,
-                        serverPriority = priority
-                    )
-                },
-                onRefreshServerLink = { req, providerId, lang, quality ->
-                    viewModel.refreshVegaServerLink(
-                        media = req.media,
-                        seasonNumber = req.seasonNumber,
-                        episodeNumber = req.episodeNumber,
-                        providerId = providerId,
-                        preferredLang = lang,
-                        preferredQuality = quality ?: preferences.preferredStreamQuality
-                    )
-                },
-                onProgressUpdate = { req, posMs, durMs, serverName ->
-                    viewModel.recordPlaybackProgress(
-                        item = req.media,
-                        seasonNumber = req.seasonNumber,
-                        episodeNumber = req.episodeNumber,
-                        episodeTitle = req.episodeTitle,
-                        positionMs = posMs,
-                        durationMs = durMs,
-                        serverName = serverName
-                    )
-                },
-                onSwitchEpisode = { nextReq ->
-                    activePlayerRequest = nextReq
-                },
-                onClose = {
-                    activePlayerRequest = null
-                },
-                playbackManager = viewModel.playbackManager,
-                preStreamTracks = preStreamTracks,
-                cachedSubtitles = subtitlesState,
-                onLoadSubtitles = { req ->
-                    viewModel.loadSubtitlesForMedia(
-                        context = context,
-                        media = req.media,
-                        seasonNumber = req.seasonNumber,
-                        episodeNumber = req.episodeNumber
-                    )
-                },
-                onSelectSubtitleCandidate = { sub ->
-                    viewModel.playbackManager.updateSelectedSubtitle(sub)
-                },
-                onLiveTracksSynced = { media, season, episode, audioTracks, activeAudioLabel, activeAudioCode, availableHeights, activeHeight, bitrateKbps ->
-                    viewModel.recordLiveNxshaTracks(
-                        media = media,
-                        seasonNumber = season,
-                        episodeNumber = episode,
-                        audioTracks = audioTracks,
-                        activeAudioLabel = activeAudioLabel,
-                        activeAudioCode = activeAudioCode,
-                        availableHeights = availableHeights,
-                        activeHeight = activeHeight,
-                        bitrateKbps = bitrateKbps
-                    )
-                },
-                unavailableProviders = unavailableVegaProviders,
-                vegaRuntimeHealth = vegaRuntimeHealth,
-                onRetryUnavailableProvider = { id ->
-                    viewModel.retryUnavailableVegaProvider(id)
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+            val playerContainerModifier = if (isInAppMiniMode) {
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 86.dp)
+                    .offset { IntOffset(miniOffsetX.roundToInt(), miniOffsetY.roundToInt()) }
+                    .width(216.dp)
+                    .aspectRatio(16f / 9f)
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            miniOffsetX = (miniOffsetX + dragAmount.x).coerceIn(-600f, 120f)
+                            miniOffsetY = (miniOffsetY + dragAmount.y).coerceIn(-900f, 120f)
+                        }
+                    }
+                    .testTag("inapp_mini_player_container")
+            } else {
+                Modifier.fillMaxSize()
+            }
+            Surface(
+                shape = if (isInAppMiniMode) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp),
+                shadowElevation = if (isInAppMiniMode) 12.dp else 0.dp,
+                border = if (isInAppMiniMode) BorderStroke(1.5.dp, LumGold.copy(alpha = 0.8f)) else null,
+                color = ObsidianBlack,
+                modifier = playerContainerModifier
+            ) {
+                PlayerScreen(
+                    request = playerReq,
+                    defaultAudioLanguage = preferences.preferredAudioLanguage,
+                    defaultSubtitleLanguage = preferences.preferredSubtitleLanguage,
+                    autoAudioSelectionEnabled = preferences.autoAudioSelectionEnabled,
+                    defaultStreamQuality = preferences.preferredStreamQuality,
+                    defaultServerPriority = preferences.preferredServerPriority,
+                    dataSaverEnabled = preferences.dataSaverEnabled,
+                    preferredMaxQuality = preferences.preferredMaxQuality,
+                    autoProviderFallback = preferences.autoProviderFallback,
+                    vegaActive = vegaEffectiveActive,
+                    isInAppMiniMode = isInAppMiniMode,
+                    onToggleInAppMiniMode = { isInAppMiniMode = !isInAppMiniMode },
+                    onExpandFromMiniMode = { isInAppMiniMode = false },
+                    smartVegaRecommendations = smartVegaRecommendations,
+                    resolveVerifiedDownloadCandidates = { media, s, e, lang ->
+                        viewModel.resolveVerifiedDownloadCandidates(
+                            media = media,
+                            seasonNumber = s,
+                            episodeNumber = e,
+                            preferredLang = lang
+                        )
+                    },
+                    onActivateVegaProviderForDownload = { provId, media, s, e, lang, onRes ->
+                        viewModel.activateVegaProviderForDownloads(
+                            providerId = provId,
+                            media = media,
+                            seasonNumber = s,
+                            episodeNumber = e,
+                            preferredLang = lang,
+                            onResolved = onRes
+                        )
+                    },
+                    onStartDownload = { media, option, s, e, epTitle ->
+                        if (option.isAuthorizedDirect &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        viewModel.startDownload(
+                            media = media,
+                            option = option,
+                            seasonNumber = s,
+                            episodeNumber = e,
+                            episodeTitle = epTitle
+                        )
+                    },
+                    onSwitchToVegaForDownloads = { viewModel.setVegaMasterEnabled(true) },
+                    pipEnabledByDefault = preferences.pipEnabledByDefault,
+                    isInPipMode = isInPipMode,
+                    autoPlayNextEpisode = preferences.autoPlayNextEpisode,
+                    defaultPlaybackSpeed = preferences.preferredPlaybackSpeed,
+                    onSelectPlaybackSpeed = { viewModel.updatePreferredPlaybackSpeed(it) },
+                    onToggleAutoPlayNextEpisode = { viewModel.updateAutoPlayNextEpisode(it) },
+                    onTogglePipEnabledByDefault = { viewModel.updatePipEnabledByDefault(it) },
+                    onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
+                    onSelectSubtitleLanguage = { viewModel.updatePreferredSubtitleLanguage(it) },
+                    onSelectStreamQuality = { viewModel.updatePreferredStreamQuality(it) },
+                    onSelectServerPriority = { viewModel.updatePreferredServerPriority(it) },
+                    onReportServerHealth = { srvId, ok, code ->
+                        viewModel.reportServerHealth(srvId, ok, code)
+                    },
+                    probeServers = { srvs -> viewModel.probeServersSimultaneously(srvs) },
+                    resolveServers = { req, lang, sub, quality, priority ->
+                        viewModel.resolvePlaybackServers(
+                            media = req.media,
+                            seasonNumber = req.seasonNumber,
+                            episodeNumber = req.episodeNumber,
+                            preferredLang = lang,
+                            preferredSub = sub,
+                            preferredQuality = quality,
+                            serverPriority = priority
+                        )
+                    },
+                    resolveServersAsync = { req, lang, sub, quality, priority ->
+                        viewModel.resolvePlaybackServersAsync(
+                            media = req.media,
+                            seasonNumber = req.seasonNumber,
+                            episodeNumber = req.episodeNumber,
+                            preferredLang = lang,
+                            preferredSub = sub,
+                            preferredQuality = quality,
+                            serverPriority = priority
+                        )
+                    },
+                    resolveFailoverServersAsync = { req, lang, sub, quality, priority ->
+                        viewModel.resolveFailoverServersAsync(
+                            media = req.media,
+                            seasonNumber = req.seasonNumber,
+                            episodeNumber = req.episodeNumber,
+                            preferredLang = lang,
+                            preferredSub = sub,
+                            preferredQuality = quality,
+                            serverPriority = priority
+                        )
+                    },
+                    onRefreshServerLink = { req, providerId, lang, quality ->
+                        viewModel.refreshVegaServerLink(
+                            media = req.media,
+                            seasonNumber = req.seasonNumber,
+                            episodeNumber = req.episodeNumber,
+                            providerId = providerId,
+                            preferredLang = lang,
+                            preferredQuality = quality ?: preferences.preferredStreamQuality
+                        )
+                    },
+                    onProgressUpdate = { req, posMs, durMs, serverName ->
+                        viewModel.recordPlaybackProgress(
+                            item = req.media,
+                            seasonNumber = req.seasonNumber,
+                            episodeNumber = req.episodeNumber,
+                            episodeTitle = req.episodeTitle,
+                            positionMs = posMs,
+                            durationMs = durMs,
+                            serverName = serverName
+                        )
+                    },
+                    onSwitchEpisode = { nextReq ->
+                        activePlayerRequest = nextReq
+                    },
+                    onClose = {
+                        isInAppMiniMode = false
+                        activePlayerRequest = null
+                    },
+                    playbackManager = viewModel.playbackManager,
+                    preStreamTracks = preStreamTracks,
+                    cachedSubtitles = subtitlesState,
+                    onLoadSubtitles = { req ->
+                        viewModel.loadSubtitlesForMedia(
+                            context = context,
+                            media = req.media,
+                            seasonNumber = req.seasonNumber,
+                            episodeNumber = req.episodeNumber
+                        )
+                    },
+                    onSelectSubtitleCandidate = { sub ->
+                        viewModel.playbackManager.updateSelectedSubtitle(sub)
+                    },
+                    onLiveTracksSynced = { media, season, episode, audioTracks, activeAudioLabel, activeAudioCode, availableHeights, activeHeight, bitrateKbps ->
+                        viewModel.recordLiveNxshaTracks(
+                            media = media,
+                            seasonNumber = season,
+                            episodeNumber = episode,
+                            audioTracks = audioTracks,
+                            activeAudioLabel = activeAudioLabel,
+                            activeAudioCode = activeAudioCode,
+                            availableHeights = availableHeights,
+                            activeHeight = activeHeight,
+                            bitrateKbps = bitrateKbps
+                        )
+                    },
+                    unavailableProviders = unavailableVegaProviders,
+                    vegaRuntimeHealth = vegaRuntimeHealth,
+                    onRetryUnavailableProvider = { id ->
+                        viewModel.retryUnavailableVegaProvider(id)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 
@@ -1247,6 +1358,7 @@ private fun LumTvMainScaffold(
             onEnableAllVega = { viewModel.enableAllVegaProviders() },
             onDisableAllVega = { viewModel.disableAllVegaProviders() },
             onEnableRecommendedVega = { viewModel.enableRecommendedVegaProviders() },
+            onEnableCastleAndMovieBox = { viewModel.enableCastleAndMovieBoxProviders() },
             onSyncVegaManifest = { viewModel.syncVegaManifest(silent = false) },
             onTestVegaProvider = { id -> viewModel.testVegaProvider(id) },
             onTestAllVegaProviders = { viewModel.testAllVegaProviders() },

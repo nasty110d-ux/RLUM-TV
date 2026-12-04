@@ -495,4 +495,286 @@ class LumTvMasterOverhaulTest {
         composeRule.onNodeWithTag("home_offline_downloads_button").assertIsDisplayed().performClick()
         assertTrue("Offline Downloads button must trigger navigation callback", openedDownloads)
     }
+
+    @Test
+    fun vegaJsRuntime_supportsBinaryBuffer_openSslAes_urlParse_andZeroRedirects() = runBlocking {
+        val salt = byteArrayOf(0x01, 0x23, 0x45, 0x67, 0x7A.toByte(), 0x89.toByte(), 0xAB.toByte(), 0xCD.toByte())
+        val password = "secret-passphrase".toByteArray(Charsets.UTF_8)
+        val totalLen = 48
+        val md5 = java.security.MessageDigest.getInstance("MD5")
+        val derived = java.io.ByteArrayOutputStream()
+        var block = ByteArray(0)
+        while (derived.size() < totalLen) {
+            md5.reset()
+            if (block.isNotEmpty()) md5.update(block)
+            md5.update(password)
+            md5.update(salt)
+            block = md5.digest()
+            derived.write(block)
+        }
+        val keyIv = derived.toByteArray()
+        val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            javax.crypto.Cipher.ENCRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(keyIv.copyOfRange(0, 32), "AES"),
+            javax.crypto.spec.IvParameterSpec(keyIv.copyOfRange(32, 48))
+        )
+        val encrypted = cipher.doFinal("https://cdn.example.com/stream.m3u8".toByteArray(Charsets.UTF_8))
+        val opensslPayload = "Salted__".toByteArray(Charsets.US_ASCII) + salt + encrypted
+        val opensslB64 = java.util.Base64.getEncoder().encodeToString(opensslPayload)
+
+        val serverSocket = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        val port = serverSocket.localPort
+        val serverThread = Thread {
+            while (!serverSocket.isClosed) {
+                runCatching {
+                    serverSocket.accept().use { sock ->
+                        val reader = sock.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:$port/target.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        sock.getOutputStream().write(resp.toByteArray(Charsets.US_ASCII))
+                        sock.getOutputStream().flush()
+                    }
+                }
+            }
+        }.apply { start() }
+
+        try {
+            val runtime = com.example.vega.VegaJsRuntime(allowLoopbackForTests = true)
+            val testScript = """
+                const { Buffer } = require("buffer");
+                const urlMod = require("url");
+                exports.getStream = async function() {
+                  const rawBytes = Buffer.from([0x00, 0x80, 0xFE, 0xFF]);
+                  const b64 = rawBytes.toString("base64");
+                  const roundTrip = Buffer.from(b64, "base64");
+                  const hexOk = roundTrip[1] === 0x80 && roundTrip[3] === 0xFF && Buffer.isBuffer(roundTrip);
+                  const decrypted = CryptoJS.AES.decrypt("$opensslB64", "secret-passphrase").toString(CryptoJS.enc.Utf8);
+                  const parsed = urlMod.parse("https://api.hlowb.com:8443/v1/play?id=42#frag");
+                  let redirectStatus = 0;
+                  let redirectLocation = "";
+                  let redirectErr = "";
+                  try {
+                    await axios.get("http://127.0.0.1:$port/hop", { maxRedirects: 0, validateStatus: () => true })
+                      .then(r => { redirectStatus = r.status; redirectLocation = r.headers.location || ""; });
+                  } catch (e) {
+                    redirectErr = String(e && e.message ? e.message : e);
+                  }
+                  if (!hexOk || decrypted !== "https://cdn.example.com/stream.m3u8" || parsed.host !== "api.hlowb.com:8443" || redirectStatus !== 302 || !redirectLocation.includes("/target.mp4")) {
+                    throw new Error("Polyfill mismatch: hexOk=" + hexOk + " dec=" + decrypted + " host=" + parsed.host + " st=" + redirectStatus + " loc=" + redirectLocation + " err=" + redirectErr);
+                  }
+                  return [{
+                    server: "PolyfillVerified 720p",
+                    link: decrypted,
+                    type: "m3u8",
+                    quality: "720p"
+                  }];
+                };
+            """.trimIndent()
+
+            val result = runtime.executeGetStream(
+                providerId = "castle",
+                scriptSource = testScript,
+                link = "https://api.hlowb.com/item/1",
+                type = "movie"
+            )
+            assertTrue("Expected JS polyfill test script to succeed: ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals("https://cdn.example.com/stream.m3u8", result.getOrThrow().first().link)
+        } finally {
+            runCatching { serverSocket.close() }
+            runCatching { serverThread.join(1000) }
+        }
+    }
+
+    @Test
+    fun castleAndMovieBoxEnhancements_enableComfortProviders_normalizeMirrors_andInjectCorsHeaders() = runBlocking {
+        val serverSocket = java.net.ServerSocket(0)
+        val port = serverSocket.localPort
+        val serverThread = Thread {
+            while (!serverSocket.isClosed) {
+                runCatching {
+                    serverSocket.accept().use { sock ->
+                        val reader = sock.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val body = """{"movieBox":{"url":"https://officialmoviebox.com"},"castleTv":{"url":"https://api.hlowb.com"}}"""
+                        val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                        sock.getOutputStream().write(resp.toByteArray(Charsets.UTF_8))
+                        sock.getOutputStream().flush()
+                    }
+                }
+            }
+        }.apply { start() }
+
+        try {
+            val prefs = VegaProviderPreferences(context)
+            val repo = VegaProviderRepository(
+                context = context,
+                preferences = prefs,
+                rawDistBaseUrl = "http://127.0.0.1:$port"
+            )
+            repo.enableCastleAndMovieBoxProviders()
+            assertTrue("Master switch must activate", prefs.isVegaMasterEnabledOnce())
+            assertTrue("Castle streaming must be ON", prefs.getSwitchState("castle").streamingEnabled)
+            assertTrue("Castle downloading must be ON", prefs.getSwitchState("castle").downloadingEnabled)
+            assertTrue("MovieBox Web streaming must be ON", prefs.getSwitchState("movieBoxWeb").streamingEnabled)
+            assertTrue("MovieBox Web downloading must be ON", prefs.getSwitchState("movieBoxWeb").downloadingEnabled)
+
+            assertEquals("castle", VegaProviderRepository.RECOMMENDED_ACTIVE_PROVIDERS.first())
+            assertTrue("movieBoxWeb must be in recommended providers", "movieBoxWeb" in VegaProviderRepository.RECOMMENDED_ACTIVE_PROVIDERS)
+
+            val syncedUrls = repo.syncBaseUrlsRegistry()
+            assertEquals("https://officialmoviebox.com", syncedUrls["movieBoxWeb"])
+            assertEquals("https://api.hlowb.com", syncedUrls["castle"])
+
+            val movieBoxHeaders = com.example.vega.VegaProviderProfileRegistry.mergeProviderHeaders(
+                providerId = "movieBoxWeb",
+                streamUrl = "https://cdn.hakunaymatata.com/video/play.mp4"
+            )
+            assertTrue("MovieBox CDN headers must include Referer", movieBoxHeaders["Referer"]?.contains("officialmoviebox.com") == true)
+            assertTrue("MovieBox CDN headers must include Origin", movieBoxHeaders["Origin"]?.contains("officialmoviebox.com") == true)
+        } finally {
+            runCatching { serverSocket.close() }
+            runCatching { serverThread.join(1000) }
+        }
+    }
+
+    @Test
+    fun cloudProviderSettings_exportAndRestoreSnapshot_survivesAppReinstallState() = runBlocking {
+        val prefs = VegaProviderPreferences(context)
+        prefs.setVegaMasterEnabled(true)
+        prefs.setVegaExpandEnabled(true)
+        prefs.setProviderSwitches("castle", streamingEnabled = true, downloadingEnabled = true)
+        prefs.setProviderSwitches("movieBoxWeb", streamingEnabled = true, downloadingEnabled = false)
+        prefs.setCustomBaseUrl("castle", "https://api.hlowb.com")
+
+        val exported = prefs.exportCloudSnapshot()
+        assertTrue(exported.vegaMasterEnabled)
+        assertTrue(exported.vegaExpandEnabled)
+        assertTrue("castle" in exported.enabledStreamingIds)
+        assertTrue("castle" in exported.enabledDownloadingIds)
+        assertTrue("movieBoxWeb" in exported.enabledStreamingIds)
+        assertFalse("movieBoxWeb" in exported.enabledDownloadingIds)
+
+        // Wipe local switches as on fresh reinstall, then restore from cloud snapshot
+        prefs.setVegaMasterEnabled(false)
+        prefs.setVegaExpandEnabled(false)
+        prefs.setProviderSwitches("castle", streamingEnabled = false, downloadingEnabled = false)
+        prefs.restoreCloudSnapshot(
+            vegaMasterEnabled = exported.vegaMasterEnabled,
+            vegaExpandEnabled = exported.vegaExpandEnabled,
+            enabledStreamingIds = exported.enabledStreamingIds,
+            enabledDownloadingIds = exported.enabledDownloadingIds,
+            customBaseUrlsJson = exported.customBaseUrlsJson
+        )
+
+        assertTrue(prefs.isVegaMasterEnabledOnce())
+        assertTrue(prefs.isVegaExpandEnabledOnce())
+        assertTrue(prefs.getSwitchState("castle").streamingEnabled)
+        assertTrue(prefs.getSwitchState("castle").downloadingEnabled)
+        assertTrue(prefs.getSwitchState("movieBoxWeb").streamingEnabled)
+        assertEquals("https://api.hlowb.com", prefs.getBaseUrl("castle"))
+    }
+
+    @Test
+    fun audioAndResolutionOrdering_respectsHindiEnglishOriginal_andExactQualityTarget() {
+        val hindi720 = PlaybackServer(
+            id = "s_hi_720",
+            name = "CDN Hindi 720p",
+            qualityBadge = "720p Hindi",
+            resolutionLabel = "720p",
+            audioPriorityLabel = "Hindi",
+            supportedLanguages = listOf("hi"),
+            providerType = StreamProviderType.DIRECT_MP4,
+            streamUrl = "https://cdn.example.com/hi_720.mp4"
+        )
+        val hindi1080 = PlaybackServer(
+            id = "s_hi_1080",
+            name = "CDN Hindi 1080p",
+            qualityBadge = "1080p Hindi",
+            resolutionLabel = "1080p",
+            audioPriorityLabel = "Hindi",
+            supportedLanguages = listOf("hi"),
+            providerType = StreamProviderType.DIRECT_MP4,
+            streamUrl = "https://cdn.example.com/hi_1080.mp4"
+        )
+        val eng720 = PlaybackServer(
+            id = "s_en_720",
+            name = "CDN English 720p",
+            qualityBadge = "720p English",
+            resolutionLabel = "720p",
+            audioPriorityLabel = "English",
+            supportedLanguages = listOf("en"),
+            providerType = StreamProviderType.DIRECT_MP4,
+            streamUrl = "https://cdn.example.com/en_720.mp4"
+        )
+        val origJapanese = PlaybackServer(
+            id = "s_ja_720",
+            name = "CDN Japanese 720p",
+            qualityBadge = "720p Japanese",
+            resolutionLabel = "720p",
+            audioPriorityLabel = "Japanese",
+            supportedLanguages = listOf("ja"),
+            providerType = StreamProviderType.DIRECT_MP4,
+            streamUrl = "https://cdn.example.com/ja_720.mp4"
+        )
+
+        val candidates = listOf(origJapanese, eng720, hindi1080, hindi720)
+        val rankedHindi720 = com.example.data.playback.StreamDiagnosticsService.rankServersByHealth(
+            servers = candidates,
+            probesById = emptyMap(),
+            preferredPriority = com.example.data.playback.PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
+            preferredAudioLang = "hi",
+            targetResolutionCode = "720p",
+            originalLanguage = "Japanese"
+        )
+        assertEquals("s_hi_720", rankedHindi720.first().id)
+
+        val rankedEng720 = com.example.data.playback.StreamDiagnosticsService.rankServersByHealth(
+            servers = candidates,
+            probesById = emptyMap(),
+            preferredPriority = com.example.data.playback.PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
+            preferredAudioLang = "en",
+            targetResolutionCode = "720p",
+            originalLanguage = "Japanese"
+        )
+        assertEquals("s_en_720", rankedEng720.first().id)
+
+        val rankedOriginal = com.example.data.playback.StreamDiagnosticsService.rankServersByHealth(
+            servers = candidates,
+            probesById = emptyMap(),
+            preferredPriority = com.example.data.playback.PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
+            preferredAudioLang = "default",
+            targetResolutionCode = "720p",
+            originalLanguage = "Japanese"
+        )
+        assertEquals("s_ja_720", rankedOriginal.first().id)
+    }
+
+    @Test
+    fun toggledOnProvidersInCooldown_stayVisibleInProviderUiStates() = runBlocking {
+        val prefs = VegaProviderPreferences(context)
+        val tracker = com.example.vega.VegaProviderHealthTracker.shared
+        tracker.clearAll()
+        val repo = VegaProviderRepository(
+            context = context,
+            preferences = prefs,
+            healthTracker = tracker,
+            rawDistBaseUrl = "http://127.0.0.1:1/"
+        )
+        prefs.setProviderSwitches("castle", streamingEnabled = true, downloadingEnabled = true)
+        tracker.recordProviderFailure(providerId = "castle", httpStatusCode = 504, reason = "Simulated transient network timeout")
+        tracker.recordProviderFailure(providerId = "castle", httpStatusCode = 504, reason = "Simulated transient network timeout 2")
+        tracker.recordProviderFailure(providerId = "castle", httpStatusCode = 504, reason = "Simulated transient network timeout 3")
+
+        val uiStates = repo.providerUiStates.first()
+        val castleState = uiStates.firstOrNull { it.manifest.value == "castle" }
+        assertNotNull("Toggled-ON Castle provider must never be hidden during cooldown", castleState)
+        assertTrue("Castle switch must stay enabled", castleState?.switchState?.isEnabled == true)
+    }
 }

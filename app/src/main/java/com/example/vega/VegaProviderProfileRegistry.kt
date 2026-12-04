@@ -31,8 +31,11 @@ object VegaProviderProfileRegistry {
             defaultOrigin = "https://api.hlowb.com",
             fallbackDomains = listOf(
                 "https://api.hlowb.com",
+                "https://m.hlowb.com",
+                "https://www.hlowb.com",
                 "https://api.castletv.net",
-                "https://api.castletv.app"
+                "https://api.castletv.app",
+                "https://castletv.app"
             ),
             supportsHindi = true,
             supportsMultiRes = true,
@@ -50,8 +53,12 @@ object VegaProviderProfileRegistry {
             defaultOrigin = "https://officialmoviebox.com",
             fallbackDomains = listOf(
                 "https://officialmoviebox.com",
+                "https://moviebox.pk",
                 "https://moviebox.ng",
-                "https://moviebox.ph"
+                "https://moviebox.ph",
+                "https://moviebox.id",
+                "https://h5-api.aoneroom.com",
+                "https://api.aoneroom.com"
             ),
             supportsHindi = true,
             supportsMultiRes = true,
@@ -167,6 +174,7 @@ object VegaProviderProfileRegistry {
             providerId = "lux",
             defaultReferer = "https://cinemaluxe.store/",
             defaultOrigin = "https://cinemaluxe.store",
+            fallbackDomains = listOf("https://cinemaluxe.store", "https://cinemaluxe.dad", "https://cinemaluxe.fans"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -175,6 +183,7 @@ object VegaProviderProfileRegistry {
             providerId = "luxMovies",
             defaultReferer = "https://cinemaluxe.store/",
             defaultOrigin = "https://cinemaluxe.store",
+            fallbackDomains = listOf("https://cinemaluxe.store", "https://cinemaluxe.dad", "https://cinemaluxe.fans"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -183,6 +192,7 @@ object VegaProviderProfileRegistry {
             providerId = "cinemaLuxe",
             defaultReferer = "https://cinemaluxe.store/",
             defaultOrigin = "https://cinemaluxe.store",
+            fallbackDomains = listOf("https://cinemaluxe.store", "https://cinemaluxe.dad", "https://cinemaluxe.fans"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -191,6 +201,7 @@ object VegaProviderProfileRegistry {
             providerId = "kat",
             defaultReferer = "https://katmoviehd.rodeo/",
             defaultOrigin = "https://katmoviehd.rodeo",
+            fallbackDomains = listOf("https://katmoviehd.rodeo", "https://katmoviehd.nl", "https://katmoviehd.my"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -199,6 +210,7 @@ object VegaProviderProfileRegistry {
             providerId = "katmovies",
             defaultReferer = "https://katmoviehd.rodeo/",
             defaultOrigin = "https://katmoviehd.rodeo",
+            fallbackDomains = listOf("https://katmoviehd.rodeo", "https://katmoviehd.nl", "https://katmoviehd.my"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -207,6 +219,7 @@ object VegaProviderProfileRegistry {
             providerId = "Topmovies",
             defaultReferer = "https://topmovies.bet/",
             defaultOrigin = "https://topmovies.bet",
+            fallbackDomains = listOf("https://topmovies.bet", "https://topmovies.autos", "https://topmovies.beer"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -215,6 +228,7 @@ object VegaProviderProfileRegistry {
             providerId = "filmyfly",
             defaultReferer = "https://filmyfly.deals/",
             defaultOrigin = "https://filmyfly.deals",
+            fallbackDomains = listOf("https://filmyfly.deals", "https://filmyfly.earth", "https://filmyfly.care"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -223,6 +237,7 @@ object VegaProviderProfileRegistry {
             providerId = "movies4u",
             defaultReferer = "https://movies4u.vip/",
             defaultOrigin = "https://movies4u.vip",
+            fallbackDomains = listOf("https://movies4u.vip", "https://movies4u.bids", "https://movies4u.lol"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -231,6 +246,7 @@ object VegaProviderProfileRegistry {
             providerId = "zeefliz",
             defaultReferer = "https://zeefliz.store/",
             defaultOrigin = "https://zeefliz.store",
+            fallbackDomains = listOf("https://zeefliz.store", "https://zeefliz.dad", "https://zeefliz.ink"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -239,6 +255,7 @@ object VegaProviderProfileRegistry {
             providerId = "world4u",
             defaultReferer = "https://world4ufree.ist/",
             defaultOrigin = "https://world4ufree.ist",
+            fallbackDomains = listOf("https://world4ufree.ist", "https://world4ufree.boutique", "https://world4ufree.surf"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -247,6 +264,7 @@ object VegaProviderProfileRegistry {
             providerId = "animeetsu",
             defaultReferer = "https://animetsu.cc/",
             defaultOrigin = "https://animetsu.cc",
+            fallbackDomains = listOf("https://animetsu.cc", "https://animetsu.to"),
             supportsHindi = false,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -256,6 +274,7 @@ object VegaProviderProfileRegistry {
             providerId = "tokyoInsider",
             defaultReferer = "https://www.tokyoinsider.com/",
             defaultOrigin = "https://www.tokyoinsider.com",
+            fallbackDomains = listOf("https://www.tokyoinsider.com"),
             supportsHindi = false,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -265,6 +284,7 @@ object VegaProviderProfileRegistry {
             providerId = "kisskh",
             defaultReferer = "https://kisskh.co/",
             defaultOrigin = "https://kisskh.co",
+            fallbackDomains = listOf("https://kisskh.co", "https://kisskh.la", "https://kisskh.ovh"),
             supportsHindi = false,
             supportsMultiRes = true,
             supportsDownloads = false,
@@ -274,6 +294,7 @@ object VegaProviderProfileRegistry {
             providerId = "flixhq",
             defaultReferer = "https://flixhq.to/",
             defaultOrigin = "https://flixhq.to",
+            fallbackDomains = listOf("https://flixhq.to", "https://flixhq.ws", "https://flixhq.click"),
             supportsHindi = false,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -283,10 +304,110 @@ object VegaProviderProfileRegistry {
             providerId = "showbox",
             defaultReferer = "https://www.showbox.media/",
             defaultOrigin = "https://www.showbox.media",
+            fallbackDomains = listOf("https://www.showbox.media", "https://febbox.com"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true,
             categories = setOf("Movies", "Series")
+        ),
+        VegaProviderProfile(
+            providerId = "eonMovies",
+            defaultReferer = "https://eonmovies.com/",
+            defaultOrigin = "https://eonmovies.com",
+            fallbackDomains = listOf("https://eonmovies.com", "https://eonmovies.vip"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "moviezwap",
+            defaultReferer = "https://www.moviezwap.pink/",
+            defaultOrigin = "https://www.moviezwap.pink",
+            fallbackDomains = listOf("https://www.moviezwap.pink", "https://www.moviezwap.guru", "https://www.moviezwap.surf"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "Joya9tv",
+            defaultReferer = "https://joya9tv.com/",
+            defaultOrigin = "https://joya9tv.com",
+            fallbackDomains = listOf("https://joya9tv.com", "https://joya9tv.net"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "protonMovies",
+            defaultReferer = "https://protonmovies.top/",
+            defaultOrigin = "https://protonmovies.top",
+            fallbackDomains = listOf("https://protonmovies.top", "https://protonmovies.pics", "https://protonmovies.ink"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "guardahd",
+            defaultReferer = "https://guardahd.stream/",
+            defaultOrigin = "https://guardahd.stream",
+            fallbackDomains = listOf("https://guardahd.stream", "https://guardahd.click"),
+            supportsHindi = false,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "ridomovies",
+            defaultReferer = "https://ridomovies.tv/",
+            defaultOrigin = "https://ridomovies.tv",
+            fallbackDomains = listOf("https://ridomovies.tv", "https://ridomovies.cc"),
+            supportsHindi = false,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "ringz",
+            defaultReferer = "https://ringz.tv/",
+            defaultOrigin = "https://ringz.tv",
+            fallbackDomains = listOf("https://ringz.tv", "https://ringz.app"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "123Movies",
+            defaultReferer = "https://123moviesfree.net/",
+            defaultOrigin = "https://123moviesfree.net",
+            fallbackDomains = listOf("https://123moviesfree.net", "https://123moviesfree.sc"),
+            supportsHindi = false,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "primewire",
+            defaultReferer = "https://www.primewire.tf/",
+            defaultOrigin = "https://www.primewire.tf",
+            fallbackDomains = listOf("https://www.primewire.tf", "https://www.primewire.mov"),
+            supportsHindi = false,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "kmMovies",
+            defaultReferer = "https://kmmovies.store/",
+            defaultOrigin = "https://kmmovies.store",
+            fallbackDomains = listOf("https://kmmovies.store", "https://kmmovies.lol", "https://kmmovies.life"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "ogomovies",
+            defaultReferer = "https://ogomovies.dad/",
+            defaultOrigin = "https://ogomovies.dad",
+            fallbackDomains = listOf("https://ogomovies.dad", "https://ogomovies.pics"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
         )
     ).associateBy { it.providerId.lowercase(Locale.US) }
 
@@ -343,18 +464,35 @@ object VegaProviderProfileRegistry {
 
         val lowerUrl = streamUrl.lowercase(Locale.US)
         val isDirectOpenCdn = lowerUrl.contains("pixeldrain") ||
+            lowerUrl.contains("gofile.io") ||
             lowerUrl.contains("workers.dev") ||
             lowerUrl.contains("r2.dev") ||
+            lowerUrl.contains("r2.cloudflarestorage") ||
+            lowerUrl.contains("fsl") ||
+            lowerUrl.contains("fastdl") ||
+            lowerUrl.contains("gpdl") ||
+            lowerUrl.contains("hubcdn") ||
+            lowerUrl.contains("hubcloud") ||
+            lowerUrl.contains("hubdrive") ||
+            lowerUrl.contains("gdflix") ||
+            lowerUrl.contains("b-cdn") ||
+            lowerUrl.contains("bunny") ||
+            lowerUrl.contains("akamaized") ||
             lowerUrl.contains("archive.org") ||
             lowerUrl.contains("googleapis.com")
 
         if (!isDirectOpenCdn) {
+            val isMovieBoxHost = lowerUrl.contains("moviebox") ||
+                lowerUrl.contains("mbcdn") ||
+                lowerUrl.contains("aoneroom") ||
+                lowerUrl.contains("hakunaymatata") ||
+                lowerUrl.contains("loklok") ||
+                lowerUrl.contains("vidbox")
+            val isCastleHost = lowerUrl.contains("hlowb") || lowerUrl.contains("castle")
             if (!hasKey("Referer")) {
                 val inferredReferer = when {
-                    lowerUrl.contains("moviebox") || lowerUrl.contains("mbcdn") || lowerUrl.contains("aoneroom") ->
-                        "https://officialmoviebox.com/"
-                    lowerUrl.contains("hlowb") || lowerUrl.contains("castle") ->
-                        "https://api.hlowb.com/"
+                    isMovieBoxHost -> "https://officialmoviebox.com/"
+                    isCastleHost -> "https://api.hlowb.com/"
                     profile.defaultReferer.isNotBlank() -> profile.defaultReferer
                     else -> originFromUrl(streamUrl)?.let { "$it/" }.orEmpty()
                 }
@@ -362,10 +500,10 @@ object VegaProviderProfileRegistry {
                     merged["Referer"] = inferredReferer
                 }
             }
-            if (!hasKey("Origin") && (lowerUrl.contains("moviebox") || lowerUrl.contains("hlowb") || lowerUrl.contains("castle") || profile.providerId in setOf("castle", "movieBoxWeb", "hianime"))) {
+            if (!hasKey("Origin") && (isMovieBoxHost || isCastleHost || profile.providerId in setOf("castle", "movieBoxWeb", "hianime"))) {
                 val inferredOrigin = when {
-                    lowerUrl.contains("moviebox") || lowerUrl.contains("mbcdn") -> "https://officialmoviebox.com"
-                    lowerUrl.contains("hlowb") || lowerUrl.contains("castle") -> "https://api.hlowb.com"
+                    isMovieBoxHost -> "https://officialmoviebox.com"
+                    isCastleHost -> "https://api.hlowb.com"
                     profile.defaultOrigin.isNotBlank() -> profile.defaultOrigin
                     else -> originFromUrl(streamUrl).orEmpty()
                 }

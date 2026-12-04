@@ -65,7 +65,8 @@ class CentralProviderManager(
     private val maxConcurrency: Int = 5,
     private val providerOrchestrator: ProviderOrchestrator? = null,
     private val nxshaLiveTrackStore: NxshaLiveTrackStore? = null,
-    private val vegaProviderRepository: VegaProviderRepository? = null
+    private val vegaProviderRepository: VegaProviderRepository? = null,
+    private val externalIdResolver: (suspend (MediaItem) -> MediaItem)? = null
 ) {
     private val probeSemaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
     private val circuitStates = ConcurrentHashMap<String, ProviderCircuitState>()
@@ -298,16 +299,25 @@ class CentralProviderManager(
             }
 
             // When Vega returns playable streams, prioritize Vega direct streams first.
-            if (rankedVega.isNotEmpty() || !allowAutoFailover || !media.hasNxshaPlayableId) {
+            if (rankedVega.isNotEmpty() || !allowAutoFailover) {
                 return@withContext deduplicateSources(localOffline + rankedVega)
             }
             // Unified Auto Failover: Vega returned zero playable streams for this title,
-            // so automatically fail over to Nxsha streaming (strictly streaming-only).
+            // so resolve external IDs if missing and automatically fail over to Nxsha streaming.
+        }
+
+        val nxshaReadyMedia = if (media.hasNxshaPlayableId) {
+            media
+        } else {
+            runCatching { externalIdResolver?.invoke(media) }.getOrNull() ?: media
+        }
+        if (!nxshaReadyMedia.hasNxshaPlayableId) {
+            return@withContext deduplicateSources(localOffline)
         }
 
         // Resolve Nxsha streaming candidates (primary when Vega is OFF, or Unified Auto failover when Vega yields none)
         val nxshaCandidates = resolveNxshaCandidatesInternal(
-            media = media,
+            media = nxshaReadyMedia,
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
             preferredAudioLang = preferredAudioLang,
@@ -343,10 +353,15 @@ class CentralProviderManager(
         nxshaDisableDownloadButton: Boolean = true,
         nxshaDisableAppAd: Boolean = true
     ): List<PlaybackServer> = withContext(Dispatchers.IO) {
-        if (!media.hasNxshaPlayableId) return@withContext emptyList()
+        val targetMedia = if (media.hasNxshaPlayableId) {
+            media
+        } else {
+            runCatching { externalIdResolver?.invoke(media) }.getOrNull() ?: media
+        }
+        if (!targetMedia.hasNxshaPlayableId) return@withContext emptyList()
         deduplicateSources(
             resolveNxshaCandidatesInternal(
-                media = media,
+                media = targetMedia,
                 seasonNumber = seasonNumber,
                 episodeNumber = episodeNumber,
                 preferredAudioLang = preferredAudioLang,
@@ -547,20 +562,23 @@ class CentralProviderManager(
         val isAutoTarget = targetResolutionCode.isBlank() ||
             targetResolutionCode.equals("auto", ignoreCase = true)
         val effectiveTargetRes = if (isAutoTarget) "480p" else targetResolutionCode
-        val targetHeight = NetworkQualityAdvisor.heightFor(effectiveTargetRes)
+        val targetHeight = (NxshaResolutionPolicy.parseHeight(effectiveTargetRes) ?: 0)
+            .takeIf { it > 0 } ?: 480
 
         val candidates = deduplicateSources(servers).map { srv ->
             val probe = probesById[srv.id]
             val blocked = isCircuitOpen(srv.id, nowMs)
             val audioRank = StreamDiagnosticsService.resolveServerAudioRank(srv, requestedAudioLang)
-            val srvHeight = NetworkQualityAdvisor.heightFor(srv.resolutionLabel)
+            val parsedHeight = NxshaResolutionPolicy.parseHeight(srv.resolutionLabel) ?: 0
             val resRank = when {
-                isAutoTarget || effectiveTargetRes == "480p" ->
+                isAutoTarget || effectiveTargetRes.equals("480p", ignoreCase = true) ->
                     NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
-                srv.resolutionLabel.equals(effectiveTargetRes, ignoreCase = true) || srvHeight == targetHeight -> 0
-                srvHeight >= NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT ->
-                    10 + kotlin.math.abs(srvHeight - targetHeight)
-                else -> 500 + NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
+                srv.resolutionLabel.equals(effectiveTargetRes, ignoreCase = true) || parsedHeight == targetHeight -> 0
+                parsedHeight > 0 && (parsedHeight >= NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT || targetHeight < NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT) ->
+                    10 + kotlin.math.abs(parsedHeight - targetHeight)
+                parsedHeight > 0 ->
+                    800 + kotlin.math.abs(parsedHeight - targetHeight)
+                else -> 1200 + NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
             }
             SourceMatchCandidate(
                 server = srv,

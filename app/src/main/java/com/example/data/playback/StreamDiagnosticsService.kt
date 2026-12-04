@@ -163,7 +163,8 @@ class StreamDiagnosticsService {
     companion object {
         fun resolveServerAudioRank(
             server: PlaybackServer,
-            preferredAudioLang: String = NxshaAudioPolicy.CODE_HINDI
+            preferredAudioLang: String = NxshaAudioPolicy.CODE_HINDI,
+            originalLanguage: String = ""
         ): Int {
             val targetCode = NxshaAudioPolicy.normalizeCode(preferredAudioLang)
             val combinedAudioText = buildString {
@@ -180,6 +181,12 @@ class StreamDiagnosticsService {
             val hasEnglish = primaryCode == NxshaAudioPolicy.CODE_ENG ||
                 server.supportedLanguages.any { NxshaAudioPolicy.normalizeCode(it) == NxshaAudioPolicy.CODE_ENG } ||
                 NxshaAudioPolicy.normalizeCode(combinedAudioText) == NxshaAudioPolicy.CODE_ENG
+            val cleanOrig = originalLanguage.trim()
+            val matchesOriginal = cleanOrig.isNotBlank() && (
+                server.audioPriorityLabel.contains(cleanOrig, ignoreCase = true) ||
+                    server.supportedLanguages.any { it.contains(cleanOrig, ignoreCase = true) } ||
+                    primaryCode == NxshaAudioPolicy.CODE_DEFAULT
+                )
 
             return when (targetCode) {
                 NxshaAudioPolicy.CODE_ENG -> when {
@@ -187,7 +194,12 @@ class StreamDiagnosticsService {
                     hasHindi -> 1
                     else -> 2
                 }
-                NxshaAudioPolicy.CODE_DEFAULT -> 0
+                NxshaAudioPolicy.CODE_DEFAULT -> when {
+                    matchesOriginal || (!hasHindi && !hasEnglish) -> 0
+                    hasHindi -> 1
+                    hasEnglish -> 2
+                    else -> 3
+                }
                 else -> when {
                     // Default cascade: Hindi (0) -> English (1) -> Original Audio (2)
                     hasHindi -> 0
@@ -199,18 +211,27 @@ class StreamDiagnosticsService {
 
         /**
          * Ranks servers using real simultaneous probe results while strictly keeping direct
-         * MP4/HLS streams ahead of any web embeds and preserving the Hindi -> English -> Original Audio priority cascade.
+         * MP4/HLS streams ahead of any web embeds and respecting preferred audio & resolution order.
          */
         fun rankServersByHealth(
             servers: List<PlaybackServer>,
             probesById: Map<String, ServerProbeResult>,
             preferredPriority: String,
-            preferredAudioLang: String = NxshaAudioPolicy.CODE_HINDI
+            preferredAudioLang: String = NxshaAudioPolicy.CODE_HINDI,
+            targetResolutionCode: String = "",
+            originalLanguage: String = ""
         ): List<PlaybackServer> {
             if (servers.isEmpty()) return servers
             val cleanPriority = preferredPriority.trim().lowercase()
             val hasExplicitRepo = cleanPriority.isNotBlank() &&
                 cleanPriority != PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST
+            val cleanTargetRes = targetResolutionCode.trim().lowercase()
+            val parsedTargetH = NxshaResolutionPolicy.parseHeight(cleanTargetRes) ?: 0
+            val isExplicitTarget = cleanTargetRes.isNotBlank() &&
+                cleanTargetRes != "auto" &&
+                cleanTargetRes != "480p" &&
+                parsedTargetH > 0
+            val targetHeight = if (isExplicitTarget) parsedTargetH else 480
 
             return servers.sortedWith(
                 compareBy<PlaybackServer> { srv ->
@@ -221,11 +242,20 @@ class StreamDiagnosticsService {
                     // Direct Vega/Native streams ALWAYS stay ahead of Nxsha WEB_EMBED fallbacks
                     if (srv.providerType != StreamProviderType.WEB_EMBED) 0 else 1
                 }.thenBy { srv ->
-                    // #1 Priority: Preferred Audio Track (Hindi -> English -> Original Source Language)
-                    resolveServerAudioRank(srv, preferredAudioLang)
+                    // #1 Priority: Preferred Audio Track
+                    resolveServerAudioRank(srv, preferredAudioLang, originalLanguage)
                 }.thenBy { srv ->
-                    // #2 Priority: Preferred Resolution Ladder (480p -> 720p -> 1080p -> higher)
-                    NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
+                    // #2 Priority: Preferred Resolution Order
+                    val srvH = NxshaResolutionPolicy.parseHeight(srv.resolutionLabel) ?: 0
+                    if (!isExplicitTarget) {
+                        NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
+                    } else if (srvH == targetHeight) {
+                        0
+                    } else if (srvH > 0) {
+                        10 + kotlin.math.abs(srvH - targetHeight)
+                    } else {
+                        5000
+                    }
                 }.thenBy { srv ->
                     when (probesById[srv.id]?.status) {
                         ServerHealthStatus.ONLINE -> 0
@@ -233,9 +263,6 @@ class StreamDiagnosticsService {
                         ServerHealthStatus.PROBING, null -> 2
                         ServerHealthStatus.OFFLINE -> 3
                     }
-                }.thenBy { srv ->
-                    // Primary resolution ladder: 480p -> 720p -> 1080p -> higher -> <480p
-                    NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                 }.thenBy { srv ->
                     if (srv.isPrimaryMirror) 0 else 1
                 }.thenBy { srv ->

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -101,6 +102,7 @@ fun ManageProvidersScreen(
     onToggleStreaming: (String, Boolean) -> Unit = { _, _ -> },
     onToggleDownloading: (String, Boolean) -> Unit = { _, _ -> },
     onEnableRecommended: () -> Unit = {},
+    onEnableCastleAndMovieBox: () -> Unit = {},
     onEnableAll: () -> Unit = {},
     onDisableAll: () -> Unit = {},
     onSyncManifest: () -> Unit = {},
@@ -122,27 +124,35 @@ fun ManageProvidersScreen(
 
     val (healthyPool, unavailablePool) = remember(compatibleProviders, runtimeHealth) {
         val now = System.currentTimeMillis()
-        val (healthy, unavailable) = compatibleProviders.partition { item ->
-            val rt = runtimeHealth[item.manifest.value.lowercase()]
-                ?: runtimeHealth[item.manifest.value]
-            val coolingDown = rt?.isCoolingDown(now) == true
-            val compBroken = item.compatibility.level == VegaCompatibilityLevel.UNAVAILABLE ||
-                item.compatibility.level == VegaCompatibilityLevel.DISABLED_UPSTREAM
-            !coolingDown && !compBroken
+        val (visible, unavailable) = compatibleProviders.partition { item ->
+            if (item.switchState.isEnabled) {
+                // Never hide providers that the user toggled ON (even in cooldown)
+                true
+            } else {
+                val rt = runtimeHealth[item.manifest.value.lowercase()]
+                    ?: runtimeHealth[item.manifest.value]
+                val coolingDown = rt?.isCoolingDown(now) == true
+                !coolingDown &&
+                    item.compatibility.level != VegaCompatibilityLevel.UNAVAILABLE &&
+                    item.compatibility.level != VegaCompatibilityLevel.DISABLED_UPSTREAM
+            }
         }
-        // Keep working & fastest Hindi + Multi-Res + Download providers strictly at the top
-        val rankedHealthy = healthy.sortedWith(
-            compareBy<VegaProviderUiState> {
-                when (it.compatibility.level) {
-                    VegaCompatibilityLevel.WORKING -> 0
-                    VegaCompatibilityLevel.STREAMING_ONLY -> 1
-                    VegaCompatibilityLevel.UNCHECKED -> 2
-                    VegaCompatibilityLevel.LIMITED -> 3
-                    else -> 4
+        // Keep enabled, working, and fastest Hindi + Multi-Res + Download providers at the top
+        val rankedVisible = visible.sortedWith(
+            compareByDescending<VegaProviderUiState> { it.switchState.isEnabled }
+                .thenBy {
+                    when (it.compatibility.level) {
+                        VegaCompatibilityLevel.WORKING -> 0
+                        VegaCompatibilityLevel.STREAMING_ONLY -> 1
+                        VegaCompatibilityLevel.UNCHECKED -> 2
+                        VegaCompatibilityLevel.LIMITED -> 3
+                        VegaCompatibilityLevel.UNAVAILABLE -> 4
+                        VegaCompatibilityLevel.DISABLED_UPSTREAM -> 5
+                    }
                 }
-            }.thenByDescending { it.compatibility.compositeScore }
+                .thenByDescending { it.compatibility.compositeScore }
         )
-        rankedHealthy to unavailable
+        rankedVisible to unavailable
     }
 
     val filteredHealthy = remember(healthyPool, searchQuery, activeFilter) {
@@ -385,6 +395,21 @@ fun ManageProvidersScreen(
             }
             item {
                 OutlinedButton(
+                    onClick = onEnableCastleAndMovieBox,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .testTag("manage_providers_castle_moviebox_btn")
+                ) {
+                    Icon(Icons.Rounded.Star, contentDescription = null, tint = LumYellow, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Castle + MovieBox", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = LumYellow)
+                }
+            }
+            item {
+                OutlinedButton(
                     onClick = onEnableAll,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, SubtleBorder),
@@ -534,12 +559,16 @@ fun ManageProvidersScreen(
                 }
             } else {
                 items(filteredHealthy, key = { it.manifest.value }) { item ->
+                    val rtStatus = runtimeHealth[item.manifest.value.lowercase()]
+                        ?: runtimeHealth[item.manifest.value]
                     ManageProviderRowCard(
                         item = item,
+                        runtimeStatus = rtStatus,
                         isTesting = testingProviderId == item.manifest.value,
                         onToggleStreaming = { onToggleStreaming(item.manifest.value, it) },
                         onToggleDownloading = { onToggleDownloading(item.manifest.value, it) },
-                        onTest = { onTestProvider(item.manifest.value) }
+                        onTest = { onTestProvider(item.manifest.value) },
+                        onRetryCooldown = { onRetryUnavailableProvider(item.manifest.value) }
                     )
                 }
             }
@@ -647,21 +676,25 @@ fun ManageProvidersScreen(
 @Composable
 private fun ManageProviderRowCard(
     item: VegaProviderUiState,
+    runtimeStatus: VegaProviderRuntimeStatus? = null,
     isTesting: Boolean,
     onToggleStreaming: (Boolean) -> Unit,
     onToggleDownloading: (Boolean) -> Unit,
-    onTest: () -> Unit
+    onTest: () -> Unit,
+    onRetryCooldown: () -> Unit = {}
 ) {
     val entry = item.manifest
     val sw = item.switchState
     val comp = item.compatibility
     val isActive = sw.isEnabled
+    val isCoolingDown = runtimeStatus?.isCoolingDown() == true
 
     val profile = remember(entry.value) { VegaProviderProfileRegistry.profileFor(entry.value) }
-    val (badgeColor, badgeLabel) = when (comp.level) {
-        VegaCompatibilityLevel.WORKING -> SuccessGreen to if (comp.latencyMs > 0L) "Working · ${comp.latencyMs}ms" else "Working"
-        VegaCompatibilityLevel.STREAMING_ONLY -> LumYellow to if (comp.latencyMs > 0L) "Stream · ${comp.latencyMs}ms" else "Stream Only"
-        VegaCompatibilityLevel.LIMITED -> LumAmber to "Retryable"
+    val (badgeColor, badgeLabel) = when {
+        isCoolingDown -> ErrorCrimson to "Cooldown"
+        comp.level == VegaCompatibilityLevel.WORKING -> SuccessGreen to if (comp.latencyMs > 0L) "Working · ${comp.latencyMs}ms" else "Working"
+        comp.level == VegaCompatibilityLevel.STREAMING_ONLY -> LumYellow to if (comp.latencyMs > 0L) "Stream · ${comp.latencyMs}ms" else "Stream Only"
+        comp.level == VegaCompatibilityLevel.LIMITED -> LumAmber to "Retryable"
         else -> TextSecondary to "Ready"
     }
     val hasHindi = comp.supportsHindi || profile.supportsHindi
@@ -729,20 +762,38 @@ private fun ManageProviderRowCard(
                     }
                 }
 
-                OutlinedButton(
-                    onClick = onTest,
-                    enabled = !isTesting,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 36.dp)
-                        .testTag("manage_provider_test_${entry.value}")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isTesting) {
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), color = LumGold, strokeWidth = 2.dp)
-                    } else {
-                        Text("Test", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
+                    if (isCoolingDown) {
+                        OutlinedButton(
+                            onClick = onRetryCooldown,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, ErrorCrimson.copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .testTag("manage_provider_retry_inline_${entry.value}")
+                        ) {
+                            Text("Retry", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = LumGold)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onTest,
+                        enabled = !isTesting,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
+                            .testTag("manage_provider_test_${entry.value}")
+                    ) {
+                        if (isTesting) {
+                            CircularProgressIndicator(modifier = Modifier.size(12.dp), color = LumGold, strokeWidth = 2.dp)
+                        } else {
+                            Text("Test", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
+                        }
                     }
                 }
             }

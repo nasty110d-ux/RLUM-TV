@@ -225,10 +225,19 @@ class VegaEngineService(
         alsoBuildDownloads: Boolean = false,
         targetYear: String = ""
     ): Result<VegaResolvedBundle> {
-        val rankedGroups = rankReleaseGroups(meta.linkList, preferredAudioLang)
+        val rankedGroups = rankReleaseGroups(
+            groups = meta.linkList,
+            preferredAudioLang = preferredAudioLang,
+            providerId = providerEntry.value
+        )
         if (rankedGroups.isEmpty()) {
             return Result.failure(IllegalStateException("No playable release groups returned by ${providerEntry.displayName}"))
         }
+        val isComfortMultiProvider = providerEntry.value.equals("castle", ignoreCase = true) ||
+            providerEntry.value.equals("movieBoxWeb", ignoreCase = true)
+        val maxGroupSample = if (isComfortMultiProvider) 12 else 10
+        val maxDirectPerGroup = if (isComfortMultiProvider) 8 else 6
+        val maxTaskSample = if (isComfortMultiProvider) 12 else 10
         val parsedTargetYear = Regex("""\b(19\d{2}|20\d{2})\b""").find(targetYear)?.value?.toIntOrNull()
         val yearFilteredGroups = if (parsedTargetYear != null) {
             val allGroups = rankedGroups.map { it.first }
@@ -251,22 +260,25 @@ class VegaEngineService(
         val candidateGroups = if (manualReleaseIndex != null && manualReleaseIndex in meta.linkList.indices) {
             listOf(meta.linkList[manualReleaseIndex])
         } else {
-            // Keep up to 8 release groups covering Hindi, English, Original, and 480p/720p/1080p/4K resolutions
-            yearFilteredGroups.take(8)
+            // Keep up to 10-12 release groups covering Hindi, English, Original, and 480p/720p/1080p/4K resolutions
+            yearFilteredGroups.take(maxGroupSample)
         }
 
         val tasks = mutableListOf<CandidateLinkTask>()
         for (selectedGroup in candidateGroups) {
-            if (tasks.size >= 8) break
+            if (tasks.size >= maxTaskSample) break
             val nonBlankDirects = selectedGroup.directLinks.filter { it.link.isNotBlank() }
             if (nonBlankDirects.isNotEmpty()) {
                 val prefCode = NxshaAudioPolicy.normalizeCode(preferredAudioLang)
                 val sortedDirects = nonBlankDirects.sortedWith(
                     compareBy<VegaDirectLinkItem> { item ->
-                        val cls = classifyReleaseAudio("${selectedGroup.title} ${selectedGroup.quality} ${item.title} ${item.quality}")
+                        val cls = classifyReleaseAudio(
+                            title = "${selectedGroup.title} ${selectedGroup.quality} ${item.title} ${item.quality}",
+                            providerId = providerEntry.value
+                        )
                         when (prefCode) {
                             NxshaAudioPolicy.CODE_ENG -> when (cls.priorityRank) { 1 -> 0; 0 -> 1; else -> 2 }
-                            NxshaAudioPolicy.CODE_DEFAULT -> 0
+                            NxshaAudioPolicy.CODE_DEFAULT -> when (cls.priorityRank) { 2 -> 0; 0 -> 1; else -> 2 }
                             else -> cls.priorityRank
                         }
                     }.thenBy { item ->
@@ -274,8 +286,8 @@ class VegaEngineService(
                         com.example.data.playback.NetworkQualityAdvisor.resolutionLadderRank(token)
                     }
                 )
-                for (item in sortedDirects.take(5)) {
-                    if (tasks.size >= 8) break
+                for (item in sortedDirects.take(maxDirectPerGroup)) {
+                    if (tasks.size >= maxTaskSample) break
                     val ctxText = listOf(selectedGroup.title, selectedGroup.quality, item.title, item.quality)
                         .filter { it.isNotBlank() }
                         .joinToString(" ")
@@ -394,12 +406,23 @@ class VegaEngineService(
             .sortedWith(
                 compareBy<PlaybackServer> { srv ->
                     val srvCode = NxshaAudioPolicy.normalizeCode(srv.audioPriorityLabel)
-                    when {
-                        srvCode.equals(targetAudioCode, ignoreCase = true) -> 0
-                        srvCode == NxshaAudioPolicy.CODE_HINDI -> 1
-                        srvCode == NxshaAudioPolicy.CODE_ENG -> 2
-                        srv.audioPriorityLabel.isNotBlank() -> 3
-                        else -> 4
+                    when (targetAudioCode) {
+                        NxshaAudioPolicy.CODE_ENG -> when (srvCode) {
+                            NxshaAudioPolicy.CODE_ENG -> 0
+                            NxshaAudioPolicy.CODE_HINDI -> 1
+                            else -> 2
+                        }
+                        NxshaAudioPolicy.CODE_DEFAULT -> when (srvCode) {
+                            NxshaAudioPolicy.CODE_DEFAULT -> 0
+                            NxshaAudioPolicy.CODE_HINDI -> 1
+                            NxshaAudioPolicy.CODE_ENG -> 2
+                            else -> 3
+                        }
+                        else -> when (srvCode) {
+                            NxshaAudioPolicy.CODE_HINDI -> 0
+                            NxshaAudioPolicy.CODE_ENG -> 1
+                            else -> 2
+                        }
                     }
                 }.thenBy { srv ->
                     val code = normalizeResolutionCode(srv.resolutionLabel)
@@ -413,11 +436,23 @@ class VegaEngineService(
             .sortedWith(
                 compareBy<DownloadOption> { opt ->
                     val optCode = NxshaAudioPolicy.normalizeCode(opt.audioLabel)
-                    when {
-                        optCode.equals(targetAudioCode, ignoreCase = true) -> 0
-                        optCode == NxshaAudioPolicy.CODE_HINDI -> 1
-                        optCode == NxshaAudioPolicy.CODE_ENG -> 2
-                        else -> 3
+                    when (targetAudioCode) {
+                        NxshaAudioPolicy.CODE_ENG -> when (optCode) {
+                            NxshaAudioPolicy.CODE_ENG -> 0
+                            NxshaAudioPolicy.CODE_HINDI -> 1
+                            else -> 2
+                        }
+                        NxshaAudioPolicy.CODE_DEFAULT -> when (optCode) {
+                            NxshaAudioPolicy.CODE_DEFAULT -> 0
+                            NxshaAudioPolicy.CODE_HINDI -> 1
+                            NxshaAudioPolicy.CODE_ENG -> 2
+                            else -> 3
+                        }
+                        else -> when (optCode) {
+                            NxshaAudioPolicy.CODE_HINDI -> 0
+                            NxshaAudioPolicy.CODE_ENG -> 1
+                            else -> 2
+                        }
                     }
                 }.thenBy { opt ->
                     val code = normalizeResolutionCode(opt.resolutionCode)
@@ -658,7 +693,7 @@ class VegaEngineService(
                     DownloadOption(
                         resolutionCode = dlResCode,
                         resolutionLabel = dlResLabel,
-                        estimatedSizeLabel = "${providerEntry.displayName} · ${stream.normalizedType.uppercase(Locale.US)}",
+                        estimatedSizeLabel = "${providerEntry.displayName} · ${stream.normalizedType.ifBlank { "VIDEO" }.uppercase(Locale.US)}",
                         audioLabel = audioBadgeText.ifBlank { releaseAudio.label },
                         providerRepoId = managedProviderId,
                         providerRepoName = providerEntry.displayName,
@@ -799,7 +834,8 @@ class VegaEngineService(
 
         fun rankReleaseGroups(
             groups: List<VegaLinkGroup>,
-            preferredAudioLang: String = "hi"
+            preferredAudioLang: String = "hi",
+            providerId: String = ""
         ): List<Pair<VegaLinkGroup, VegaAudioClassification>> {
             val pref = preferredAudioLang.trim().lowercase(Locale.US)
             return groups.map { grp ->
@@ -810,7 +846,7 @@ class VegaEngineService(
                         append(dl.title).append(' ').append(dl.quality).append(' ')
                     }
                 }
-                val cls = classifyReleaseAudio(fullGroupText)
+                val cls = classifyReleaseAudio(fullGroupText, providerId = providerId)
                 grp to cls
             }.sortedWith(compareBy { (_, cls) ->
                 when (pref) {
@@ -864,10 +900,29 @@ class VegaEngineService(
             preferredQuality: String = "480p",
             fallbackHint: String? = null
         ): List<VegaStream> {
+            val cleanPref = preferredQuality.trim().lowercase(Locale.US)
+            val isExplicitTarget = cleanPref.isNotBlank() &&
+                cleanPref != "auto" &&
+                detectResolutionToken(cleanPref) != null
             val target = normalizeResolutionCode(preferredQuality)
+            fun heightOf(code: String): Int = when (code) {
+                "360p" -> 360
+                "480p" -> 480
+                "720p" -> 720
+                "1080p" -> 1080
+                "1440p" -> 1440
+                "2160p" -> 2160
+                else -> 480
+            }
+            val targetHeight = heightOf(target)
             fun score(stream: VegaStream): Int {
                 val res = inferStreamResolutionCode(stream, fallbackHint) ?: "480p"
                 if (res == target) return 0
+                if (isExplicitTarget && target != "480p") {
+                    val h = heightOf(res)
+                    val delta = kotlin.math.abs(h - targetHeight)
+                    return if (res == "360p" && target != "360p") 4000 + delta else 10 + delta
+                }
                 return when (res) {
                     "480p" -> 1
                     "720p" -> 2

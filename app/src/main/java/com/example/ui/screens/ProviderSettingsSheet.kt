@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -125,6 +126,7 @@ fun ProviderSettingsSheet(
     onEnableAllVega: () -> Unit = {},
     onDisableAllVega: () -> Unit = {},
     onEnableRecommendedVega: () -> Unit = {},
+    onEnableCastleAndMovieBox: () -> Unit = {},
     onSyncVegaManifest: () -> Unit = {},
     onTestVegaProvider: (String) -> Unit = {},
     onTestAllVegaProviders: () -> Unit = {},
@@ -154,7 +156,7 @@ fun ProviderSettingsSheet(
         if (showDiagnostics) {
             vegaProviders
         } else {
-            vegaProviders.filter { it.isCompatibleForSelection }
+            vegaProviders.filter { it.isCompatibleForSelection || it.switchState.isEnabled }
         }
     }
 
@@ -641,6 +643,30 @@ fun ProviderSettingsSheet(
                                             )
                                         }
                                     }
+                                }
+
+                                OutlinedButton(
+                                    onClick = onEnableCastleAndMovieBox,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.65f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 38.dp)
+                                        .testTag("vega_sheet_castle_moviebox_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Star,
+                                        contentDescription = null,
+                                        tint = LumYellow,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Optimize Castle TV + MovieBox Web",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = LumYellow
+                                    )
                                 }
 
                                 OutlinedButton(

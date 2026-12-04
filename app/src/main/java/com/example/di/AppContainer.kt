@@ -78,13 +78,18 @@ class AppContainer private constructor(context: Context) {
         )
     }
 
+    val catalogRepository: com.example.data.catalog.CatalogRepository by lazy {
+        com.example.data.catalog.CatalogRepository(nxshaLiveTrackStore = nxshaLiveTrackStore)
+    }
+
     val centralProviderManager: CentralProviderManager by lazy {
         CentralProviderManager(
             playbackProvider = playbackProvider,
             diagnosticsService = streamDiagnosticsService,
             providerOrchestrator = providerOrchestrator,
             nxshaLiveTrackStore = nxshaLiveTrackStore,
-            vegaProviderRepository = vegaProviderRepository
+            vegaProviderRepository = vegaProviderRepository,
+            externalIdResolver = { item -> catalogRepository.ensurePlayableExternalIds(item) }
         )
     }
 

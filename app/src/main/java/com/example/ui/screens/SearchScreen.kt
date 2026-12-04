@@ -1011,21 +1011,8 @@ fun SearchScreen(
                     }
 
                     is UiState.Success -> {
-                        val combinedResultsWithFuzzyFallback = remember(searchState.data, catalogPool, query) {
-                            if (searchState.data.isNotEmpty() || query.isBlank()) {
-                                searchState.data
-                            } else {
-                                catalogPool
-                                    .mapNotNull { item ->
-                                        val score = com.example.core.ContentIdentityMatcher.scoreFuzzySearchMatch(item, query)
-                                        if (score > 0) item to score else null
-                                    }
-                                    .sortedByDescending { it.second }
-                                    .map { it.first }
-                            }
-                        }
                         val filteredResults = remember(
-                            combinedResultsWithFuzzyFallback,
+                            searchState.data,
                             typeFilter,
                             languageFilter,
                             genreFilter,
@@ -1034,7 +1021,7 @@ fun SearchScreen(
                             query
                         ) {
                             filterSearchCatalog(
-                                items = combinedResultsWithFuzzyFallback,
+                                items = searchState.data,
                                 typeFilter = typeFilter,
                                 languageFilter = languageFilter,
                                 genreFilter = genreFilter,
@@ -1044,7 +1031,7 @@ fun SearchScreen(
                             ).distinctBy { it.mediaKey }
                         }
 
-                        if (combinedResultsWithFuzzyFallback.isEmpty()) {
+                        if (searchState.data.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1383,35 +1370,32 @@ private fun VegaExpandedSearchResultsView(
             ShimmerCatalogGridSkeleton()
             return
         }
-        val catalogItems = (fallbackState as? UiState.Success)?.data.orEmpty()
-        if (catalogItems.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = 24.dp)
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 24.dp)
+            ) {
+                Text(
+                    text = "No results for \"${query.trim()}\"",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Check enabled providers in Manage Providers or try another title",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onRetryAll,
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text(
-                        text = "No results for \"${query.trim()}\"",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Check enabled providers in Manage Providers or try another title",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onRetryAll,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Retry Search", color = LumGold)
-                    }
+                    Text("Retry Search", color = LumGold)
                 }
             }
-            return
         }
+        return
     }
 
     val totalMatches = remember(sections, typeFilter, languageFilter, genreFilter, yearFilter) {
@@ -1439,7 +1423,7 @@ private fun VegaExpandedSearchResultsView(
                 VegaExpandProviderStatus.LOADING -> true
                 VegaExpandProviderStatus.READY -> filtered.isNotEmpty()
                 VegaExpandProviderStatus.ERROR -> true
-                VegaExpandProviderStatus.EMPTY -> false
+                VegaExpandProviderStatus.EMPTY -> true
             }
         }
     }
