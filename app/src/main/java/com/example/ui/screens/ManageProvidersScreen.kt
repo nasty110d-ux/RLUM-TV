@@ -119,6 +119,7 @@ fun ManageProvidersScreen(
     onSelectNxshaEngine: () -> Unit = {},
     onToggleVegaMaster: (Boolean) -> Unit = {},
     onToggleVegaExpand: (Boolean) -> Unit = {},
+    onToggleProvider: ((String, Boolean) -> Unit)? = null,
     onToggleStreaming: (String, Boolean) -> Unit = { _, _ -> },
     onToggleDownloading: (String, Boolean) -> Unit = { _, _ -> },
     onEnableRecommended: () -> Unit = {},
@@ -150,6 +151,15 @@ fun ManageProvidersScreen(
 
     val compatibleProviders = remember(vegaProviders) {
         vegaProviders.filter { !it.manifest.disabled }
+    }
+    val handleUnifiedToggle: (String, Boolean) -> Unit = { id, enabled ->
+        if (onToggleProvider != null) {
+            onToggleProvider(id, enabled)
+        } else {
+            val profile = VegaProviderProfileRegistry.profileFor(id)
+            onToggleStreaming(id, enabled)
+            onToggleDownloading(id, enabled && profile.supportsDownloads)
+        }
     }
 
     val smartRecommendations = remember(compatibleProviders) {
@@ -919,10 +929,7 @@ fun ManageProvidersScreen(
                                         border = BorderStroke(1.dp, SubtleBorder),
                                         modifier = Modifier
                                             .clickable {
-                                                onToggleStreaming(rec.providerId, true)
-                                                if (rec.supportsDownloads) {
-                                                    onToggleDownloading(rec.providerId, true)
-                                                }
+                                                handleUnifiedToggle(rec.providerId, true)
                                             }
                                             .testTag("manage_smart_rec_${rec.providerId}")
                                     ) {
@@ -1032,8 +1039,7 @@ fun ManageProvidersScreen(
                         item = item,
                         runtimeStatus = rtStatus,
                         isTesting = testingProviderId == item.manifest.value,
-                        onToggleStreaming = { onToggleStreaming(item.manifest.value, it) },
-                        onToggleDownloading = { onToggleDownloading(item.manifest.value, it) },
+                        onToggleProvider = { enabled -> handleUnifiedToggle(item.manifest.value, enabled) },
                         onTest = { onTestProvider(item.manifest.value) },
                         onRetryCooldown = { onRetryUnavailableProvider(item.manifest.value) }
                     )
@@ -1145,8 +1151,7 @@ private fun ManageProviderRowCard(
     item: VegaProviderUiState,
     runtimeStatus: VegaProviderRuntimeStatus? = null,
     isTesting: Boolean,
-    onToggleStreaming: (Boolean) -> Unit,
-    onToggleDownloading: (Boolean) -> Unit,
+    onToggleProvider: (Boolean) -> Unit,
     onTest: () -> Unit,
     onRetryCooldown: () -> Unit = {}
 ) {
@@ -1230,7 +1235,7 @@ private fun ManageProviderRowCard(
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isCoolingDown) {
@@ -1262,6 +1267,18 @@ private fun ManageProviderRowCard(
                             Text("Test", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
                         }
                     }
+                    Switch(
+                        checked = isActive,
+                        onCheckedChange = onToggleProvider,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = LumGold,
+                            uncheckedThumbColor = TextSecondary,
+                            uncheckedTrackColor = DeepSurface,
+                            uncheckedBorderColor = SubtleBorder
+                        ),
+                        modifier = Modifier.testTag("manage_provider_switch_${entry.value}")
+                    )
                 }
             }
 
@@ -1338,77 +1355,6 @@ private fun ManageProviderRowCard(
                     providerValue = entry.value,
                     report = diag
                 )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    color = DeepSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (sw.streamingEnabled) LumGold.copy(alpha = 0.45f) else SubtleBorder),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleStreaming(!sw.streamingEnabled) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Stream",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (sw.streamingEnabled) TextPrimary else TextSecondary
-                        )
-                        Switch(
-                            checked = sw.streamingEnabled,
-                            onCheckedChange = onToggleStreaming,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = LumGold,
-                                uncheckedThumbColor = TextSecondary,
-                                uncheckedTrackColor = CardSurface
-                            ),
-                            modifier = Modifier.testTag("manage_provider_stream_${entry.value}")
-                        )
-                    }
-                }
-
-                Surface(
-                    color = DeepSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (sw.downloadingEnabled) SuccessGreen.copy(alpha = 0.45f) else SubtleBorder),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleDownloading(!sw.downloadingEnabled) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Download",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (sw.downloadingEnabled) TextPrimary else TextSecondary
-                        )
-                        Switch(
-                            checked = sw.downloadingEnabled,
-                            onCheckedChange = onToggleDownloading,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = SuccessGreen,
-                                uncheckedThumbColor = TextSecondary,
-                                uncheckedTrackColor = CardSurface
-                            ),
-                            modifier = Modifier.testTag("manage_provider_download_${entry.value}")
-                        )
-                    }
-                }
             }
         }
     }

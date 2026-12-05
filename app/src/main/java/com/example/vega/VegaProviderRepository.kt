@@ -315,7 +315,9 @@ class VegaProviderRepository(
             preferences.setVegaMasterEnabled(true)
             healthTracker.clearProviderCooldown(cleanId)
         }
-        val dlOn = enabled && (cleanId !in STREAM_ONLY_PROVIDERS)
+        val dlOn = enabled &&
+            (cleanId !in STREAM_ONLY_PROVIDERS) &&
+            VegaProviderProfileRegistry.profileFor(cleanId).supportsDownloads
         preferences.setProviderSwitches(
             providerId = cleanId,
             streamingEnabled = enabled,

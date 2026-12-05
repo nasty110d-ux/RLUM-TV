@@ -490,6 +490,9 @@ class MultiEcosystemRepositoryAndFilterTest {
         composeRule.onNodeWithTag("manage_providers_list")
             .performScrollToNode(hasTestTag("manage_provider_card_cs_hdhub4u"))
         composeRule.onNodeWithTag("manage_provider_card_cs_hdhub4u").assertIsDisplayed()
+        composeRule.onNodeWithTag("manage_provider_switch_cs_hdhub4u").assertIsDisplayed()
+        composeRule.onNodeWithTag("manage_provider_stream_cs_hdhub4u").assertDoesNotExist()
+        composeRule.onNodeWithTag("manage_provider_download_cs_hdhub4u").assertDoesNotExist()
         composeRule.onNodeWithTag("manage_provider_card_vega").assertDoesNotExist()
 
         // Add Repo dialog opens and accepts both Vega & CloudStream URLs
