@@ -94,6 +94,10 @@ import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vega.SmartContentFilterEngine
+import com.example.vega.SmartContentFilterState
+import com.example.vega.SmartModeFilter
+import com.example.vega.SmartSourceFilter
 import com.example.vega.VegaExpandProviderStatus
 import com.example.vega.VegaExpandedProviderSection
 
@@ -205,6 +209,9 @@ fun SearchScreen(
     isVegaExpandSearching: Boolean = false,
     onToggleVegaExpand: (Boolean) -> Unit = {},
     onRetryVegaExpandProvider: (String) -> Unit = {},
+    smartFilter: SmartContentFilterState = SmartContentFilterState(),
+    onUpdateSmartFilter: ((SmartContentFilterState) -> SmartContentFilterState) -> Unit = {},
+    onResetSmartFilter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
@@ -216,9 +223,11 @@ fun SearchScreen(
     var sortOption by remember { mutableStateOf("Relevance") }
     var filtersExpanded by remember { mutableStateOf(false) }
 
-    val activeFilterCount = remember(typeFilter, languageFilter, genreFilter, yearFilter, sortOption) {
+    val activeFilterCount = remember(typeFilter, languageFilter, genreFilter, yearFilter, sortOption, smartFilter) {
         listOf(typeFilter, languageFilter, genreFilter, yearFilter).count { it != "All" } +
-            if (sortOption != "Relevance") 1 else 0
+            (if (sortOption != "Relevance") 1 else 0) +
+            (if (smartFilter.source != SmartSourceFilter.ALL) 1 else 0) +
+            (if (smartFilter.mode != SmartModeFilter.ALL) 1 else 0)
     }
     val resetAllFilters = {
         typeFilter = "All"
@@ -226,6 +235,7 @@ fun SearchScreen(
         genreFilter = "All"
         yearFilter = "All"
         sortOption = "Relevance"
+        onResetSmartFilter()
     }
 
     Column(
@@ -443,7 +453,9 @@ fun SearchScreen(
                     }
                 }
 
-                val moreCount = listOf(languageFilter, genreFilter, yearFilter).count { it != "All" }
+                val moreCount = listOf(languageFilter, genreFilter, yearFilter).count { it != "All" } +
+                    (if (smartFilter.source != SmartSourceFilter.ALL) 1 else 0) +
+                    (if (smartFilter.mode != SmartModeFilter.ALL) 1 else 0)
                 Surface(
                     onClick = { filtersExpanded = !filtersExpanded },
                     shape = CircleShape,
@@ -538,6 +550,26 @@ fun SearchScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SearchFilterChipStrip(
+                        label = "Source",
+                        options = SmartSourceFilter.entries.map { it.label },
+                        selected = smartFilter.source.label,
+                        testTagPrefix = "search_source",
+                        onSelect = { chosen ->
+                            val target = SmartSourceFilter.entries.firstOrNull { it.label == chosen } ?: SmartSourceFilter.ALL
+                            onUpdateSmartFilter { it.copy(source = target) }
+                        }
+                    )
+                    SearchFilterChipStrip(
+                        label = "Mode",
+                        options = SmartModeFilter.entries.map { it.label },
+                        selected = smartFilter.mode.label,
+                        testTagPrefix = "search_mode",
+                        onSelect = { chosen ->
+                            val target = SmartModeFilter.entries.firstOrNull { it.label == chosen } ?: SmartModeFilter.ALL
+                            onUpdateSmartFilter { it.copy(mode = target) }
+                        }
+                    )
+                    SearchFilterChipStrip(
                         label = "Language",
                         options = SearchFilterOptions.languages,
                         selected = languageFilter,
@@ -576,9 +608,10 @@ fun SearchScreen(
                 languageFilter,
                 genreFilter,
                 yearFilter,
-                sortOption
+                sortOption,
+                smartFilter
             ) {
-                filterSearchCatalog(
+                val baseFiltered = filterSearchCatalog(
                     items = catalogPool,
                     typeFilter = typeFilter,
                     languageFilter = languageFilter,
@@ -586,6 +619,8 @@ fun SearchScreen(
                     yearFilter = yearFilter,
                     sortBy = sortOption
                 ).distinctBy { it.mediaKey }
+                if (smartFilter.isDefault) baseFiltered
+                else SmartContentFilterEngine.filterAndSortMediaItems(baseFiltered, smartFilter)
             }
             Row(
                 modifier = Modifier
@@ -1018,9 +1053,10 @@ fun SearchScreen(
                             genreFilter,
                             yearFilter,
                             sortOption,
-                            query
+                            query,
+                            smartFilter
                         ) {
-                            filterSearchCatalog(
+                            val baseFiltered = filterSearchCatalog(
                                 items = searchState.data,
                                 typeFilter = typeFilter,
                                 languageFilter = languageFilter,
@@ -1029,6 +1065,8 @@ fun SearchScreen(
                                 sortBy = sortOption,
                                 query = query
                             ).distinctBy { it.mediaKey }
+                            if (smartFilter.isDefault) baseFiltered
+                            else SmartContentFilterEngine.filterAndSortMediaItems(baseFiltered, smartFilter)
                         }
 
                         if (searchState.data.isEmpty()) {

@@ -36,6 +36,8 @@ data class HomeFeedData(
     val recentlyReleased: List<MediaItem>,
     val newReleaseMovies: List<MediaItem> = emptyList(),
     val newReleaseSeries: List<MediaItem> = emptyList(),
+    val providerDirectRows: List<Pair<String, List<MediaItem>>> = emptyList(),
+    val isProviderDirectSynced: Boolean = false,
     val refreshedAtMs: Long = System.currentTimeMillis()
 )
 

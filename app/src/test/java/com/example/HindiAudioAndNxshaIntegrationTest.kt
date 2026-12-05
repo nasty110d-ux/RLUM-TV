@@ -89,7 +89,10 @@ class HindiAudioAndNxshaIntegrationTest {
         val tracks = listOf(0 to "English", 1 to "Hindi Subtitles", 2 to "Japanese")
         assertEquals(0, NxshaAudioPolicy.findPreferredAudioTrackIndex(tracks, "hi"))
         val tracksNoHindiOrEng = listOf(0 to "Telugu", 1 to "Hindi Subtitles", 2 to "Japanese")
-        assertNull(NxshaAudioPolicy.findPreferredAudioTrackIndex(tracksNoHindiOrEng, "hi"))
+        // With Hindi > English > Original cascade, Hindi Subtitles (index 1) is ignored and Original audio (index 0) is selected
+        assertEquals(0, NxshaAudioPolicy.findPreferredAudioTrackIndex(tracksNoHindiOrEng, "hi"))
+        // If only subtitle tracks exist, findPreferredAudioTrackIndex returns null
+        assertNull(NxshaAudioPolicy.findPreferredAudioTrackIndex(listOf(0 to "Hindi Subtitles", 1 to "Hindi (CC)"), "hi"))
         assertEquals(
             AudioTrackStatus.HINDI_UNAVAILABLE,
             NxshaAudioPolicy.resolveTrackStatus(

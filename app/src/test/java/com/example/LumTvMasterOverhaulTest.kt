@@ -767,14 +767,27 @@ class LumTvMasterOverhaulTest {
             healthTracker = tracker,
             rawDistBaseUrl = "http://127.0.0.1:1/"
         )
-        prefs.setProviderSwitches("castle", streamingEnabled = true, downloadingEnabled = true)
-        tracker.recordProviderFailure(providerId = "castle", httpStatusCode = 504, reason = "Simulated transient network timeout")
-        tracker.recordProviderFailure(providerId = "castle", httpStatusCode = 504, reason = "Simulated transient network timeout 2")
-        tracker.recordProviderFailure(providerId = "castle", httpStatusCode = 504, reason = "Simulated transient network timeout 3")
+        try {
+            prefs.saveCachedManifest(
+                listOf(
+                    com.example.vega.VegaProviderManifestEntry(
+                        displayName = "Castle TV",
+                        value = "castle",
+                        version = "1.0"
+                    )
+                )
+            )
+            prefs.setProviderSwitches("castle", streamingEnabled = true, downloadingEnabled = true)
+            tracker.recordProviderFailure(providerId = "castle", httpStatusCode = 504, reason = "Simulated transient network timeout")
+            tracker.recordProviderFailure(providerId = "castle", httpStatusCode = 504, reason = "Simulated transient network timeout 2")
+            tracker.recordProviderFailure(providerId = "castle", httpStatusCode = 504, reason = "Simulated transient network timeout 3")
 
-        val uiStates = repo.providerUiStates.first()
-        val castleState = uiStates.firstOrNull { it.manifest.value == "castle" }
-        assertNotNull("Toggled-ON Castle provider must never be hidden during cooldown", castleState)
-        assertTrue("Castle switch must stay enabled", castleState?.switchState?.isEnabled == true)
+            val uiStates = repo.providerUiStates.first()
+            val castleState = uiStates.firstOrNull { it.manifest.value == "castle" }
+            assertNotNull("Toggled-ON Castle provider must never be hidden during cooldown", castleState)
+            assertTrue("Castle switch must stay enabled", castleState?.switchState?.isEnabled == true)
+        } finally {
+            prefs.saveCachedManifest(emptyList())
+        }
     }
 }

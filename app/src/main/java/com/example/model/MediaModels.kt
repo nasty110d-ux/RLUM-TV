@@ -304,7 +304,9 @@ data class MediaItem(
     val spokenLanguages: List<String> = emptyList(),
     val sourceProviderId: String = "",
     val sourceProviderName: String = "",
-    val sourcePostUrl: String = ""
+    val sourcePostUrl: String = "",
+    val sourceRepoType: String = "",
+    val detectedQualityTag: String = ""
 ) {
     val isFromVegaProvider: Boolean
         get() = sourceProviderId.isNotBlank() && sourcePostUrl.isNotBlank()
@@ -789,6 +791,7 @@ data class CloudProviderSettings(
     val enabledStreamingIds: List<String> = emptyList(),
     val enabledDownloadingIds: List<String> = emptyList(),
     val customBaseUrlsJson: String = "",
+    val repositoriesJson: String = "",
     val preferredNxshaServer: String = "",
     val preferredAudioLanguage: String = "hi",
     val preferredStreamQuality: String = "480p",

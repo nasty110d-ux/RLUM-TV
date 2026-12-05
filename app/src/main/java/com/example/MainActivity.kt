@@ -6,7 +6,6 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -20,12 +19,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -41,7 +36,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -70,7 +64,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -112,7 +105,6 @@ import com.example.data.firebase.signOutGoogleAccount
 import com.example.data.playback.ApiHubManager
 import com.example.data.playback.NetworkQualityAdvisor
 import com.example.data.playback.PlaybackManager
-import com.example.data.playback.PlaybackProvider
 import com.example.data.playback.ProviderRegistry
 import com.example.data.prefs.UserPreferencesRepository
 import com.example.model.AuthSession
@@ -120,8 +112,6 @@ import com.example.model.DownloadState
 import com.example.model.MediaItem
 import com.example.model.PlayerLaunchRequest
 import com.example.model.UserPreferences
-import com.example.ui.components.LocalAnimatedVisibilityScope
-import com.example.ui.components.LocalSharedTransitionScope
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DetailsScreen
 import com.example.ui.screens.HomeScreen
@@ -540,6 +530,10 @@ private fun LumTvMainScaffold(
     val vegaExpandEnabled by viewModel.vegaExpandEnabled.collectAsStateWithLifecycle()
     val vegaExpandSections by viewModel.vegaExpandSections.collectAsStateWithLifecycle()
     val isVegaExpandSearching by viewModel.isVegaExpandSearching.collectAsStateWithLifecycle()
+    val installedRepositories by viewModel.installedRepositories.collectAsStateWithLifecycle()
+    val isAddingRepository by viewModel.isAddingRepository.collectAsStateWithLifecycle()
+    val repositoryActionError by viewModel.repositoryActionError.collectAsStateWithLifecycle()
+    val smartFilter by viewModel.smartFilter.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
 
     LaunchedEffect(preferences) {
@@ -635,10 +629,6 @@ private fun LumTvMainScaffold(
             episodeTitle = resume?.episodeTitle.orEmpty(),
             resumePositionMs = if (resume != null && !resume.completed) resume.positionMs else 0L
         )
-    }
-
-    val genreList = remember(viewModel.categories) {
-        listOf("All") + viewModel.categories.map { it.title }
     }
 
     // Keep main navigation UI mounted when player is closed or minimized into the in-app floating PiP window
@@ -770,6 +760,9 @@ private fun LumTvMainScaffold(
                             vegaEffectiveActive = vegaEffectiveActive,
                             vegaProviders = vegaProviders,
                             runtimeHealth = vegaRuntimeHealth,
+                            installedRepositories = installedRepositories,
+                            isAddingRepository = isAddingRepository,
+                            repositoryActionError = repositoryActionError,
                             isSyncingManifest = isSyncingVegaManifest,
                             testingProviderId = testingVegaProviderId,
                             isTestingAll = isTestingAllVegaProviders,
@@ -781,9 +774,14 @@ private fun LumTvMainScaffold(
                             onToggleStreaming = { id, enabled -> viewModel.setVegaProviderStreaming(id, enabled) },
                             onToggleDownloading = { id, enabled -> viewModel.setVegaProviderDownloading(id, enabled) },
                             onEnableRecommended = { viewModel.enableRecommendedVegaProviders() },
-                            onEnableCastleAndMovieBox = { viewModel.enableCastleAndMovieBoxProviders() },
                             onEnableAll = { viewModel.enableAllVegaProviders() },
                             onDisableAll = { viewModel.disableAllVegaProviders() },
+                            onAddRepository = { url, name, onDone ->
+                                viewModel.addRepository(url = url, customName = name, onComplete = onDone)
+                            },
+                            onSyncRepository = { repoId -> viewModel.syncRepository(repoId) },
+                            onRemoveRepository = { repoId -> viewModel.removeRepository(repoId) },
+                            onClearRepositoryError = { viewModel.clearRepositoryActionError() },
                             onSyncManifest = { viewModel.syncVegaManifest(silent = false) },
                             onTestProvider = { id -> viewModel.testVegaProvider(id) },
                             onTestAll = { viewModel.testAllVegaProviders() },
@@ -966,7 +964,10 @@ private fun LumTvMainScaffold(
                                                     vegaExpandSections = vegaExpandSections,
                                                     isVegaExpandSearching = isVegaExpandSearching,
                                                     onToggleVegaExpand = { viewModel.setVegaExpandEnabled(it) },
-                                                    onRetryVegaExpandProvider = { viewModel.retryVegaExpandProvider(it) }
+                                                    onRetryVegaExpandProvider = { viewModel.retryVegaExpandProvider(it) },
+                                                    smartFilter = smartFilter,
+                                                    onUpdateSmartFilter = { viewModel.updateSmartFilter(it) },
+                                                    onResetSmartFilter = { viewModel.resetSmartFilter() }
                                                 )
                                             }
 
@@ -1358,7 +1359,6 @@ private fun LumTvMainScaffold(
             onEnableAllVega = { viewModel.enableAllVegaProviders() },
             onDisableAllVega = { viewModel.disableAllVegaProviders() },
             onEnableRecommendedVega = { viewModel.enableRecommendedVegaProviders() },
-            onEnableCastleAndMovieBox = { viewModel.enableCastleAndMovieBoxProviders() },
             onSyncVegaManifest = { viewModel.syncVegaManifest(silent = false) },
             onTestVegaProvider = { id -> viewModel.testVegaProvider(id) },
             onTestAllVegaProviders = { viewModel.testAllVegaProviders() },

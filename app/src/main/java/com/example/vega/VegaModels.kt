@@ -55,8 +55,25 @@ data class VegaProviderCompatibility(
     val compositeScore: Int = 0
 )
 
+enum class ProviderRepositoryType(val badgeLabel: String) {
+    VEGA("Vega"),
+    CLOUDSTREAM("CloudStream")
+}
+
+data class UserRepositoryConfig(
+    val id: String,
+    val name: String,
+    val url: String,
+    val type: ProviderRepositoryType,
+    val iconUrl: String = "",
+    val description: String = "",
+    val providerCount: Int = 0,
+    val lastSyncedAtMs: Long = 0L,
+    val enabled: Boolean = true
+)
+
 /**
- * Metadata entry parsed from Zenda-Cross `vega-providers/manifest.json`.
+ * Metadata entry parsed from a user-added Vega `manifest.json` or CloudStream `plugins.json`.
  */
 data class VegaProviderManifestEntry(
     val displayName: String,
@@ -65,9 +82,18 @@ data class VegaProviderManifestEntry(
     val icon: String = "",
     val type: String = "global",
     val disabled: Boolean = false,
-    val hasSettings: Boolean = false
+    val hasSettings: Boolean = false,
+    val repositoryId: String = "",
+    val repositoryName: String = "",
+    val sourceType: ProviderRepositoryType = ProviderRepositoryType.VEGA,
+    val scriptBaseUrl: String = "",
+    val adapterKey: String = "",
+    val languages: List<String> = emptyList(),
+    val tvTypes: List<String> = emptyList(),
+    val pluginUrl: String = ""
 ) {
     val managedId: String get() = VegaProviderIds.toManagedId(value)
+    val isCloudStream: Boolean get() = sourceType == ProviderRepositoryType.CLOUDSTREAM
 }
 
 /**
@@ -297,5 +323,6 @@ data class CloudVegaSettingsSnapshot(
     val vegaExpandEnabled: Boolean = false,
     val enabledStreamingIds: List<String> = emptyList(),
     val enabledDownloadingIds: List<String> = emptyList(),
-    val customBaseUrlsJson: String = ""
+    val customBaseUrlsJson: String = "",
+    val repositoriesJson: String = ""
 )

@@ -201,6 +201,66 @@ class VegaEngineService(
                 extracted = screened,
                 releaseAudio = releaseAudio,
                 preferredQuality = preferredQuality,
+                preferredAudioLang = releaseAudio.code,
+                alsoBuildDownloads = switchState.downloadingEnabled
+            )
+        )
+    }
+
+    /**
+     * Routes externally extracted streams (such as CloudStream safe adapters) through the exact
+     * same dual-switch guard, audio classification, preview-clip screening, and WorkManager
+     * download validation pipeline as Vega providers.
+     */
+    suspend fun buildBundleFromExternalStreams(
+        providerEntry: VegaProviderManifestEntry,
+        switchState: VegaProviderSwitchState,
+        mode: VegaUsageMode,
+        extractedStreams: List<VegaStream>,
+        releaseTitle: String = "",
+        mediaType: String = "movie",
+        preferredAudioLang: String = "hi",
+        preferredQuality: String = "480p"
+    ): Result<VegaResolvedBundle> {
+        if (providerEntry.disabled) {
+            return Result.failure(IllegalStateException("${providerEntry.displayName} is disabled"))
+        }
+        val switchOn = when (mode) {
+            VegaUsageMode.STREAMING -> switchState.streamingEnabled
+            VegaUsageMode.DOWNLOADING -> switchState.downloadingEnabled
+        }
+        if (!switchOn) {
+            val modeLabel = if (mode == VegaUsageMode.STREAMING) "streaming" else "downloading"
+            return Result.failure(
+                IllegalStateException("${providerEntry.displayName} $modeLabel switch is OFF")
+            )
+        }
+        if (extractedStreams.isEmpty()) {
+            return Result.failure(IllegalStateException("No streams extracted from ${providerEntry.displayName}"))
+        }
+        val fallbackLabel = when (NxshaAudioPolicy.normalizeCode(preferredAudioLang)) {
+            NxshaAudioPolicy.CODE_ENG -> NxshaAudioPolicy.LABEL_ENG
+            else -> "Original Audio"
+        }
+        val releaseAudio = classifyReleaseAudio(
+            title = releaseTitle,
+            fallbackOriginalLang = fallbackLabel,
+            providerId = providerEntry.adapterKey.ifBlank { providerEntry.value }
+        )
+        val isMovie = !mediaType.equals("series", ignoreCase = true) && !mediaType.equals("tv", ignoreCase = true)
+        val screened = screenAndDemotePreviewStreams(
+            providerId = providerEntry.adapterKey.ifBlank { providerEntry.value },
+            streams = extractedStreams,
+            isMovie = isMovie
+        )
+        return Result.success(
+            buildResolvedBundle(
+                providerEntry = providerEntry,
+                mode = mode,
+                extracted = screened,
+                releaseAudio = releaseAudio,
+                preferredQuality = preferredQuality,
+                preferredAudioLang = preferredAudioLang,
                 alsoBuildDownloads = switchState.downloadingEnabled
             )
         )
@@ -540,10 +600,13 @@ class VegaEngineService(
         releaseAudio: VegaAudioClassification,
         preferredQuality: String,
         contextResolutionHint: String? = null,
-        alsoBuildDownloads: Boolean = false
+        alsoBuildDownloads: Boolean = false,
+        preferredAudioLang: String = "hi"
     ): VegaResolvedBundle {
         val rejected = mutableListOf<String>()
         val sortedStreams = rankStreamsByResolution(extracted, preferredQuality, contextResolutionHint)
+        val targetAudioCode = NxshaAudioPolicy.normalizeCode(preferredAudioLang)
+        val targetResCode = normalizeResolutionCode(preferredQuality)
 
         val servers = mutableListOf<PlaybackServer>()
         val downloadOptions = mutableListOf<DownloadOption>()
@@ -710,13 +773,51 @@ class VegaEngineService(
             }
         }
 
+        fun rankAudioLabel(label: String): Int {
+            val code = NxshaAudioPolicy.normalizeCode(label)
+            return when (targetAudioCode) {
+                NxshaAudioPolicy.CODE_ENG -> when (code) {
+                    NxshaAudioPolicy.CODE_ENG -> 0
+                    NxshaAudioPolicy.CODE_HINDI -> 1
+                    else -> 2
+                }
+                NxshaAudioPolicy.CODE_DEFAULT -> when (code) {
+                    NxshaAudioPolicy.CODE_DEFAULT -> 0
+                    NxshaAudioPolicy.CODE_HINDI -> 1
+                    NxshaAudioPolicy.CODE_ENG -> 2
+                    else -> 3
+                }
+                else -> when (code) {
+                    NxshaAudioPolicy.CODE_HINDI -> 0
+                    NxshaAudioPolicy.CODE_ENG -> 1
+                    else -> 2
+                }
+            }
+        }
+
+        val rankedServers = servers.sortedWith(
+            compareBy<PlaybackServer> { rankAudioLabel(it.audioPriorityLabel) }
+                .thenBy { srv ->
+                    val code = normalizeResolutionCode(srv.resolutionLabel)
+                    if (code == targetResCode && code != "360p") 0 else NxshaResolutionPolicy.rankNear480pOrMore(code) + 1
+                }
+        ).mapIndexed { i, srv -> srv.copy(isPrimaryMirror = i == 0) }
+
+        val rankedDownloads = downloadOptions.sortedWith(
+            compareBy<DownloadOption> { rankAudioLabel(it.audioLabel) }
+                .thenBy { opt ->
+                    val code = normalizeResolutionCode(opt.resolutionCode)
+                    if (code == targetResCode && code != "360p") 0 else NxshaResolutionPolicy.rankNear480pOrMore(code) + 1
+                }
+        )
+
         return VegaResolvedBundle(
             providerId = providerEntry.value,
             providerName = providerEntry.displayName,
             mode = mode,
             streams = sortedStreams,
-            playbackServers = servers,
-            downloadOptions = downloadOptions,
+            playbackServers = rankedServers,
+            downloadOptions = rankedDownloads,
             subtitles = subtitles.distinctBy { it.remoteUrl },
             rejectedNotes = rejected
         )
@@ -735,6 +836,27 @@ class VegaEngineService(
                     val obj = arr.optJSONObject(i) ?: continue
                     val value = obj.optString("value", "").trim()
                     if (value.isBlank()) continue
+                    val sourceType = ProviderRepositoryType.entries.firstOrNull {
+                        it.name.equals(obj.optString("sourceType", ""), ignoreCase = true)
+                    } ?: ProviderRepositoryType.VEGA
+                    val languagesArr = obj.optJSONArray("languages")
+                    val languages = buildList {
+                        if (languagesArr != null) {
+                            for (j in 0 until languagesArr.length()) {
+                                val s = languagesArr.optString(j, "").trim()
+                                if (s.isNotBlank()) add(s)
+                            }
+                        }
+                    }
+                    val tvTypesArr = obj.optJSONArray("tvTypes")
+                    val tvTypes = buildList {
+                        if (tvTypesArr != null) {
+                            for (j in 0 until tvTypesArr.length()) {
+                                val s = tvTypesArr.optString(j, "").trim()
+                                if (s.isNotBlank()) add(s)
+                            }
+                        }
+                    }
                     add(
                         VegaProviderManifestEntry(
                             displayName = obj.optString("display_name", value).trim(),
@@ -743,7 +865,15 @@ class VegaEngineService(
                             icon = obj.optString("icon", "").trim(),
                             type = obj.optString("type", "global").trim(),
                             disabled = obj.optBoolean("disabled", false),
-                            hasSettings = obj.optBoolean("hasSettings", false)
+                            hasSettings = obj.optBoolean("hasSettings", false),
+                            repositoryId = obj.optString("repositoryId", "").trim(),
+                            repositoryName = obj.optString("repositoryName", "").trim(),
+                            sourceType = sourceType,
+                            scriptBaseUrl = obj.optString("scriptBaseUrl", "").trim(),
+                            adapterKey = obj.optString("adapterKey", "").trim(),
+                            languages = languages,
+                            tvTypes = tvTypes,
+                            pluginUrl = obj.optString("pluginUrl", "").trim()
                         )
                     )
                 }

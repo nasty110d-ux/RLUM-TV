@@ -340,6 +340,7 @@ class FirestoreUserLibraryRepository(
                 .distinct()
                 .take(100)
             val safeUrlsJson = settings.customBaseUrlsJson.take(8000)
+            val safeReposJson = settings.repositoriesJson.take(8000)
             val safeNxshaServer = settings.preferredNxshaServer.take(100)
             val safeAudioLang = settings.preferredAudioLanguage.ifBlank { "hi" }.take(20)
             val safeQuality = settings.preferredStreamQuality.ifBlank { "480p" }.take(20)
@@ -353,6 +354,7 @@ class FirestoreUserLibraryRepository(
                         "enabledStreamingIds" to safeStreamingIds,
                         "enabledDownloadingIds" to safeDownloadingIds,
                         "customBaseUrlsJson" to safeUrlsJson,
+                        "repositoriesJson" to safeReposJson,
                         "preferredNxshaServer" to safeNxshaServer,
                         "preferredAudioLanguage" to safeAudioLang,
                         "preferredStreamQuality" to safeQuality,
@@ -368,6 +370,7 @@ class FirestoreUserLibraryRepository(
                         "enabledStreamingIds" to safeStreamingIds,
                         "enabledDownloadingIds" to safeDownloadingIds,
                         "customBaseUrlsJson" to safeUrlsJson,
+                        "repositoriesJson" to safeReposJson,
                         "preferredNxshaServer" to safeNxshaServer,
                         "preferredAudioLanguage" to safeAudioLang,
                         "preferredStreamQuality" to safeQuality,

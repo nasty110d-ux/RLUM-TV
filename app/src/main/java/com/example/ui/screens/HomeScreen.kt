@@ -833,7 +833,17 @@ fun HomeScreen(
                                 val horrorList = curateShelf(feed.horrorUnexplained, salt = 109)
                                 val classicsList = curateShelf(feed.classicHits, salt = 127)
 
+                                val providerDirectShelves = if (!feed.isProviderDirectSynced) {
+                                    emptyList()
+                                } else {
+                                    feed.providerDirectRows.mapIndexedNotNull { idx, (label, rawItems) ->
+                                        val curated = curateShelf(rawItems, salt = 200 + idx * 13)
+                                        if (curated.isEmpty()) null else label to curated
+                                    }
+                                }
+
                                 val allShelvesEmpty = hasQuickFilter &&
+                                    providerDirectShelves.isEmpty() &&
                                     newReleasesList.isEmpty() &&
                                     popularMoviesList.isEmpty() &&
                                     webSeriesList.isEmpty() &&
@@ -850,6 +860,20 @@ fun HomeScreen(
                                                 downloadReadyOnly = false
                                             }
                                         )
+                                    }
+                                }
+
+                                providerDirectShelves.forEachIndexed { idx, (shelfTitle, shelfItems) ->
+                                    item(key = "provider_direct_shelf_$idx") {
+                                        MediaSectionRow(
+                                            title = shelfTitle,
+                                            sectionKey = "provider_direct_$idx",
+                                            icon = Icons.Rounded.AutoAwesome,
+                                            items = shelfItems,
+                                            onItemClick = onOpenDetails,
+                                            onSeeAllClick = { seeAllSection = shelfTitle to shelfItems }
+                                        )
+                                        Spacer(modifier = Modifier.height(24.dp))
                                     }
                                 }
 

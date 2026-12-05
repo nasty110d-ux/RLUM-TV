@@ -76,9 +76,12 @@ class StreamDiagnosticsService {
             )
         }
 
-        // Direct verified HTTPS streams from Nxsha or Zenda-Cross Vega are not Range-probed
+        // Direct verified HTTPS streams from Nxsha, Vega, or CloudStream are not Range-probed
         // simultaneously to avoid triggering HTTP 429 rate-limits on signed streaming CDNs.
-        if ((server.repoId == NxshaProvider.PROVIDER_ID || server.repoId.startsWith("vega_")) &&
+        if ((server.repoId == NxshaProvider.PROVIDER_ID ||
+                server.repoId.startsWith("vega:") ||
+                server.repoId.startsWith("vega_") ||
+                server.repoId.startsWith("cs_")) &&
             server.providerType != StreamProviderType.WEB_EMBED &&
             url.startsWith("https://", ignoreCase = true)
         ) {
@@ -176,9 +179,17 @@ class StreamDiagnosticsService {
                 .takeIf { it != NxshaAudioPolicy.CODE_DEFAULT }
                 ?: NxshaAudioPolicy.normalizeCode(combinedAudioText)
 
-            val hasHindi = primaryCode == NxshaAudioPolicy.CODE_HINDI ||
+            val lowerUrl = server.streamUrl.lowercase()
+            val isEmbedWithHindiQuery = server.providerType == StreamProviderType.WEB_EMBED &&
+                (lowerUrl.contains("lang=hi") || lowerUrl.contains("lang=hin"))
+            val isEmbedWithEngQuery = server.providerType == StreamProviderType.WEB_EMBED &&
+                (lowerUrl.contains("lang=en") || lowerUrl.contains("lang=eng"))
+
+            val hasHindi = isEmbedWithHindiQuery ||
+                primaryCode == NxshaAudioPolicy.CODE_HINDI ||
                 NxshaAudioPolicy.normalizeCode(combinedAudioText) == NxshaAudioPolicy.CODE_HINDI
-            val hasEnglish = primaryCode == NxshaAudioPolicy.CODE_ENG ||
+            val hasEnglish = isEmbedWithEngQuery ||
+                primaryCode == NxshaAudioPolicy.CODE_ENG ||
                 server.supportedLanguages.any { NxshaAudioPolicy.normalizeCode(it) == NxshaAudioPolicy.CODE_ENG } ||
                 NxshaAudioPolicy.normalizeCode(combinedAudioText) == NxshaAudioPolicy.CODE_ENG
             val cleanOrig = originalLanguage.trim()
@@ -239,20 +250,23 @@ class StreamDiagnosticsService {
                 }.thenBy { srv ->
                     if (hasExplicitRepo && srv.repoId.equals(cleanPriority, ignoreCase = true)) 0 else 1
                 }.thenBy { srv ->
-                    // Direct Vega/Native streams ALWAYS stay ahead of Nxsha WEB_EMBED fallbacks
+                    // Direct Vega/CloudStream/Native streams ALWAYS stay ahead of Nxsha WEB_EMBED fallbacks
                     if (srv.providerType != StreamProviderType.WEB_EMBED) 0 else 1
                 }.thenBy { srv ->
-                    // #1 Priority: Preferred Audio Track
+                    // #1 Priority: Preferred Audio Track (Hindi > English > Original)
                     resolveServerAudioRank(srv, preferredAudioLang, originalLanguage)
                 }.thenBy { srv ->
-                    // #2 Priority: Preferred Resolution Order
+                    // #2 Priority: Preferred Resolution Order (480p or higher always beats <480p)
                     val srvH = NxshaResolutionPolicy.parseHeight(srv.resolutionLabel) ?: 0
                     if (!isExplicitTarget) {
                         NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                     } else if (srvH == targetHeight) {
                         0
                     } else if (srvH > 0) {
-                        10 + kotlin.math.abs(srvH - targetHeight)
+                        val sub480Penalty = if (srvH < NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT &&
+                            targetHeight >= NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT
+                        ) 10_000 else 10
+                        sub480Penalty + kotlin.math.abs(srvH - targetHeight)
                     } else {
                         5000
                     }

@@ -103,6 +103,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'userId', 'vegaMasterEnabled', 'vegaExpandEnabled',
                'enabledStreamingIds', 'enabledDownloadingIds', 'customBaseUrlsJson',
+               'repositoriesJson',
                'preferredNxshaServer', 'preferredAudioLanguage', 'preferredStreamQuality',
                'createdAt', 'updatedAt'
              ]) &&
@@ -114,6 +115,7 @@ service cloud.firestore {
              data.enabledDownloadingIds is list && data.enabledDownloadingIds.size() <= 100 &&
              (data.enabledDownloadingIds.size() == 0 || data.enabledDownloadingIds[0] is string) &&
              data.customBaseUrlsJson is string && data.customBaseUrlsJson.size() <= 8000 &&
+             (!('repositoriesJson' in data) || (data.repositoriesJson is string && data.repositoriesJson.size() <= 8000)) &&
              data.preferredNxshaServer is string && data.preferredNxshaServer.size() <= 100 &&
              data.preferredAudioLanguage is string && data.preferredAudioLanguage.size() <= 20 &&
              data.preferredStreamQuality is string && data.preferredStreamQuality.size() <= 20 &&
@@ -185,6 +187,7 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'vegaMasterEnabled', 'vegaExpandEnabled',
                            'enabledStreamingIds', 'enabledDownloadingIds', 'customBaseUrlsJson',
+                           'repositoriesJson',
                            'preferredNxshaServer', 'preferredAudioLanguage', 'preferredStreamQuality',
                            'updatedAt'
                          ]);

@@ -32,7 +32,7 @@ data class OfflineDownloadEntity(
     val episodeNumber: Int? = null,
     val episodeTitle: String? = null,
     val qualityLabel: String = "480p",
-    val providerName: String = "Vega",
+    val providerName: String = "Provider",
     @ColumnInfo(defaultValue = "vega")
     val providerId: String = "vega",
     @ColumnInfo(defaultValue = "")

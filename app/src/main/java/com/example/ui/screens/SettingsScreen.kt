@@ -505,13 +505,13 @@ fun SettingsScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "Vega",
+                                        text = "Repositories",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
                                         color = if (vegaEffectiveActive) TextPrimary else TextSecondary
                                     )
                                 }
                                 Text(
-                                    text = if (vegaEffectiveActive) "Unified Auto · Stream & DL" else "Off",
+                                    text = if (vegaEffectiveActive) "Vega & CloudStream · Auto" else "Vega & CloudStream · Off",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = if (vegaEffectiveActive) SuccessGreen else TextSecondary,
                                     maxLines = 1
@@ -522,9 +522,9 @@ fun SettingsScreen(
 
                     Text(
                         text = if (vegaEffectiveActive) {
-                            "Unified Auto active: streams prioritize Vega with automatic Nxsha failover. Downloads use Vega only."
+                            "Unified Auto active: streams prioritize your Vega & CloudStream repositories with automatic Nxsha failover. Downloads use your enabled repositories."
                         } else {
-                            "Nxsha handles streaming. Enable Vega anytime for direct streams and offline downloads."
+                            "Nxsha handles streaming. Add & enable Vega or CloudStream repositories anytime for direct streams and offline downloads."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
@@ -573,7 +573,7 @@ fun SettingsScreen(
                                     if (vegaEffectiveActive) {
                                         append("$healthyActiveVegaCount healthy active")
                                     } else {
-                                        append("Vega OFF")
+                                        append("Repositories OFF")
                                     }
                                     if (computedUnavailableCount > 0) {
                                         append(" · $computedUnavailableCount unavailable")
@@ -623,12 +623,12 @@ fun SettingsScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Manage Vega Providers",
+                                    text = "Manage Repositories & Providers",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "Enable, search, filter, or retry unavailable sources",
+                                    text = "Add Vega & CloudStream repos, filter, or retry sources",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary,
                                     maxLines = 1,
@@ -676,7 +676,7 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (vegaEffectiveActive) "Disabled while Vega is active" else nxshaStatusText,
+                                    text = if (vegaEffectiveActive) "Standby while custom repositories are active" else nxshaStatusText,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (vegaEffectiveActive) TextSecondary else LumYellow
                                 )
@@ -944,7 +944,7 @@ fun SettingsScreen(
                                 color = TextPrimary
                             )
                             Text(
-                                text = "Active Vega download workers (1–3 limit)",
+                                text = "Active download workers (1–3 limit)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )

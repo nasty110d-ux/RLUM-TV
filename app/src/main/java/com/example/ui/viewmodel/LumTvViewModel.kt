@@ -48,8 +48,11 @@ import com.example.model.UiState
 import com.example.model.UserPreferences
 import com.example.model.WatchHistoryItem
 import com.example.model.WatchlistItem
+import com.example.vega.SmartContentFilterState
+import com.example.vega.SmartSourceFilter
 import com.example.vega.SmartVegaProviderRecommendation
 import com.example.vega.UnavailableSourceEntry
+import com.example.vega.UserRepositoryConfig
 import com.example.vega.VegaExpandedProviderSection
 import com.example.vega.VegaProviderHealthTracker
 import com.example.vega.VegaProviderRepository
@@ -74,6 +77,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -166,6 +170,23 @@ class LumTvViewModel(
                 started = SharingStarted.WhileSubscribed(5000L),
                 initialValue = emptyList()
             )
+
+    val installedRepositories: StateFlow<List<UserRepositoryConfig>> =
+        (vegaProviderRepository?.installedRepositories ?: flowOf(emptyList()))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyList()
+            )
+
+    private val _isAddingRepository = MutableStateFlow(false)
+    val isAddingRepository: StateFlow<Boolean> = _isAddingRepository.asStateFlow()
+
+    private val _repositoryActionError = MutableStateFlow<String?>(null)
+    val repositoryActionError: StateFlow<String?> = _repositoryActionError.asStateFlow()
+
+    private val _smartFilter = MutableStateFlow(SmartContentFilterState())
+    val smartFilter: StateFlow<SmartContentFilterState> = _smartFilter.asStateFlow()
 
     val vegaRuntimeHealth: StateFlow<Map<String, VegaProviderRuntimeStatus>> =
         (vegaProviderRepository?.runtimeHealth ?: VegaProviderHealthTracker.shared.runtimeHealthFlow)
@@ -451,6 +472,20 @@ class LumTvViewModel(
                 }
         }
 
+        viewModelScope.launch {
+            vegaEffectiveActive
+                .drop(1)
+                .distinctUntilChanged()
+                .collect {
+                    refreshHome(silent = false)
+                    loadFilms(_filmsGenre.value)
+                    loadSeries(_seriesGenre.value)
+                    if (_searchQuery.value.trim().length >= 2) {
+                        performSearch(_searchQuery.value)
+                    }
+                }
+        }
+
         if (libraryRepository.isCloudSynced) {
             syncCloudProviderSettingsOnAuthChanged(true)
         }
@@ -468,7 +503,7 @@ class LumTvViewModel(
                 val repo = vegaProviderRepository ?: return@runCatching
                 val cloud = libraryRepository.loadProviderSettings()
                 val hasLocal = repo.hasAnyConfiguredProviders()
-                if (cloud != null && (!hasLocal || cloud.enabledStreamingIds.isNotEmpty() || cloud.enabledDownloadingIds.isNotEmpty())) {
+                if (cloud != null && (!hasLocal || cloud.enabledStreamingIds.isNotEmpty() || cloud.enabledDownloadingIds.isNotEmpty() || cloud.repositoriesJson.isNotBlank())) {
                     if (!hasLocal) {
                         repo.restoreCloudSnapshot(
                             com.example.vega.CloudVegaSettingsSnapshot(
@@ -476,9 +511,13 @@ class LumTvViewModel(
                                 vegaExpandEnabled = cloud.vegaExpandEnabled,
                                 enabledStreamingIds = cloud.enabledStreamingIds,
                                 enabledDownloadingIds = cloud.enabledDownloadingIds,
-                                customBaseUrlsJson = cloud.customBaseUrlsJson
+                                customBaseUrlsJson = cloud.customBaseUrlsJson,
+                                repositoriesJson = cloud.repositoriesJson
                             )
                         )
+                        if (cloud.repositoriesJson.isNotBlank()) {
+                            runCatching { repo.syncAllRepositories() }
+                        }
                         if (cloud.preferredNxshaServer.isNotBlank()) {
                             preferencesRepository.setPreferredNxshaServer(cloud.preferredNxshaServer)
                         }
@@ -518,6 +557,7 @@ class LumTvViewModel(
                     enabledStreamingIds = snap.enabledStreamingIds,
                     enabledDownloadingIds = snap.enabledDownloadingIds,
                     customBaseUrlsJson = snap.customBaseUrlsJson,
+                    repositoriesJson = snap.repositoriesJson,
                     preferredNxshaServer = prefs.preferredNxshaServer,
                     preferredAudioLanguage = prefs.preferredAudioLanguage,
                     preferredStreamQuality = prefs.preferredStreamQuality
@@ -550,6 +590,38 @@ class LumTvViewModel(
             if (!silent || _homeState.value !is UiState.Success) {
                 _homeState.value = UiState.Loading
             }
+            val isProvidersActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
+            if (isProvidersActive && vegaProviderRepository != null) {
+                val directRows = runCatching {
+                    vegaProviderRepository.loadRealTimeHomeFeedFromProviders(maxProviders = 6)
+                }.getOrDefault(emptyList())
+                if (directRows.isNotEmpty()) {
+                    val allDirect = directRows.flatMap { it.second }
+                    val featuredDirect = allDirect.filter { it.posterUrl.isNotBlank() }.ifEmpty { allDirect }.take(8)
+                    val hindiDirect = allDirect.filter { it.isHindiDubbed }.distinctBy { it.mediaKey }.take(16)
+                    val moviesDirect = allDirect.filter { it.mediaType == MediaType.MOVIE }.distinctBy { it.mediaKey }.take(18)
+                    val seriesDirect = allDirect.filter { it.mediaType == MediaType.SERIES }.distinctBy { it.mediaKey }.take(18)
+                    lastHomeRefreshMs = System.currentTimeMillis()
+                    _homeState.value = UiState.Success(
+                        HomeFeedData(
+                            featured = featuredDirect,
+                            hindiIndianHits = hindiDirect,
+                            trendingNow = allDirect.take(18),
+                            horrorUnexplained = emptyList(),
+                            highAdrenaline = emptyList(),
+                            popularMovies = moviesDirect,
+                            seriesSpotlight = seriesDirect,
+                            recentlyReleased = allDirect.take(16),
+                            newReleaseMovies = moviesDirect.take(12),
+                            newReleaseSeries = seriesDirect.take(12),
+                            providerDirectRows = directRows,
+                            isProviderDirectSynced = true
+                        )
+                    )
+                    return@launch
+                }
+            }
+
             runCatching { catalogRepository.loadHomeFeed() }
                 .onSuccess {
                     lastHomeRefreshMs = System.currentTimeMillis()
@@ -585,6 +657,19 @@ class LumTvViewModel(
     fun loadFilms(genre: String = _filmsGenre.value) {
         viewModelScope.launch {
             _filmsState.value = UiState.Loading
+            val isProvidersActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
+            if (isProvidersActive && vegaProviderRepository != null) {
+                val directFilms = runCatching {
+                    vegaProviderRepository.loadRealTimeCategoryFromProviders(
+                        mediaType = MediaType.MOVIE,
+                        genre = genre.takeUnless { it == "All" }.orEmpty()
+                    )
+                }.getOrDefault(emptyList())
+                if (directFilms.isNotEmpty()) {
+                    _filmsState.value = UiState.Success(directFilms)
+                    return@launch
+                }
+            }
             runCatching { catalogRepository.loadFilms(genre.takeUnless { it == "All" }) }
                 .onSuccess { _filmsState.value = UiState.Success(it) }
                 .onFailure { e ->
@@ -606,6 +691,19 @@ class LumTvViewModel(
     fun loadSeries(genre: String = _seriesGenre.value) {
         viewModelScope.launch {
             _seriesState.value = UiState.Loading
+            val isProvidersActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
+            if (isProvidersActive && vegaProviderRepository != null) {
+                val directSeries = runCatching {
+                    vegaProviderRepository.loadRealTimeCategoryFromProviders(
+                        mediaType = MediaType.SERIES,
+                        genre = genre.takeUnless { it == "All" }.orEmpty()
+                    )
+                }.getOrDefault(emptyList())
+                if (directSeries.isNotEmpty()) {
+                    _seriesState.value = UiState.Success(directSeries)
+                    return@launch
+                }
+            }
             runCatching { catalogRepository.loadSeries(genre.takeUnless { it == "All" }) }
                 .onSuccess { _seriesState.value = UiState.Success(it) }
                 .onFailure { e ->
@@ -677,24 +775,21 @@ class LumTvViewModel(
         }
         _isHintsLoading.value = true
         val isVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
-        val vegaDeferred = if (isVegaActive) {
-            viewModelScope.async {
-                runCatching {
-                    vegaProviderRepository?.searchAcrossEnabledProviders(clean, maxProviders = 4).orEmpty()
-                }.getOrDefault(emptyList())
+        val forceNxshaOnly = _smartFilter.value.source == SmartSourceFilter.NXSHA
+        if (isVegaActive && !forceNxshaOnly) {
+            val vegaItems = runCatching {
+                vegaProviderRepository?.searchAcrossEnabledProviders(clean, maxProviders = 4).orEmpty()
+            }.getOrDefault(emptyList())
+            if (_searchQuery.value.trim().equals(clean, ignoreCase = true)) {
+                _searchHints.value = VegaProviderRepository.deduplicateRealTimeProviderItems(vegaItems, clean).take(6)
             }
-        } else null
+            _isHintsLoading.value = false
+            return
+        }
 
         val catalogHints = runCatching { catalogRepository.fetchSmartHints(clean, limit = 6) }.getOrDefault(emptyList())
-        val vegaItems = vegaDeferred?.await().orEmpty()
-
         if (_searchQuery.value.trim().equals(clean, ignoreCase = true)) {
-            val merged = mergeAndDeduplicateSearchResults(
-                catalogItems = catalogHints,
-                vegaItems = vegaItems,
-                preferRealTimeVegaProviders = isVegaActive
-            )
-            _searchHints.value = merged.take(6)
+            _searchHints.value = catalogHints.take(6)
         }
         _isHintsLoading.value = false
     }
@@ -711,7 +806,8 @@ class LumTvViewModel(
         }
         _searchState.value = UiState.Loading
         val isVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
-        val isExpandOn = isVegaActive && (vegaProviderRepository?.isVegaExpandEnabledOnce() == true)
+        val forceNxshaOnly = _smartFilter.value.source == SmartSourceFilter.NXSHA
+        val isExpandOn = isVegaActive && !forceNxshaOnly && (vegaProviderRepository?.isVegaExpandEnabledOnce() == true)
 
         if (!isExpandOn) {
             _vegaExpandSections.value = emptyList()
@@ -720,122 +816,45 @@ class LumTvViewModel(
             _isVegaExpandSearching.value = true
         }
 
-        val vegaDeferred = if (isVegaActive) {
-            viewModelScope.async {
-                runCatching {
-                    if (isExpandOn) {
-                        val sections = vegaProviderRepository?.searchExpandedByProvider(
-                            query = clean,
-                            onProgress = { progressSections ->
-                                if (_searchQuery.value.trim().equals(clean, ignoreCase = true)) {
-                                    _vegaExpandSections.value = progressSections
-                                }
+        if (isVegaActive && !forceNxshaOnly) {
+            // 100% provider-direct real-time search results (posters & links straight from active Vega/CloudStream providers)
+            val vegaItems = runCatching {
+                if (isExpandOn) {
+                    val sections = vegaProviderRepository?.searchExpandedByProvider(
+                        query = clean,
+                        onProgress = { progressSections ->
+                            if (_searchQuery.value.trim().equals(clean, ignoreCase = true)) {
+                                _vegaExpandSections.value = progressSections
                             }
-                        ).orEmpty()
-                        if (_searchQuery.value.trim().equals(clean, ignoreCase = true)) {
-                            _vegaExpandSections.value = sections
-                            _isVegaExpandSearching.value = false
                         }
-                        VegaProviderRepository.deduplicateRealTimeProviderItems(
-                            items = sections.flatMap { it.items },
-                            targetQuery = clean
-                        )
-                    } else {
-                        vegaProviderRepository?.searchAcrossEnabledProviders(clean).orEmpty()
+                    ).orEmpty()
+                    if (_searchQuery.value.trim().equals(clean, ignoreCase = true)) {
+                        _vegaExpandSections.value = sections
+                        _isVegaExpandSearching.value = false
                     }
-                }.getOrDefault(emptyList())
-            }
-        } else {
-            null
+                    VegaProviderRepository.deduplicateRealTimeProviderItems(
+                        items = sections.flatMap { it.items },
+                        targetQuery = clean
+                    )
+                } else {
+                    vegaProviderRepository?.searchAcrossEnabledProviders(clean).orEmpty()
+                }
+            }.getOrDefault(emptyList())
+            _isVegaExpandSearching.value = false
+            if (!_searchQuery.value.trim().equals(clean, ignoreCase = true)) return
+            val deduped = VegaProviderRepository.deduplicateRealTimeProviderItems(vegaItems, clean)
+            _searchHints.value = deduped.take(6)
+            _searchState.value = UiState.Success(deduped)
+            return
         }
+
         val catalogRes = runCatching { catalogRepository.search(clean) }
         val catalogItems = catalogRes.getOrDefault(emptyList())
-        if (!isVegaActive && catalogItems.isNotEmpty() && _searchQuery.value.trim().equals(clean, ignoreCase = true)) {
-            _searchHints.value = catalogItems.take(6)
-            _searchState.value = UiState.Success(catalogItems)
-        }
-        val vegaItems = vegaDeferred?.await().orEmpty()
         _isVegaExpandSearching.value = false
         if (!_searchQuery.value.trim().equals(clean, ignoreCase = true)) return
 
-        val merged = mergeAndDeduplicateSearchResults(
-            catalogItems = catalogItems,
-            vegaItems = vegaItems,
-            preferRealTimeVegaProviders = isVegaActive
-        )
-        if (merged.isNotEmpty()) {
-            _searchHints.value = merged.take(6)
-            _searchState.value = UiState.Success(merged)
-        } else {
-            _searchState.value = UiState.Success(emptyList())
-        }
-    }
-
-    internal fun mergeAndDeduplicateSearchResults(
-        catalogItems: List<MediaItem>,
-        vegaItems: List<MediaItem>,
-        preferRealTimeVegaProviders: Boolean = true
-    ): List<MediaItem> {
-        if (vegaItems.isEmpty()) return catalogItems
-        if (catalogItems.isEmpty()) return VegaProviderRepository.deduplicateRealTimeProviderItems(vegaItems)
-
-        fun normKey(item: MediaItem): String {
-            val canonical = com.example.core.ContentIdentityMatcher.normalizeCanonicalTitle(item.title)
-                .ifBlank { VegaProviderRepository.canonicalDeduplicationKey(item.title) }
-            val fallback = item.title
-                .replace(Regex("""\[[^\]]*\]"""), " ")
-                .replace(Regex("""\([^\)]*\)"""), " ")
-                .lowercase(java.util.Locale.US)
-                .replace(Regex("[^a-z0-9]+"), "")
-                .trim()
-            return "${item.mediaType.name}|${canonical.ifBlank { fallback }}"
-        }
-
-        val catalogByKey = catalogItems.associateBy { normKey(it) }
-        val seenKeys = HashSet<String>()
-        val result = ArrayList<MediaItem>(catalogItems.size + vegaItems.size)
-
-        if (preferRealTimeVegaProviders) {
-            // Prioritize real-time Vega provider items (carrying provider's own poster, raw title, and direct link)
-            // while enriching missing IMDb/TMDB IDs or releaseYear from any matching catalog record.
-            val dedupedVega = VegaProviderRepository.deduplicateRealTimeProviderItems(vegaItems)
-            for (vItem in dedupedVega) {
-                val key = normKey(vItem)
-                if (seenKeys.add(key)) {
-                    val catalogMatch = catalogByKey[key]
-                    val enrichedVega = if (catalogMatch != null) {
-                        vItem.copy(
-                            imdbId = vItem.imdbId ?: catalogMatch.imdbId,
-                            tmdbId = vItem.tmdbId ?: catalogMatch.tmdbId,
-                            posterUrl = vItem.posterUrl.ifBlank { catalogMatch.posterUrl },
-                            backdropUrl = vItem.backdropUrl.ifBlank { catalogMatch.backdropUrl },
-                            releaseYear = vItem.releaseYear.ifBlank { catalogMatch.releaseYear },
-                            overview = vItem.overview.ifBlank { catalogMatch.overview }
-                        )
-                    } else {
-                        vItem
-                    }
-                    result.add(enrichedVega)
-                }
-            }
-            for (cItem in catalogItems) {
-                if (seenKeys.add(normKey(cItem))) {
-                    result.add(cItem)
-                }
-            }
-        } else {
-            for (item in catalogItems) {
-                if (seenKeys.add(normKey(item))) {
-                    result.add(item)
-                }
-            }
-            for (vItem in vegaItems) {
-                if (seenKeys.add(normKey(vItem))) {
-                    result.add(vItem)
-                }
-            }
-        }
-        return result
+        _searchHints.value = catalogItems.take(6)
+        _searchState.value = UiState.Success(catalogItems)
     }
 
     fun loadDetails(media: MediaItem) {
@@ -1113,7 +1132,7 @@ class LumTvViewModel(
                 _subtitleStatusMessage.value = if (directSubs.isNotEmpty()) {
                     "${directSubs.size} subtitle(s) ready"
                 } else if (isVegaActive) {
-                    "Using Vega built-in subtitles"
+                    "Using provider built-in subtitles"
                 } else {
                     "Using Nxsha built-in subtitles"
                 }
@@ -1545,7 +1564,7 @@ class LumTvViewModel(
                 )
                 onResolved(healthy, unavailable)
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Unable to activate Smart Vega provider")
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Unable to activate smart provider")
                 onResolved(emptyList(), emptyList())
             }
         }
@@ -1647,12 +1666,12 @@ class LumTvViewModel(
                 )
             }.onSuccess { record ->
                 val message = when (record.state) {
-                    DownloadState.FAILED -> record.errorMessage ?: "Download unavailable from Vega sources"
+                    DownloadState.FAILED -> record.errorMessage ?: "Download unavailable from repository sources"
                     DownloadState.COMPLETED -> "Already downloaded (${record.resolution} · ${record.audioLabel})"
                     DownloadState.QUEUED, DownloadState.DOWNLOADING ->
                         "Downloading ${media.title} (${record.resolution} · ${record.audioLabel})"
                     DownloadState.PAUSED -> "Download paused (${record.resolution} · ${record.audioLabel})"
-                    DownloadState.EXTERNAL_LINK -> "Direct download unavailable for this content. Try another Vega provider."
+                    DownloadState.EXTERNAL_LINK -> "Direct download unavailable for this content. Try another Vega or CloudStream provider."
                 }
                 _snackbarEvents.tryEmit(message)
                 refreshDownloadsStorageBytes()
@@ -1772,56 +1791,6 @@ class LumTvViewModel(
         runLiveProviderHealthCheck(silent = silent)
     }
 
-    fun syncAllApiHubs() {
-        viewModelScope.launch {
-            val synced = apiHubManager.syncAllHubs()
-            providerRegistry.reconcileWithSyncedHubs(synced)
-            probeAllConfiguredHubs(silent = true)
-            _snackbarEvents.tryEmit("Nxsha server hubs synced")
-        }
-    }
-
-    fun syncApiHub(hubId: String) {
-        viewModelScope.launch {
-            apiHubManager.syncHub(hubId)
-            providerRegistry.reconcileWithSyncedHubs(apiHubManager.hubs.value)
-        }
-    }
-
-    fun toggleApiHub(hubId: String, enabled: Boolean) {
-        viewModelScope.launch {
-            apiHubManager.setHubEnabled(hubId, enabled)
-            providerRegistry.reconcileWithSyncedHubs(apiHubManager.hubs.value)
-        }
-    }
-
-    fun toggleManagedProvider(providerId: String, enabled: Boolean) {
-        viewModelScope.launch {
-            providerRegistry.setProviderEnabled(providerId, enabled)
-        }
-    }
-
-    fun addCustomHub(name: String, url: String) {
-        viewModelScope.launch {
-            apiHubManager.addCustomHub(name, url)
-                .onSuccess { hub ->
-                    providerRegistry.reconcileWithSyncedHubs(apiHubManager.hubs.value)
-                    _snackbarEvents.tryEmit("Added ${hub.displayName} (${hub.totalProviders} indexed)")
-                }
-                .onFailure { err ->
-                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Invalid API Hub URL")
-                }
-        }
-    }
-
-    fun removeCustomHub(hubId: String) {
-        viewModelScope.launch {
-            apiHubManager.removeCustomHub(hubId)
-            providerRegistry.reconcileWithSyncedHubs(apiHubManager.hubs.value)
-            _snackbarEvents.tryEmit("API Hub removed")
-        }
-    }
-
     private fun refreshActiveDetailsAfterEngineSwitch() {
         providerOrchestrator?.clearSessionCache()
         val activeItem = (_detailsState.value as? UiState.Success)?.data?.item ?: return
@@ -1842,7 +1811,7 @@ class LumTvViewModel(
             vegaProviderRepository?.setVegaMasterEnabled(false)
             scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
-            _snackbarEvents.tryEmit("Nxsha active · Vega disabled")
+            _snackbarEvents.tryEmit("Nxsha active · Custom repositories OFF")
         }
     }
 
@@ -1857,15 +1826,18 @@ class LumTvViewModel(
             refreshActiveDetailsAfterEngineSwitch()
             if (enabled) {
                 viewModelScope.launch {
-                    runCatching { vegaProviderRepository?.syncManifest() }
+                    runCatching { vegaProviderRepository?.syncAllRepositories() }
                     testAllVegaProviders(onlyEnabled = true, skipRecentlyTestedHours = 6, silentStart = true)
                 }
             }
             val nowVegaActive = vegaProviderRepository?.isVegaEffectivelyActiveOnce() == true
-            _snackbarEvents.tryEmit(
-                if (nowVegaActive) "Vega active · Ranking enabled providers..."
-                else "Nxsha active · Vega disabled"
-            )
+            val snackMsg = when {
+                nowVegaActive -> "Repositories active · Ranking enabled providers..."
+                enabled && installedRepositories.value.isEmpty() ->
+                    "Add a Vega or CloudStream repository in Manage Providers first"
+                else -> "Nxsha active · Custom repositories OFF"
+            }
+            _snackbarEvents.tryEmit(snackMsg)
             if (_searchQuery.value.trim().length >= 2) {
                 performSearch(_searchQuery.value)
             }
@@ -1903,7 +1875,7 @@ class LumTvViewModel(
             }
             refreshActiveDetailsAfterEngineSwitch()
             _snackbarEvents.tryEmit(
-                if (enabled) "Expand Search ON · Separate live sections per enabled Vega provider"
+                if (enabled) "Expand Search ON · Separate live sections per enabled provider"
                 else "Expand Search OFF · Unified provider search active"
             )
             if (_searchQuery.value.trim().length >= 2) {
@@ -1979,14 +1951,18 @@ class LumTvViewModel(
 
     fun enableAllVegaProviders() {
         viewModelScope.launch {
+            if (vegaProviders.value.none { !it.manifest.disabled }) {
+                _snackbarEvents.tryEmit("Add a Vega or CloudStream repository first")
+                return@launch
+            }
             vegaProviderRepository?.enableAllCompatibleProviders()
             scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
             viewModelScope.launch {
-                runCatching { vegaProviderRepository?.syncManifest() }
+                runCatching { vegaProviderRepository?.syncAllRepositories() }
                 testAllVegaProviders(onlyEnabled = true, skipRecentlyTestedHours = 6, silentStart = true)
             }
-            _snackbarEvents.tryEmit("All compatible Vega providers ON · Verifying in background...")
+            _snackbarEvents.tryEmit("All compatible providers ON · Verifying in background...")
         }
     }
 
@@ -1995,33 +1971,103 @@ class LumTvViewModel(
             vegaProviderRepository?.disableAllProviders()
             scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
-            _snackbarEvents.tryEmit("All Vega providers OFF · Nxsha active")
+            _snackbarEvents.tryEmit("All providers OFF · Nxsha active")
         }
     }
 
     fun enableRecommendedVegaProviders() {
         viewModelScope.launch {
+            if (vegaProviders.value.none { !it.manifest.disabled }) {
+                _snackbarEvents.tryEmit("Add a Vega or CloudStream repository first")
+                return@launch
+            }
             vegaProviderRepository?.enableRecommendedProviders()
             scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
             viewModelScope.launch {
-                runCatching { vegaProviderRepository?.syncManifest() }
+                runCatching { vegaProviderRepository?.syncAllRepositories() }
                 testAllVegaProviders(onlyEnabled = true, skipRecentlyTestedHours = 6, silentStart = true)
             }
-            _snackbarEvents.tryEmit("Recommended Hindi & Multi-Res providers ON · Verifying...")
+            _snackbarEvents.tryEmit("Recommended providers ON · Verifying...")
         }
     }
 
-    fun enableCastleAndMovieBoxProviders() {
+    fun clearRepositoryActionError() {
+        _repositoryActionError.value = null
+    }
+
+    fun updateSmartFilter(transform: (SmartContentFilterState) -> SmartContentFilterState) {
+        val prevSource = _smartFilter.value.source
+        val updated = transform(_smartFilter.value)
+        _smartFilter.value = updated
+        if (prevSource != updated.source && _searchQuery.value.trim().length >= 2) {
+            viewModelScope.launch { performSearch(_searchQuery.value) }
+        }
+    }
+
+    fun resetSmartFilter() {
+        val prevSource = _smartFilter.value.source
+        _smartFilter.value = SmartContentFilterState()
+        if (prevSource != SmartSourceFilter.ALL && _searchQuery.value.trim().length >= 2) {
+            viewModelScope.launch { performSearch(_searchQuery.value) }
+        }
+    }
+
+    fun addRepository(
+        url: String,
+        customName: String = "",
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val repo = vegaProviderRepository ?: run {
+            onComplete(false, "Repository engine unavailable")
+            return
+        }
         viewModelScope.launch {
-            vegaProviderRepository?.enableCastleAndMovieBoxProviders()
+            if (_isAddingRepository.value) return@launch
+            _isAddingRepository.value = true
+            _repositoryActionError.value = null
+            repo.addRepositoryByUrl(url, customName)
+                .onSuccess { bundle ->
+                    scheduleCloudProviderSettingsSave()
+                    val msg = "Added ${bundle.config.name} (${bundle.config.type.badgeLabel} · ${bundle.providers.size} providers)"
+                    _snackbarEvents.tryEmit(msg)
+                    onComplete(true, msg)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage?.ifBlank { "Unable to import repository" }
+                        ?: "Unable to import repository"
+                    _repositoryActionError.value = msg
+                    _snackbarEvents.tryEmit(msg)
+                    onComplete(false, msg)
+                }
+            _isAddingRepository.value = false
+        }
+    }
+
+    fun syncRepository(repoId: String) {
+        val repo = vegaProviderRepository ?: return
+        viewModelScope.launch {
+            if (_isSyncingVegaManifest.value) return@launch
+            _isSyncingVegaManifest.value = true
+            repo.syncRepository(repoId)
+                .onSuccess { bundle ->
+                    scheduleCloudProviderSettingsSave()
+                    _snackbarEvents.tryEmit("Synced ${bundle.config.name} (${bundle.providers.size} providers)")
+                }
+                .onFailure { err ->
+                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Repository sync failed")
+                }
+            _isSyncingVegaManifest.value = false
+        }
+    }
+
+    fun removeRepository(repoId: String) {
+        val repo = vegaProviderRepository ?: return
+        viewModelScope.launch {
+            repo.removeRepository(repoId)
             scheduleCloudProviderSettingsSave()
             refreshActiveDetailsAfterEngineSwitch()
-            viewModelScope.launch {
-                runCatching { vegaProviderRepository?.syncManifest() }
-                testAllVegaProviders(onlyEnabled = true, skipRecentlyTestedHours = 6, silentStart = true)
-            }
-            _snackbarEvents.tryEmit("Castle TV & MovieBox Web ON · Optimized for streaming & downloading")
+            _snackbarEvents.tryEmit("Repository removed")
         }
     }
 
@@ -2030,15 +2076,20 @@ class LumTvViewModel(
         viewModelScope.launch {
             if (_isSyncingVegaManifest.value) return@launch
             _isSyncingVegaManifest.value = true
-            repo.syncManifest()
-                .onSuccess { entries ->
+            repo.syncAllRepositories()
+                .onSuccess { total ->
                     if (!silent) {
-                        _snackbarEvents.tryEmit("Synced ${entries.size} Vega providers from official manifest")
+                        val msg = if (total > 0) {
+                            "Synced $total providers across installed repositories"
+                        } else {
+                            "No repositories installed yet — tap Add Repo to add Vega or CloudStream"
+                        }
+                        _snackbarEvents.tryEmit(msg)
                     }
                 }
                 .onFailure { err ->
                     if (!silent) {
-                        _snackbarEvents.tryEmit(err.localizedMessage ?: "Vega manifest sync failed (using cached list)")
+                        _snackbarEvents.tryEmit(err.localizedMessage ?: "Repository sync failed")
                     }
                 }
             _isSyncingVegaManifest.value = false
@@ -2071,7 +2122,7 @@ class LumTvViewModel(
             if (_isTestingAllVegaProviders.value) return@launch
             _isTestingAllVegaProviders.value = true
             if (!silentStart) {
-                _snackbarEvents.tryEmit("Checking & ranking Vega providers by speed, Hindi & Multi-Res...")
+                _snackbarEvents.tryEmit("Checking & ranking providers by speed, Hindi & Multi-Res...")
             }
             runCatching {
                 repo.testAllProviders(
@@ -2335,6 +2386,7 @@ class LumTvViewModel(
         val homeFeed = (_homeState.value as? UiState.Success)?.data
         val fromHome = if (homeFeed != null) {
             homeFeed.featured +
+                homeFeed.providerDirectRows.flatMap { it.second } +
                 homeFeed.recentlyReleased +
                 homeFeed.newReleaseMovies +
                 homeFeed.newReleaseSeries +

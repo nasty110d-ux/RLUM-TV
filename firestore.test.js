@@ -274,6 +274,7 @@ function validProviderSettingsPayload(uid, timestamp = new Date(Date.now() - 200
     enabledStreamingIds: ["vega", "hdhub4u"],
     enabledDownloadingIds: ["vega", "hdhub4u"],
     customBaseUrlsJson: "{\"vega\":\"https://vegamovies.rs\"}",
+    repositoriesJson: "[{\"id\":\"repo_vega_1\",\"name\":\"My Vega\",\"url\":\"https://example.com/manifest.json\",\"type\":\"VEGA\"}]",
     preferredNxshaServer: "vidlink",
     preferredAudioLanguage: "hi",
     preferredStreamQuality: "480p",
@@ -282,7 +283,7 @@ function validProviderSettingsPayload(uid, timestamp = new Date(Date.now() - 200
   };
 }
 
-test("Owner can create, read, update, and delete provider_settings; cross-user and unauth blocked", async () => {
+test("Owner can create, read, update, and delete provider_settings including repositoriesJson; cross-user and invalid payloads blocked", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
@@ -305,18 +306,55 @@ test("Owner can create, read, update, and delete provider_settings; cross-user a
   await assertSucceeds(aliceRef.set(validProviderSettingsPayload(ALICE_UID)));
   await assertSucceeds(aliceRef.get());
 
-  // Partial update preserving immutable createdAt & userId
+  // Partial update preserving immutable createdAt & userId, including repositoriesJson
   await assertSucceeds(
     aliceRef.update({
       vegaMasterEnabled: true,
       vegaExpandEnabled: true,
-      enabledStreamingIds: ["vega", "hdhub4u", "4khdhub"],
-      enabledDownloadingIds: ["vega", "hdhub4u", "4khdhub"],
+      enabledStreamingIds: ["vega", "hdhub4u", "cs_ext1"],
+      enabledDownloadingIds: ["vega", "hdhub4u"],
       customBaseUrlsJson: "{\"vega\":\"https://vegamovies.rs\"}",
+      repositoriesJson: "[{\"id\":\"repo_cs_1\",\"name\":\"CS Hub\",\"url\":\"https://example.com/repo.json\",\"type\":\"CLOUDSTREAM\"}]",
       preferredNxshaServer: "vidlink",
       preferredAudioLanguage: "hi",
       preferredStreamQuality: "720p",
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Legacy payload without repositoriesJson remains backward-compatible
+  const legacyPayload = validProviderSettingsPayload(ALICE_UID);
+  delete legacyPayload.repositoriesJson;
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("provider_settings")
+      .doc("legacy")
+      .set(legacyPayload)
+  );
+
+  // Reject oversized repositoriesJson (> 8000 chars)
+  await assertFails(
+    aliceRef.update({
+      repositoriesJson: "x".repeat(8001),
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Reject non-string repositoriesJson
+  await assertFails(
+    aliceRef.update({
+      repositoriesJson: ["not-a-string"],
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Reject unknown/injected field
+  await assertFails(
+    aliceRef.update({
+      injectedAdminFlag: true,
+      updatedAt: new Date(Date.now() - 200),
     })
   );
 

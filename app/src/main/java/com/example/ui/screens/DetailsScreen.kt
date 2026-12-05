@@ -2051,9 +2051,9 @@ private fun MultiResolutionDownloadSheet(
                             )
                             Text(
                                 text = if (activeTab == 0) {
-                                    "$chosenAudioLabel · ${if (vegaActive) "Vega Streaming" else "Nxsha Streaming"}"
+                                    "$chosenAudioLabel · ${if (vegaActive) "Repository Streaming" else "Nxsha Streaming"}"
                                 } else {
-                                    "$chosenAudioLabel · Vega Downloads"
+                                    "$chosenAudioLabel · Repository Downloads"
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = LumYellow
@@ -2127,7 +2127,7 @@ private fun MultiResolutionDownloadSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = if (vegaActive) "Verified Vega Streaming Sources" else "Verified Streaming Sources",
+                        text = if (vegaActive) "Verified Repository Streaming Sources" else "Verified Streaming Sources",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = TextSecondary
                     )
@@ -2685,9 +2685,9 @@ private fun MultiResolutionDownloadSheet(
                             )
                             Text(
                                 text = if (!vegaActive) {
-                                    "Offline downloads require Vega providers. Enable Vega to download (Nxsha will turn off)."
+                                    "Offline downloads use your Vega & CloudStream repositories. Enable repositories to download."
                                 } else {
-                                    "No working download links found for this title right now. Retry an unavailable source or enable another Vega provider."
+                                    "No working download links found for this title right now. Retry an unavailable source or enable another Vega or CloudStream provider."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (!vegaActive) TextPrimary else LumYellow
@@ -2695,7 +2695,7 @@ private fun MultiResolutionDownloadSheet(
                         }
                         if (smartVegaRecommendations.isNotEmpty()) {
                             Text(
-                                text = "Smart Vega Providers (Tap to Enable & Download)",
+                                text = "Smart Download Providers (Tap to Enable)",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = LumYellow
                             )
@@ -2785,7 +2785,7 @@ private fun MultiResolutionDownloadSheet(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Enable Vega for Downloads",
+                                    text = "Enable Repositories for Downloads",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                                 )
                             }

@@ -575,8 +575,9 @@ fun PlayerScreen(
             val webEmbed = baseServers.filter {
                 it.providerType == StreamProviderType.WEB_EMBED
             }
-            // Strict single-engine rule: when Vega is ON, Nxsha WEB_EMBED stays strictly disabled.
-            if (vegaActive) nativeDirect else (nativeDirect + webEmbed)
+            // When Providers are ON, direct Provider (Vega/CloudStream) streams are always prioritized first,
+            // followed by Nxsha WEB_EMBED backup routes (Providers > Nxsha failover).
+            nativeDirect + webEmbed
         }
     }
 
@@ -639,11 +640,12 @@ fun PlayerScreen(
             ?: servers.firstOrNull()
     }
     var autoAudioAttemptedForServer by remember(request, activeServer?.id) { mutableStateOf(false) }
+    var autoAudioServerHops by remember(request, selectedLangCode) { mutableIntStateOf(0) }
     LaunchedEffect(servers, asyncResolvedServers, selectedLangCode, selectedQualityCode, linkRefreshNonce) {
         if (!userManuallySelectedServer) {
             val allHealthy = servers.filter { it.id !in failedServerIds }
             val directHealthy = allHealthy.filter { it.providerType != StreamProviderType.WEB_EMBED }
-            // Keep Direct Vega/Native streams strictly ahead of Nxsha WEB_EMBED when Vega is active
+            // Keep Direct Provider (Vega/CloudStream) streams strictly ahead of Nxsha WEB_EMBED (Providers > Nxsha)
             val candidatePool = directHealthy.ifEmpty { allHealthy }
             if (candidatePool.isNotEmpty()) {
                 val targetHeight = (NxshaResolutionPolicy.parseHeight(selectedQualityCode) ?: 0)
@@ -658,12 +660,15 @@ fun PlayerScreen(
                             originalLanguage = request.media.originalLanguage
                         )
                     }.thenBy { srv ->
-                        // #2 Priority: Preferred Resolution (480p -> 720p -> 1080p -> higher in Auto)
+                        // #2 Priority: Preferred Resolution (480p or higher always preferred over <480p)
                         if (isAutoQualityMode) {
                             NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                         } else {
                             val h = (NxshaResolutionPolicy.parseHeight(srv.resolutionLabel) ?: 0).takeIf { it > 0 } ?: 480
-                            kotlin.math.abs(h - targetHeight)
+                            val sub480Penalty = if (h < NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT &&
+                                targetHeight >= NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT
+                            ) 10_000 else 0
+                            sub480Penalty + kotlin.math.abs(h - targetHeight)
                         }
                     }
                 )
@@ -902,13 +907,19 @@ fun PlayerScreen(
             }.thenBy { srv ->
                 if (srv.upstreamGroup !in failedGroups) 0 else 1
             }.thenBy { srv ->
-                // #2 Priority: Preferred Resolution
+                // #2 Priority: Preferred Resolution (480p or higher always preferred over <480p)
                 if (isAutoQualityMode) {
                     NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
                 } else {
                     val h = NxshaResolutionPolicy.parseHeight(srv.resolutionLabel) ?: 0
-                    if (h > 0) kotlin.math.abs(h - targetHeight)
-                    else NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
+                    if (h > 0) {
+                        val sub480Penalty = if (h < NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT &&
+                            targetHeight >= NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT
+                        ) 10_000 else 0
+                        sub480Penalty + kotlin.math.abs(h - targetHeight)
+                    } else {
+                        NetworkQualityAdvisor.resolutionLadderRank(srv.resolutionLabel)
+                    }
                 }
             }
         )
@@ -997,7 +1008,7 @@ fun PlayerScreen(
                     playbackError = null
                     isBuffering = true
                     autoSwitchNotice = if (vegaActive) {
-                        "Vega unavailable · Switched to Nxsha backup"
+                        "Repository stream unavailable · Switched to Nxsha backup"
                     } else {
                         "Connecting backup stream..."
                     }
@@ -1792,13 +1803,14 @@ fun PlayerScreen(
         }
     }
 
-    // Smart Failover Watchdog: gives slow mobile connections 24s to connect and NEVER interrupts playing streams
+    // Smart Failover Watchdog: switches to next mirror if an embed or stream fails to start playing
     LaunchedEffect(activeServer?.id, isEmbedMode, isBuffering, embedVideoDetected, playbackError, embedReloadNonce, asyncResolutionCompleted) {
         val srv = activeServer
         val waitingForPlay = isBuffering || (isEmbedMode && !embedVideoDetected)
         if (srv != null && asyncResolutionCompleted && waitingForPlay && playbackError == null) {
             val posBeforeWait = currentPositionMs
-            delay(24_000L)
+            val waitTimeoutMs = if (isEmbedMode) 15_000L else 22_000L
+            delay(waitTimeoutMs)
             val exoActuallyPlaying = !isEmbedMode && !isDisposed && runCatching { exoPlayer.isPlaying }.getOrDefault(false)
             val stillWaiting = (isBuffering || (isEmbedMode && !embedVideoDetected)) &&
                 !exoActuallyPlaying &&
@@ -2164,30 +2176,62 @@ fun PlayerScreen(
                         it.languageCode.equals(NxshaAudioPolicy.CODE_HINDI, ignoreCase = true) ||
                             NxshaAudioPolicy.normalizeCode(it.languageLabel) == NxshaAudioPolicy.CODE_HINDI
                     }
+                    val streamHasEnglishTrack = concreteAudioTracks.any {
+                        it.languageCode.equals(NxshaAudioPolicy.CODE_ENG, ignoreCase = true) ||
+                            NxshaAudioPolicy.normalizeCode(it.languageLabel) == NxshaAudioPolicy.CODE_ENG
+                    }
+                    val normalizedPrefAudio = NxshaAudioPolicy.normalizeCode(selectedLangCode)
+                    val actualStreamAudioRank = when (normalizedPrefAudio) {
+                        NxshaAudioPolicy.CODE_ENG -> when {
+                            streamHasEnglishTrack -> 0
+                            streamHasHindiTrack -> 1
+                            else -> 2
+                        }
+                        NxshaAudioPolicy.CODE_DEFAULT -> 0
+                        else -> when {
+                            streamHasHindiTrack -> 0
+                            streamHasEnglishTrack -> 1
+                            else -> 2
+                        }
+                    }
                     if (autoAudioSelectionEnabled &&
                         !manualAudioSelected &&
                         !userManuallySelectedServer &&
-                        selectedLangCode == NxshaAudioPolicy.CODE_HINDI &&
+                        actualStreamAudioRank > 0 &&
                         concreteAudioTracks.isNotEmpty() &&
-                        !streamHasHindiTrack &&
                         currentSrv != null &&
                         !currentSrv.streamUrl.startsWith("file://")
                     ) {
-                        val betterHindiServer = servers.firstOrNull { candidate ->
-                            candidate.id != currentSrv.id &&
-                                candidate.id !in failedServerIds &&
+                        val remainingPool = servers.filter { candidate ->
+                            candidate.id != currentSrv.id && candidate.id !in failedServerIds
+                        }
+                        val preferredDirectPool = remainingPool.filter {
+                            it.providerType != StreamProviderType.WEB_EMBED
+                        }.ifEmpty { remainingPool }
+                        val betterAudioServer = preferredDirectPool
+                            .filter { candidate ->
                                 StreamDiagnosticsService.resolveServerAudioRank(
                                     server = candidate,
-                                    preferredAudioLang = NxshaAudioPolicy.CODE_HINDI,
+                                    preferredAudioLang = selectedLangCode,
                                     originalLanguage = request.media.originalLanguage
-                                ) == 0
-                        }
-                        if (betterHindiServer != null) {
+                                ) < actualStreamAudioRank
+                            }
+                            .minByOrNull { candidate ->
+                                StreamDiagnosticsService.resolveServerAudioRank(
+                                    server = candidate,
+                                    preferredAudioLang = selectedLangCode,
+                                    originalLanguage = request.media.originalLanguage
+                                )
+                            }
+                        if (betterAudioServer != null) {
                             failedServerIds = failedServerIds + currentSrv.id
                             capturedNativeStream = null
                             isBuffering = true
-                            activeServerId = betterHindiServer.id
-                            autoSwitchNotice = "Switching to ${betterHindiServer.name} (Hindi)..."
+                            activeServerId = betterAudioServer.id
+                            val targetBadge = betterAudioServer.audioPriorityLabel.ifBlank {
+                                playbackProvider.resolveAudioPriorityLabel(selectedLangCode)
+                            }
+                            autoSwitchNotice = "Switching to ${betterAudioServer.name} ($targetBadge)..."
                             return
                         }
                     }
@@ -2462,20 +2506,28 @@ fun PlayerScreen(
                         if (sortedHeights.isNotEmpty()) {
                             embedDetectedHeights = sortedHeights
                         }
+                        val bestPreferredHeight = NxshaResolutionPolicy.selectBestHeight(
+                            availableHeights = sortedHeights,
+                            preferredCode = selectedQualityCode ?: effectiveResolutionCode
+                        )
                         val chosenHeight = if (!isAutoQualityMode && qualityPresetMode == "manual") {
-                            val bestHeight = NxshaResolutionPolicy.selectBestHeight(
-                                availableHeights = sortedHeights,
-                                preferredCode = selectedQualityCode ?: effectiveResolutionCode
-                            )
-                            if (bestHeight != null && bestHeight > 0 && bestHeight != activeH) {
-                                embedCommandInvoker?.invoke("quality_height:$bestHeight")
-                                bestHeight
+                            if (bestPreferredHeight != null && bestPreferredHeight > 0 && bestPreferredHeight != activeH) {
+                                embedCommandInvoker?.invoke("quality_height:$bestPreferredHeight")
+                                bestPreferredHeight
                             } else {
-                                activeH.takeIf { it > 0 } ?: (bestHeight ?: 0)
+                                activeH.takeIf { it > 0 } ?: (bestPreferredHeight ?: 0)
                             }
                         } else {
-                            // Auto mode: let HLS.js / JWPlayer ABR switch seamlessly 480p -> 720p -> 1080p -> higher
-                            activeH.takeIf { it > 0 } ?: 0
+                            // Auto mode: enforce 480p or higher whenever any 480p+ level exists
+                            if (activeH in 1 until NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT &&
+                                bestPreferredHeight != null &&
+                                bestPreferredHeight >= NxshaResolutionPolicy.MIN_PREFERRED_HEIGHT
+                            ) {
+                                embedCommandInvoker?.invoke("auto_quality_height:$bestPreferredHeight")
+                                bestPreferredHeight
+                            } else {
+                                activeH.takeIf { it > 0 } ?: (bestPreferredHeight ?: 0)
+                            }
                         }
                         embedActiveQualityHeight = chosenHeight
                         if (chosenHeight > 0) {
@@ -2503,15 +2555,66 @@ fun PlayerScreen(
                         }
                         embedActiveAudioIndex = activeIdx
                         // Automatically switch to Hindi -> English -> Original Source Language
-                        if (autoAudioSelectionEnabled && !manualAudioSelected && !autoAudioAttemptedForServer && cleanTracks.isNotEmpty()) {
+                        if (autoAudioSelectionEnabled && !manualAudioSelected && cleanTracks.isNotEmpty()) {
                             val targetIdx = NxshaAudioPolicy.findPreferredAudioTrackIndex(
                                 detectedAudioTracks = cleanTracks,
                                 preferredLangCode = selectedLangCode,
                                 originalLangCode = request.media.originalLanguage
                             )
-                            if (targetIdx != null && targetIdx != activeIdx) {
+                            if (targetIdx != null && targetIdx != activeIdx && !autoAudioAttemptedForServer) {
                                 autoAudioAttemptedForServer = true
-                                embedCommandInvoker?.invoke("audio_index:$targetIdx")
+                                embedCommandInvoker?.invoke("auto_audio_index:$targetIdx")
+                            }
+                            // If current Nxsha mirror lacks preferred audio (e.g. Hindi) and another multi-lang
+                            // Nxsha mirror is untried, automatically switch up to 2 times to find preferred audio.
+                            val normPref = NxshaAudioPolicy.normalizeCode(selectedLangCode)
+                            val hasHindiTrack = cleanTracks.any { (_, lbl) ->
+                                NxshaAudioPolicy.normalizeCode(lbl) == NxshaAudioPolicy.CODE_HINDI
+                            }
+                            val hasEngTrack = cleanTracks.any { (_, lbl) ->
+                                NxshaAudioPolicy.normalizeCode(lbl) == NxshaAudioPolicy.CODE_ENG
+                            }
+                            val currentEmbedAudioRank = when (normPref) {
+                                NxshaAudioPolicy.CODE_ENG -> when {
+                                    hasEngTrack -> 0
+                                    hasHindiTrack -> 1
+                                    else -> 2
+                                }
+                                NxshaAudioPolicy.CODE_DEFAULT -> 0
+                                else -> when {
+                                    hasHindiTrack -> 0
+                                    hasEngTrack -> 1
+                                    else -> 2
+                                }
+                            }
+                            val currentSrv = activeServer
+                            if (!userManuallySelectedServer &&
+                                autoProviderFallback &&
+                                currentEmbedAudioRank > 0 &&
+                                autoAudioServerHops < 2 &&
+                                currentSrv != null
+                            ) {
+                                val betterMirror = servers.firstOrNull { cand ->
+                                    cand.id != currentSrv.id &&
+                                        cand.id !in failedServerIds &&
+                                        StreamDiagnosticsService.resolveServerAudioRank(
+                                            server = cand,
+                                            preferredAudioLang = selectedLangCode,
+                                            originalLanguage = request.media.originalLanguage
+                                        ) < currentEmbedAudioRank &&
+                                        (cand.isPrimaryMirror ||
+                                            cand.name.contains("Multi-Lang", ignoreCase = true) ||
+                                            cand.name.contains("Hindi", ignoreCase = true) ||
+                                            cand.id == "nxsha_en_fallback")
+                                }
+                                if (betterMirror != null) {
+                                    autoAudioServerHops++
+                                    failedServerIds = failedServerIds + currentSrv.id
+                                    isBuffering = true
+                                    activeServerId = betterMirror.id
+                                    autoSwitchNotice = "Switching to ${betterMirror.name}..."
+                                    return@EmbedStreamWebView
+                                }
                             }
                         }
                         val activeLbl = cleanTracks.firstOrNull { it.first == activeIdx }?.second
@@ -4729,26 +4832,31 @@ internal fun buildDataSaverHindiParameters(
         }
         cleanRes.contains("480") -> {
             builder
+                .setMinVideoSize(640, 460)
                 .setMaxVideoSize(854, 480)
                 .setMaxVideoBitrate(1_800_000)
         }
         cleanRes.contains("720") -> {
             builder
+                .setMinVideoSize(640, 460)
                 .setMaxVideoSize(1280, 720)
                 .setMaxVideoBitrate(3_800_000)
         }
         cleanRes.contains("1080") -> {
             builder
+                .setMinVideoSize(640, 460)
                 .setMaxVideoSize(1920, 1080)
                 .setMaxVideoBitrate(8_500_000)
         }
         cleanRes.contains("1440") || cleanRes.contains("2k") -> {
             builder
+                .setMinVideoSize(640, 460)
                 .setMaxVideoSize(2560, 1440)
                 .setMaxVideoBitrate(14_000_000)
         }
         cleanRes.contains("2160") || cleanRes.contains("4k") -> {
             builder
+                .setMinVideoSize(640, 460)
                 .setMaxVideoSize(3840, 2160)
                 .setMaxVideoBitrate(Int.MAX_VALUE)
         }
@@ -5931,9 +6039,10 @@ private fun EmbedStreamWebView(
                           if (isFinite(spd) && spd >= 0.25 && spd <= 4.0) {
                             v.playbackRate = spd;
                           }
-                        } else if (cmd.indexOf('audio_index:') === 0) {
-                          window.__lumManualAudio = true;
-                          var targetIdx = parseInt(cmd.substring(12), 10);
+                        } else if (cmd.indexOf('audio_index:') === 0 || cmd.indexOf('auto_audio_index:') === 0) {
+                          if (cmd.indexOf('audio_index:') === 0) window.__lumManualAudio = true;
+                          var aPrefixLen = cmd.indexOf('auto_audio_index:') === 0 ? 17 : 12;
+                          var targetIdx = parseInt(cmd.substring(aPrefixLen), 10);
                           if (!isNaN(targetIdx) && targetIdx >= 0 && v.audioTracks && targetIdx < v.audioTracks.length) {
                             for (var k = 0; k < v.audioTracks.length; k++) {
                               v.audioTracks[k].enabled = (k === targetIdx);
@@ -5961,9 +6070,10 @@ private fun EmbedStreamWebView(
                         }
                       } catch(e) {}
                     }
-                    if (cmd.indexOf('audio_index:') === 0 || cmd.indexOf('audio:') === 0) {
-                      window.__lumManualAudio = true;
-                      var idxArg = cmd.indexOf('audio_index:') === 0 ? parseInt(cmd.substring(12), 10) : -1;
+                    if (cmd.indexOf('audio_index:') === 0 || cmd.indexOf('auto_audio_index:') === 0 || cmd.indexOf('audio:') === 0) {
+                      if (cmd.indexOf('auto_audio_index:') !== 0) window.__lumManualAudio = true;
+                      var idxPrefixLen = cmd.indexOf('auto_audio_index:') === 0 ? 17 : 12;
+                      var idxArg = (cmd.indexOf('audio_index:') === 0 || cmd.indexOf('auto_audio_index:') === 0) ? parseInt(cmd.substring(idxPrefixLen), 10) : -1;
                       var langArg = cmd.indexOf('audio:') === 0 ? cmd.substring(6).toLowerCase() : '';
                       try {
                         if (win && typeof win.jwplayer === 'function') {
@@ -6060,19 +6170,25 @@ private fun EmbedStreamWebView(
                         }
                       } catch(e) {}
                     }
-                    if (cmd.indexOf('quality:') === 0 || cmd.indexOf('quality_height:') === 0) {
-                      window.__lumManualQuality = true;
-                      var qTarget = parseInt(cmd.replace(/[^0-9]/g, ''), 10) || 0;
+                    if (cmd.indexOf('quality:') === 0 || cmd.indexOf('quality_height:') === 0 || cmd.indexOf('auto_quality_height:') === 0) {
+                      if (cmd.indexOf('auto_quality_height:') !== 0) window.__lumManualQuality = true;
+                      var qTarget = parseInt(cmd.replace(/[^0-9]/g, ''), 10) || 480;
                       if (qTarget > 0) {
+                        var rankH = function(h, t) {
+                          if (h <= 0) return 999999;
+                          if (h >= 480 || t < 480) return Math.abs(h - t);
+                          return 10000 + (480 - h);
+                        };
                         try {
                           if (win && typeof win.jwplayer === 'function') {
                             var jwq = win.jwplayer();
                             if (jwq && jwq.getQualityLevels && jwq.setCurrentQuality) {
                               var qList = jwq.getQualityLevels();
-                              var qBest = -1, qDiff = 99999;
+                              var qBest = -1, qDiff = 999999;
                               for (var qi = 0; qi < qList.length; qi++) {
                                 var qh = parseInt(qList[qi].height || (qList[qi].label || '').replace(/[^0-9]/g, ''), 10) || 0;
-                                if (qh > 0 && Math.abs(qh - qTarget) < qDiff) { qDiff = Math.abs(qh - qTarget); qBest = qi; }
+                                var qr = rankH(qh, qTarget);
+                                if (qh > 0 && qr < qDiff) { qDiff = qr; qBest = qi; }
                               }
                               if (qBest >= 0) jwq.setCurrentQuality(qBest);
                             }
@@ -6088,12 +6204,13 @@ private fun EmbedStreamWebView(
                           for (var hQIdx = 0; hQIdx < hlsQList.length; hQIdx++) {
                             var hInst = hlsQList[hQIdx];
                             if (hInst && hInst.levels && hInst.levels.length > 0) {
-                              var lBest = -1, lDiff = 99999, lHeights = [];
+                              var lBest = -1, lDiff = 999999, lHeights = [];
                               for (var li = 0; li < hInst.levels.length; li++) {
                                 var lh = hInst.levels[li].height || 0;
                                 if (lh > 0) {
                                   lHeights.push(lh);
-                                  if (Math.abs(lh - qTarget) < lDiff) { lDiff = Math.abs(lh - qTarget); lBest = li; }
+                                  var lr = rankH(lh, qTarget);
+                                  if (lr < lDiff) { lDiff = lr; lBest = li; }
                                 }
                               }
                               if (lBest >= 0) {
@@ -6115,10 +6232,11 @@ private fun EmbedStreamWebView(
                             for (var vq = 0; vq < vjsQs.length; vq++) {
                               var qLevelsVjs = vjsQs[vq].qualityLevels && vjsQs[vq].qualityLevels();
                               if (qLevelsVjs && qLevelsVjs.length > 0) {
-                                var bestVjs = -1, diffVjs = 99999;
+                                var bestVjs = -1, diffVjs = 999999;
                                 for (var vi = 0; vi < qLevelsVjs.length; vi++) {
                                   var vh2 = qLevelsVjs[vi].height || 0;
-                                  if (vh2 > 0 && Math.abs(vh2 - qTarget) < diffVjs) { diffVjs = Math.abs(vh2 - qTarget); bestVjs = vi; }
+                                  var vr = rankH(vh2, qTarget);
+                                  if (vh2 > 0 && vr < diffVjs) { diffVjs = vr; bestVjs = vi; }
                                 }
                                 if (bestVjs >= 0) {
                                   for (var vi2 = 0; vi2 < qLevelsVjs.length; vi2++) qLevelsVjs[vi2].enabled = (vi2 === bestVjs);
@@ -6461,14 +6579,9 @@ private fun EmbedStreamWebView(
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 if (isDestroyed.get()) return
-                                val finishedUrl = url.orEmpty().lowercase()
-                                val isTrustedEmbedHost = finishedUrl.contains("nxsha.space")
                                 post {
                                     if (!isDestroyed.get()) {
                                         latestOnLoadingChanged(false)
-                                        if (isTrustedEmbedHost) {
-                                            latestOnVideoDetected()
-                                        }
                                     }
                                 }
                                 val resumeSec = latestResumeSeconds
@@ -6491,10 +6604,23 @@ private fun EmbedStreamWebView(
                                           var autoQualityMode = $autoQualityJs;
                                           var targetHeight = $targetHeightJs;
 
+                                          function rankHeight480Plus(h, t) {
+                                            var effT = (t && t >= 480) ? t : 480;
+                                            if (h <= 0) return 999999;
+                                            if (h >= 480 || effT < 480) return Math.abs(h - effT);
+                                            return 10000 + (480 - h);
+                                          }
+
                                           function checkSoftError(doc) {
                                             if (!doc || softErrorReported) return false;
                                             try {
-                                              if (doc.querySelectorAll('video').length > 0) return false;
+                                              var vids = doc.querySelectorAll('video');
+                                              for (var vi = 0; vi < vids.length; vi++) {
+                                                var ve = vids[vi];
+                                                if (ve && (ve.readyState >= 1 || ve.currentTime > 0 || ve.videoWidth > 0)) {
+                                                  return false;
+                                                }
+                                              }
                                               var txt = (doc.body && doc.body.innerText ? doc.body.innerText : '').toLowerCase();
                                               var phrases = [
                                                 "couldn't find this content",
@@ -6507,8 +6633,18 @@ private fun EmbedStreamWebView(
                                                 "check back another time",
                                                 "this media is unavailable",
                                                 "no sources found",
+                                                "no stream found",
+                                                "stream unavailable",
+                                                "source unavailable",
+                                                "failed to load",
+                                                "unable to load",
+                                                "server error",
+                                                "playback error",
+                                                "try another server",
                                                 "error 404",
                                                 "404 not found",
+                                                "502 bad gateway",
+                                                "504 gateway",
                                                 "sorry, you have been blocked",
                                                 "you have been blocked",
                                                 "unable to access",
@@ -6554,6 +6690,12 @@ private fun EmbedStreamWebView(
                                               cascade = ['en', 'hi'];
                                             } else if (pref === 'default' || pref === 'orig' || pref === 'original') {
                                               if (originalLang) cascade.push(originalLang);
+                                              for (var ot = 0; ot < tracks.length; ot++) {
+                                                var oHay = ((tracks[ot].language || tracks[ot].lang || '') + ' ' + (tracks[ot].label || tracks[ot].name || '')).toLowerCase();
+                                                if (!isSubtitleLike(oHay) && !matchesLangToken(oHay, 'hi') && !matchesLangToken(oHay, 'en')) {
+                                                  return ot;
+                                                }
+                                              }
                                               cascade.push('hi');
                                               cascade.push('en');
                                             } else if (pref && pref !== 'hi') {
@@ -6598,6 +6740,17 @@ private fun EmbedStreamWebView(
                                               if (win && typeof win.jwplayer === 'function') {
                                                 var jw = win.jwplayer();
                                                 if (jw) {
+                                                  if (jw.on && !jw.__lumErrBound) {
+                                                    jw.__lumErrBound = true;
+                                                    var onJwErr = function() {
+                                                      if (!softErrorReported && window.LumTvBridge) {
+                                                        softErrorReported = true;
+                                                        window.LumTvBridge.onMediaError('Stream source error · Auto-switching server...');
+                                                      }
+                                                    };
+                                                    jw.on('error', onJwErr);
+                                                    jw.on('setupError', onJwErr);
+                                                  }
                                                   if (jw.setMute) jw.setMute(false);
                                                   if (jw.setVolume && (!jw.getVolume || jw.getVolume() === 0)) jw.setVolume(100);
                                                   if (jw.getAudioTracks) {
@@ -6614,8 +6767,12 @@ private fun EmbedStreamWebView(
                                                   if (jw.getQualityLevels) {
                                                     var qLevels = jw.getQualityLevels();
                                                     if (qLevels && qLevels.length > 0) {
+                                                      if (window.LumTvBridge) {
+                                                        try { window.LumTvBridge.onVideoDetected(); } catch(e) {}
+                                                      }
                                                       var heightsArr = [];
-                                                      var bestQ = -1, bestDiff = 99999;
+                                                      var bestQ = -1, bestDiff = 999999;
+                                                      var start480Q = -1, start480QDiff = 999999;
                                                       var autoIdx = -1;
                                                       for (var q = 0; q < qLevels.length; q++) {
                                                         var lblQ = (qLevels[q].label || '').toLowerCase();
@@ -6623,21 +6780,30 @@ private fun EmbedStreamWebView(
                                                         var h = parseInt(qLevels[q].height || (qLevels[q].label || '').replace(/[^0-9]/g, ''), 10) || 0;
                                                         if (h > 0) {
                                                           heightsArr.push(h);
-                                                          if (Math.abs(h - targetHeight) < bestDiff) { bestDiff = Math.abs(h - targetHeight); bestQ = q; }
-                                                        }
-                                                      }
-                                                      if (!window.__lumManualQuality && jw.setCurrentQuality) {
-                                                        if (autoQualityMode) {
-                                                          if (autoIdx >= 0 && !jw.__lumAutoApplied) {
-                                                            jw.__lumAutoApplied = true;
-                                                            jw.setCurrentQuality(autoIdx);
-                                                          }
-                                                        } else if (bestQ >= 0 && jw.getCurrentQuality() !== bestQ) {
-                                                          jw.setCurrentQuality(bestQ);
+                                                          var qRank = rankHeight480Plus(h, targetHeight);
+                                                          if (qRank < bestDiff) { bestDiff = qRank; bestQ = q; }
+                                                          var q480Rank = rankHeight480Plus(h, 480);
+                                                          if (q480Rank < start480QDiff) { start480QDiff = q480Rank; start480Q = q; }
                                                         }
                                                       }
                                                       var curQ = jw.getCurrentQuality ? jw.getCurrentQuality() : -1;
                                                       var curH = (curQ >= 0 && curQ < qLevels.length) ? (parseInt(qLevels[curQ].height || (qLevels[curQ].label || '').replace(/[^0-9]/g, ''), 10) || 0) : 0;
+                                                      if (!window.__lumManualQuality && jw.setCurrentQuality) {
+                                                        if (autoQualityMode) {
+                                                          if (curH > 0 && curH < 480 && start480Q >= 0) {
+                                                            jw.setCurrentQuality(start480Q);
+                                                            curQ = start480Q;
+                                                            curH = parseInt(qLevels[curQ].height || (qLevels[curQ].label || '').replace(/[^0-9]/g, ''), 10) || 480;
+                                                          } else if (autoIdx >= 0 && !jw.__lumAutoApplied) {
+                                                            jw.__lumAutoApplied = true;
+                                                            jw.setCurrentQuality(autoIdx);
+                                                          }
+                                                        } else if (bestQ >= 0 && curQ !== bestQ) {
+                                                          jw.setCurrentQuality(bestQ);
+                                                          curQ = bestQ;
+                                                          curH = parseInt(qLevels[curQ].height || (qLevels[curQ].label || '').replace(/[^0-9]/g, ''), 10) || 0;
+                                                        }
+                                                      }
                                                       var curKbps = (curQ >= 0 && curQ < qLevels.length && qLevels[curQ].bitrate) ? Math.floor(qLevels[curQ].bitrate / 1000) : 0;
                                                       if (window.LumTvBridge && heightsArr.length > 0) {
                                                         window.LumTvBridge.onDetectedQualityLevels(heightsArr.join(','), curH, curKbps);
@@ -6657,6 +6823,21 @@ private fun EmbedStreamWebView(
                                               for (var hi = 0; hi < allHls.length; hi++) {
                                                 var hlsInst = allHls[hi];
                                                 if (!hlsInst) continue;
+                                                if (hlsInst.on && !hlsInst.__lumErrBound) {
+                                                  hlsInst.__lumErrBound = true;
+                                                  hlsInst.on('hlsError', function(evName, data) {
+                                                    if (data && data.fatal) {
+                                                      if (data.type === 'mediaError' && !hlsInst.__lumRecoveredMedia && hlsInst.recoverMediaError) {
+                                                        hlsInst.__lumRecoveredMedia = true;
+                                                        try { hlsInst.recoverMediaError(); return; } catch(e) {}
+                                                      }
+                                                      if (!softErrorReported && window.LumTvBridge) {
+                                                        softErrorReported = true;
+                                                        window.LumTvBridge.onMediaError('HLS stream error · Auto-switching server...');
+                                                      }
+                                                    }
+                                                  });
+                                                }
                                                 if (hlsInst.audioTracks && hlsInst.audioTracks.length > 0) {
                                                   if (autoSelectAudio && !window.__lumManualAudio) {
                                                     var bestHlsA = pickAudioFromList(hlsInst.audioTracks, preferredLang);
@@ -6665,18 +6846,24 @@ private fun EmbedStreamWebView(
                                                   emitAudioTrackPayload(hlsInst.audioTracks, hlsInst.audioTrack);
                                                 }
                                                 if (hlsInst.levels && hlsInst.levels.length > 0) {
+                                                  if (window.LumTvBridge) {
+                                                    try { window.LumTvBridge.onVideoDetected(); } catch(e) {}
+                                                  }
                                                   var hArr = [];
-                                                  var bestL = -1, bestLDiff = 99999;
-                                                  var start480L = -1, start480Rank = 99999;
+                                                  var bestL = -1, bestLDiff = 999999;
+                                                  var start480L = -1, start480Rank = 999999;
                                                   for (var l = 0; l < hlsInst.levels.length; l++) {
                                                     var lh = hlsInst.levels[l].height || 0;
                                                     if (lh > 0) {
                                                       hArr.push(lh);
-                                                      if (Math.abs(lh - targetHeight) < bestLDiff) { bestLDiff = Math.abs(lh - targetHeight); bestL = l; }
-                                                      var rRank = lh >= 480 ? (lh - 480) : (10000 + (480 - lh));
+                                                      var lRank = rankHeight480Plus(lh, targetHeight);
+                                                      if (lRank < bestLDiff) { bestLDiff = lRank; bestL = l; }
+                                                      var rRank = rankHeight480Plus(lh, 480);
                                                       if (rRank < start480Rank) { start480Rank = rRank; start480L = l; }
                                                     }
                                                   }
+                                                  var activeLvl = hlsInst.currentLevel >= 0 ? hlsInst.currentLevel : hlsInst.loadLevel;
+                                                  var activeH = (activeLvl >= 0 && activeLvl < hlsInst.levels.length) ? (hlsInst.levels[activeLvl].height || 0) : 0;
                                                   if (!window.__lumManualQuality) {
                                                     if (autoQualityMode) {
                                                       if (!hlsInst.__lumAutoInit) {
@@ -6685,14 +6872,19 @@ private fun EmbedStreamWebView(
                                                         if (start480L >= 0) hlsInst.startLevel = start480L;
                                                         hlsInst.currentLevel = -1;
                                                         hlsInst.nextLevel = -1;
+                                                      } else if (activeH > 0 && activeH < 480 && start480L >= 0 && hlsInst.levels[start480L].height >= 480) {
+                                                        hlsInst.nextLevel = start480L;
+                                                        hlsInst.currentLevel = start480L;
+                                                        activeLvl = start480L;
+                                                        activeH = hlsInst.levels[start480L].height || 480;
                                                       }
                                                     } else if (bestL >= 0 && hlsInst.currentLevel !== bestL && targetHeight > 0) {
                                                       hlsInst.currentLevel = bestL;
                                                       hlsInst.nextLevel = bestL;
+                                                      activeLvl = bestL;
+                                                      activeH = hlsInst.levels[bestL].height || 0;
                                                     }
                                                   }
-                                                  var activeLvl = hlsInst.currentLevel >= 0 ? hlsInst.currentLevel : hlsInst.loadLevel;
-                                                  var activeH = (activeLvl >= 0 && activeLvl < hlsInst.levels.length) ? (hlsInst.levels[activeLvl].height || 0) : 0;
                                                   var activeKbps = (activeLvl >= 0 && activeLvl < hlsInst.levels.length && hlsInst.levels[activeLvl].bitrate) ? Math.floor(hlsInst.levels[activeLvl].bitrate / 1000) : 0;
                                                   if (window.LumTvBridge && hArr.length > 0) {
                                                     window.LumTvBridge.onDetectedQualityLevels(hArr.join(','), activeH, activeKbps);
@@ -6722,11 +6914,29 @@ private fun EmbedStreamWebView(
                                                   if (vpQ && vpQ.length > 0) {
                                                     var vHeights = [];
                                                     var vSelH = 0;
+                                                    var has480PlusVjs = false;
+                                                    var bestVjsIdx = -1, bestVjsRank = 999999;
                                                     for (var vqi = 0; vqi < vpQ.length; vqi++) {
                                                       var vh = vpQ[vqi].height || 0;
                                                       if (vh > 0) {
                                                         vHeights.push(vh);
+                                                        if (vh >= 480) has480PlusVjs = true;
+                                                        var vrk = rankHeight480Plus(vh, targetHeight);
+                                                        if (vrk < bestVjsRank) { bestVjsRank = vrk; bestVjsIdx = vqi; }
                                                         if (vpQ[vqi].enabled) vSelH = vh;
+                                                      }
+                                                    }
+                                                    if (!window.__lumManualQuality) {
+                                                      if (autoQualityMode && has480PlusVjs) {
+                                                        for (var vqi2 = 0; vqi2 < vpQ.length; vqi2++) {
+                                                          var vh3 = vpQ[vqi2].height || 0;
+                                                          if (vh3 > 0) vpQ[vqi2].enabled = (vh3 >= 480);
+                                                        }
+                                                      } else if (!autoQualityMode && bestVjsIdx >= 0) {
+                                                        for (var vqi3 = 0; vqi3 < vpQ.length; vqi3++) {
+                                                          vpQ[vqi3].enabled = (vqi3 === bestVjsIdx);
+                                                        }
+                                                        vSelH = vpQ[bestVjsIdx].height || vSelH;
                                                       }
                                                     }
                                                     if (window.LumTvBridge && vHeights.length > 0) {
@@ -7229,7 +7439,7 @@ private fun PlayerDownloadOptionsSheet(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LumGold, strokeWidth = 2.dp)
                     Text(
-                        text = "Resolving verified Vega download links...",
+                        text = "Resolving verified download links...",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -7252,9 +7462,9 @@ private fun PlayerDownloadOptionsSheet(
                             Icon(Icons.Rounded.Info, contentDescription = null, tint = LumGold, modifier = Modifier.size(18.dp))
                             Text(
                                 text = if (!vegaActive) {
-                                    "Nxsha is streaming-only. Pick a Smart Vega provider below to fetch direct downloads:"
+                                    "Nxsha is streaming-only. Pick a Vega or CloudStream provider below to fetch direct downloads:"
                                 } else {
-                                    "No direct downloads resolved from active providers. Try enabling one of these Smart Vega providers:"
+                                    "No direct downloads resolved from active providers. Try enabling one of these providers:"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextPrimary
@@ -7318,7 +7528,7 @@ private fun PlayerDownloadOptionsSheet(
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 46.dp)
                             ) {
-                                Text("Enable Vega Engine", fontWeight = FontWeight.Bold)
+                                Text("Enable Repositories", fontWeight = FontWeight.Bold)
                             }
                         }
                     }

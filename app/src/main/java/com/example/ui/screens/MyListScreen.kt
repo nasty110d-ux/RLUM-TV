@@ -296,9 +296,9 @@ fun MyListScreen(
                         icon = Icons.Rounded.DownloadDone,
                         title = "No Downloads Yet",
                         subtitle = if (availableStorageBytes > 0L) {
-                            "Offline Vega downloads appear here · Free space: ${DownloadRecord.formatBytes(availableStorageBytes)}"
+                            "Offline repository downloads appear here · Free space: ${DownloadRecord.formatBytes(availableStorageBytes)}"
                         } else {
-                            "Offline Vega downloads appear here."
+                            "Offline repository downloads appear here."
                         },
                         actionLabel = "Explore Content",
                         onActionClick = onExploreContent

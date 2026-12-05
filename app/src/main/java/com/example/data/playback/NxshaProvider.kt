@@ -186,9 +186,42 @@ object NxshaAudioPolicy {
     ): Int? {
         val cleanTracks = detectedAudioTracks.filterNot { (_, label) -> isSubtitleOrCaptionLabel(label) }
         if (cleanTracks.isEmpty()) return null
+        val rawPref = preferredLangCode.trim().lowercase()
+        val isExplicitOriginal = rawPref == "default" || rawPref == "orig" || rawPref == "original"
         val targetCode = normalizeCode(preferredLangCode)
+        val cleanOrig = originalLangCode.trim().lowercase()
+        val normOrig = if (cleanOrig.isNotBlank() && cleanOrig != "und" && cleanOrig != "default") {
+            normalizeCode(cleanOrig).takeIf { it != CODE_DEFAULT } ?: cleanOrig
+        } else {
+            ""
+        }
+
+        fun findOriginalTrack(): Pair<Int, String>? {
+            if (cleanOrig.isNotBlank() && cleanOrig != "und" && cleanOrig != "default") {
+                cleanTracks.firstOrNull { (_, label) ->
+                    val lower = label.trim().lowercase()
+                    val code = normalizeCode(label)
+                    (normOrig.isNotBlank() && code == normOrig) ||
+                        lower == cleanOrig ||
+                        lower.startsWith("$cleanOrig-") ||
+                        lower.contains(cleanOrig)
+                }?.let { return it }
+            }
+            return cleanTracks.firstOrNull { (_, label) ->
+                val code = normalizeCode(label)
+                code != CODE_HINDI && code != CODE_ENG
+            }
+        }
+
+        if (isExplicitOriginal) {
+            findOriginalTrack()?.let { return it.first }
+            for (code in listOf(CODE_HINDI, CODE_ENG)) {
+                cleanTracks.firstOrNull { (_, label) -> normalizeCode(label) == code }?.let { return it.first }
+            }
+            return cleanTracks.first().first
+        }
+
         val cascadeCodes = when (targetCode) {
-            CODE_HINDI -> listOf(CODE_HINDI, CODE_ENG)
             CODE_ENG -> listOf(CODE_ENG, CODE_HINDI)
             else -> listOf(CODE_HINDI, CODE_ENG)
         }
@@ -196,15 +229,8 @@ object NxshaAudioPolicy {
             val match = cleanTracks.firstOrNull { (_, label) -> normalizeCode(label) == code }
             if (match != null) return match.first
         }
-        val cleanOrig = originalLangCode.trim().lowercase()
-        if (cleanOrig.isNotBlank() && cleanOrig != "und" && cleanOrig != "default") {
-            val origMatch = cleanTracks.firstOrNull { (_, label) ->
-                val lower = label.trim().lowercase()
-                lower == cleanOrig || lower.startsWith("$cleanOrig-") || lower.contains(cleanOrig)
-            }
-            if (origMatch != null) return origMatch.first
-        }
-        return null
+        findOriginalTrack()?.let { return it.first }
+        return cleanTracks.first().first
     }
 
     /**
@@ -536,7 +562,7 @@ class NxshaProvider(
                 providerGroup = "Nxsha",
                 upstreamGroup = "nxsha_auto",
                 repoId = PROVIDER_ID,
-                audioPriorityLabel = displayAudioLabel,
+                audioPriorityLabel = audioLabel,
                 resolutionLabel = matchedPinned?.quality?.ifBlank { targetResLabel } ?: targetResLabel,
                 supportedLanguages = truthfulSupportedLangs,
                 supportedSubtitles = listOf("en", "hi"),
@@ -594,7 +620,7 @@ class NxshaProvider(
                         providerGroup = "Nxsha",
                         upstreamGroup = "nxsha_${sanitizeId(srv.scraper.ifBlank { srv.name })}",
                         repoId = PROVIDER_ID,
-                        audioPriorityLabel = displayAudioLabel,
+                        audioPriorityLabel = audioLabel,
                         resolutionLabel = srvRes,
                         supportedLanguages = truthfulSupportedLangs,
                         supportedSubtitles = listOf("en", "hi"),

@@ -26,15 +26,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +76,11 @@ import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vega.ProviderRepositoryType
+import com.example.vega.ProviderSortOrder
+import com.example.vega.SmartContentFilterEngine
+import com.example.vega.SmartSourceFilter
+import com.example.vega.UserRepositoryConfig
 import com.example.vega.VegaCompatibilityLevel
 import com.example.vega.VegaProviderProfileRegistry
 import com.example.vega.VegaProviderRuntimeStatus
@@ -79,6 +89,9 @@ import com.example.vega.VegaProviderUiState
 enum class ProviderFilterChip(val label: String) {
     ALL("All"),
     WORKING("Working"),
+    VEGA("Vega"),
+    CLOUDSTREAM("CloudStream"),
+    FAST("Fast"),
     HINDI("Hindi"),
     MULTI_RES("Multi-Res"),
     ANIME("Anime"),
@@ -91,6 +104,9 @@ fun ManageProvidersScreen(
     vegaEffectiveActive: Boolean,
     vegaProviders: List<VegaProviderUiState>,
     runtimeHealth: Map<String, VegaProviderRuntimeStatus> = emptyMap(),
+    installedRepositories: List<UserRepositoryConfig> = emptyList(),
+    isAddingRepository: Boolean = false,
+    repositoryActionError: String? = null,
     isSyncingManifest: Boolean = false,
     testingProviderId: String? = null,
     isTestingAll: Boolean = false,
@@ -102,9 +118,14 @@ fun ManageProvidersScreen(
     onToggleStreaming: (String, Boolean) -> Unit = { _, _ -> },
     onToggleDownloading: (String, Boolean) -> Unit = { _, _ -> },
     onEnableRecommended: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER")
     onEnableCastleAndMovieBox: () -> Unit = {},
     onEnableAll: () -> Unit = {},
     onDisableAll: () -> Unit = {},
+    onAddRepository: (url: String, customName: String, onDone: (Boolean, String) -> Unit) -> Unit = { _, _, _ -> },
+    onSyncRepository: (String) -> Unit = {},
+    onRemoveRepository: (String) -> Unit = {},
+    onClearRepositoryError: () -> Unit = {},
     onSyncManifest: () -> Unit = {},
     onTestProvider: (String) -> Unit = {},
     onTestAll: () -> Unit = {},
@@ -116,7 +137,12 @@ fun ManageProvidersScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(ProviderFilterChip.ALL) }
+    var sortOrder by remember { mutableStateOf(ProviderSortOrder.SMART_BEST) }
+    var selectedRepoIdFilter by remember { mutableStateOf("") }
     var unavailableExpanded by remember { mutableStateOf(false) }
+    var showAddRepoDialog by remember { mutableStateOf(false) }
+    var repoUrlInput by remember { mutableStateOf("") }
+    var repoNameInput by remember { mutableStateOf("") }
 
     val compatibleProviders = remember(vegaProviders) {
         vegaProviders.filter { !it.manifest.disabled }
@@ -126,7 +152,6 @@ fun ManageProvidersScreen(
         val now = System.currentTimeMillis()
         val (visible, unavailable) = compatibleProviders.partition { item ->
             if (item.switchState.isEnabled) {
-                // Never hide providers that the user toggled ON (even in cooldown)
                 true
             } else {
                 val rt = runtimeHealth[item.manifest.value.lowercase()]
@@ -137,43 +162,30 @@ fun ManageProvidersScreen(
                     item.compatibility.level != VegaCompatibilityLevel.DISABLED_UPSTREAM
             }
         }
-        // Keep enabled, working, and fastest Hindi + Multi-Res + Download providers at the top
-        val rankedVisible = visible.sortedWith(
-            compareByDescending<VegaProviderUiState> { it.switchState.isEnabled }
-                .thenBy {
-                    when (it.compatibility.level) {
-                        VegaCompatibilityLevel.WORKING -> 0
-                        VegaCompatibilityLevel.STREAMING_ONLY -> 1
-                        VegaCompatibilityLevel.UNCHECKED -> 2
-                        VegaCompatibilityLevel.LIMITED -> 3
-                        VegaCompatibilityLevel.UNAVAILABLE -> 4
-                        VegaCompatibilityLevel.DISABLED_UPSTREAM -> 5
-                    }
-                }
-                .thenByDescending { it.compatibility.compositeScore }
-        )
-        rankedVisible to unavailable
+        visible to unavailable
     }
 
-    val filteredHealthy = remember(healthyPool, searchQuery, activeFilter) {
-        val q = searchQuery.trim()
-        healthyPool.filter { item ->
-            val profile = VegaProviderProfileRegistry.profileFor(item.manifest.value)
-            val matchesQuery = q.isBlank() ||
-                item.manifest.displayName.contains(q, ignoreCase = true) ||
-                item.manifest.value.contains(q, ignoreCase = true)
-            val matchesFilter = when (activeFilter) {
-                ProviderFilterChip.ALL -> true
-                ProviderFilterChip.WORKING -> item.compatibility.level == VegaCompatibilityLevel.WORKING ||
-                    item.compatibility.level == VegaCompatibilityLevel.STREAMING_ONLY
-                ProviderFilterChip.HINDI -> item.compatibility.supportsHindi || profile.supportsHindi
-                ProviderFilterChip.MULTI_RES -> item.compatibility.supportsMultiRes || profile.supportsMultiRes
-                ProviderFilterChip.ANIME -> profile.categories.any { it.equals("Anime", ignoreCase = true) }
-                ProviderFilterChip.STREAMING -> item.switchState.streamingEnabled
-                ProviderFilterChip.DOWNLOADING -> item.switchState.downloadingEnabled
-            }
-            matchesQuery && matchesFilter
+    val filteredHealthy = remember(healthyPool, searchQuery, activeFilter, selectedRepoIdFilter, sortOrder, runtimeHealth) {
+        val repoFilter = when (activeFilter) {
+            ProviderFilterChip.VEGA -> SmartSourceFilter.VEGA
+            ProviderFilterChip.CLOUDSTREAM -> SmartSourceFilter.CLOUDSTREAM
+            else -> SmartSourceFilter.ALL
         }
+        SmartContentFilterEngine.filterAndSortProviders(
+            providers = healthyPool,
+            query = searchQuery,
+            repoFilter = repoFilter,
+            onlyWorking = activeFilter == ProviderFilterChip.WORKING,
+            onlyHindi = activeFilter == ProviderFilterChip.HINDI,
+            onlyMultiRes = activeFilter == ProviderFilterChip.MULTI_RES,
+            onlyStreamEnabled = activeFilter == ProviderFilterChip.STREAMING,
+            onlyDownloadEnabled = activeFilter == ProviderFilterChip.DOWNLOADING,
+            onlyAnime = activeFilter == ProviderFilterChip.ANIME,
+            onlyFast = activeFilter == ProviderFilterChip.FAST,
+            repositoryIdFilter = selectedRepoIdFilter,
+            sortOrder = sortOrder,
+            runtimeHealth = runtimeHealth
+        )
     }
 
     val healthyActiveCount = remember(healthyPool, vegaEffectiveActive) {
@@ -210,15 +222,15 @@ fun ManageProvidersScreen(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Manage Providers",
+                    text = "Repositories & Providers",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
                     color = TextPrimary
                 )
                 Text(
                     text = if (vegaEffectiveActive) {
-                        "$healthyActiveCount active · Unified Auto with Nxsha failover"
+                        "$healthyActiveCount active · Vega & CloudStream with Nxsha failover"
                     } else {
-                        "Vega OFF · Nxsha active for streaming"
+                        "Repositories OFF · Nxsha active for streaming"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (vegaEffectiveActive) SuccessGreen else TextSecondary
@@ -236,6 +248,127 @@ fun ManageProvidersScreen(
                 ),
                 modifier = Modifier.testTag("manage_providers_master_switch")
             )
+        }
+
+        if (showAddRepoDialog) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = DeepSurface,
+                border = BorderStroke(1.dp, LumGold.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("add_repo_dialog_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Add Repository",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Paste a Vega manifest.json, GitHub owner/repo, or CloudStream repo.json / plugins.json / cloudstreamrepo:// URL.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = repoUrlInput,
+                        onValueChange = {
+                            repoUrlInput = it
+                            if (repositoryActionError != null) onClearRepositoryError()
+                        },
+                        label = { Text("Repository URL or owner/repo") },
+                        placeholder = { Text("https://.../manifest.json or repo.json") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = CardSurface,
+                            unfocusedContainerColor = CardSurface,
+                            focusedBorderColor = LumGold,
+                            unfocusedBorderColor = SubtleBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            cursorColor = LumGold
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_repo_url_input")
+                    )
+                    OutlinedTextField(
+                        value = repoNameInput,
+                        onValueChange = { repoNameInput = it },
+                        label = { Text("Custom Name (optional)") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = CardSurface,
+                            unfocusedContainerColor = CardSurface,
+                            focusedBorderColor = LumGold,
+                            unfocusedBorderColor = SubtleBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            cursorColor = LumGold
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_repo_name_input")
+                    )
+                    if (!repositoryActionError.isNullOrBlank()) {
+                        Text(
+                            text = repositoryActionError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ErrorCrimson
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = {
+                                showAddRepoDialog = false
+                                onClearRepositoryError()
+                            },
+                            enabled = !isAddingRepository,
+                            modifier = Modifier.testTag("add_repo_cancel_btn")
+                        ) {
+                            Text("Cancel", color = TextSecondary)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                val trimmed = repoUrlInput.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    onAddRepository(trimmed, repoNameInput.trim()) { ok, _ ->
+                                        if (ok) {
+                                            repoUrlInput = ""
+                                            repoNameInput = ""
+                                            showAddRepoDialog = false
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !isAddingRepository && repoUrlInput.trim().isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White),
+                            modifier = Modifier.testTag("add_repo_confirm_btn")
+                        ) {
+                            if (isAddingRepository) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Importing...")
+                            } else {
+                                Text("Add", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Vega Expand Smart Search Card (synced with Search screen)
@@ -262,13 +395,13 @@ fun ManageProvidersScreen(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Extension,
-                    contentDescription = "Vega Expand Smart Search",
+                    contentDescription = "Expand Multi-Provider Search",
                     tint = if (vegaExpandEnabled) LumGold else TextSecondary,
                     modifier = Modifier.size(20.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Vega Expand Smart Search",
+                        text = "Expand Multi-Provider Search",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = TextPrimary
                     )
@@ -306,7 +439,7 @@ fun ManageProvidersScreen(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             placeholder = {
-                Text("Search providers...", color = TextSecondary)
+                Text("Search Vega & CloudStream providers...", color = TextSecondary)
             },
             leadingIcon = {
                 Icon(
@@ -373,39 +506,60 @@ fun ManageProvidersScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Quick Actions Row
+        // Quick Actions Row (Add Repo + Smart Sort + Batch Controls)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 Button(
-                    onClick = onEnableRecommended,
+                    onClick = {
+                        onClearRepositoryError()
+                        showAddRepoDialog = true
+                    },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
-                        .testTag("manage_providers_recommended_btn")
+                        .testTag("manage_providers_add_repo_btn")
                 ) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Recommended", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add Repo", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                 }
             }
             item {
                 OutlinedButton(
-                    onClick = onEnableCastleAndMovieBox,
+                    onClick = {
+                        val orders = ProviderSortOrder.entries
+                        sortOrder = orders[(orders.indexOf(sortOrder) + 1) % orders.size]
+                    },
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.65f)),
+                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.5f)),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
-                        .testTag("manage_providers_castle_moviebox_btn")
+                        .testTag("manage_providers_sort_btn")
                 ) {
-                    Icon(Icons.Rounded.Star, contentDescription = null, tint = LumYellow, modifier = Modifier.size(15.dp))
+                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, tint = LumYellow, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("Castle + MovieBox", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = LumYellow)
+                    Text(sortOrder.label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = LumYellow)
+                }
+            }
+            item {
+                OutlinedButton(
+                    onClick = onEnableRecommended,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .testTag("manage_providers_recommended_btn")
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = LumGold, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Recommended", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
                 }
             }
             item {
@@ -450,7 +604,7 @@ fun ManageProvidersScreen(
                     } else {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Sync providers", tint = LumGold, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sync", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                        Text("Sync All", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
                     }
                 }
             }
@@ -525,6 +679,143 @@ fun ManageProvidersScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Installed Repositories Hub (Vega + CloudStream)
+            if (installedRepositories.isNotEmpty()) {
+                item(key = "manage_providers_repos_hub") {
+                    Surface(
+                        color = DeepSurface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("manage_providers_repos_section")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Installed Repositories (${installedRepositories.size})",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = TextPrimary
+                                )
+                                if (selectedRepoIdFilter.isNotBlank()) {
+                                    TextButton(
+                                        onClick = { selectedRepoIdFilter = "" },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Show All", style = MaterialTheme.typography.labelSmall, color = LumGold)
+                                    }
+                                }
+                            }
+                            installedRepositories.forEach { repo ->
+                                val isFiltered = selectedRepoIdFilter.equals(repo.id, ignoreCase = true)
+                                val badgeColor = if (repo.type == ProviderRepositoryType.CLOUDSTREAM) LumYellow else LumGold
+                                Surface(
+                                    color = if (isFiltered) badgeColor.copy(alpha = 0.14f) else CardSurface,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isFiltered) badgeColor else SubtleBorder
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("manage_repo_card_${repo.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    selectedRepoIdFilter = if (isFiltered) "" else repo.id
+                                                }
+                                                .padding(end = 6.dp, top = 2.dp, bottom = 2.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = repo.name,
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                Surface(
+                                                    color = badgeColor.copy(alpha = 0.16f),
+                                                    shape = CircleShape
+                                                ) {
+                                                    Text(
+                                                        text = repo.type.badgeLabel,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = badgeColor,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "${repo.providerCount} providers · Tap to filter",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { onSyncRepository(repo.id) },
+                                                enabled = !isSyncingManifest,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("manage_repo_sync_${repo.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Refresh,
+                                                    contentDescription = "Sync ${repo.name}",
+                                                    tint = LumGold,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (isFiltered) selectedRepoIdFilter = ""
+                                                    onRemoveRepository(repo.id)
+                                                },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("manage_repo_remove_${repo.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Remove ${repo.name}",
+                                                    tint = ErrorCrimson,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (filteredHealthy.isEmpty()) {
                 item(key = "manage_providers_empty") {
                     Surface(
@@ -536,24 +827,45 @@ fun ManageProvidersScreen(
                         Column(
                             modifier = Modifier.padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Extension,
+                                imageVector = if (compatibleProviders.isEmpty()) Icons.Rounded.Link else Icons.Rounded.Extension,
                                 contentDescription = null,
-                                tint = TextSecondary,
+                                tint = LumGold,
                                 modifier = Modifier.size(28.dp)
                             )
                             Text(
-                                text = "No matching providers",
+                                text = if (compatibleProviders.isEmpty()) "No repositories installed yet" else "No matching providers",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = TextPrimary
                             )
                             Text(
-                                text = "Try clearing filters or syncing the provider list.",
+                                text = if (compatibleProviders.isEmpty()) {
+                                    "Add a Vega or CloudStream repository URL to load real-time streaming and download providers."
+                                } else {
+                                    "Try clearing filters or syncing your installed repositories."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
+                            if (compatibleProviders.isEmpty()) {
+                                Button(
+                                    onClick = {
+                                        onClearRepositoryError()
+                                        showAddRepoDialog = true
+                                    },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .testTag("manage_providers_empty_add_repo_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Add Repository", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }
@@ -798,10 +1110,25 @@ private fun ManageProviderRowCard(
                 }
             }
 
-            // Capability pills (Hindi · Multi-Res · Stream + DL)
+            // Capability pills (Ecosystem · Hindi · Multi-Res · Stream + DL)
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                item(key = "eco_${entry.value}") {
+                    val isCs = entry.sourceType == ProviderRepositoryType.CLOUDSTREAM
+                    val ecoColor = if (isCs) LumYellow else LumGold
+                    Surface(
+                        color = ecoColor.copy(alpha = 0.14f),
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = entry.repositoryName.ifBlank { entry.sourceType.badgeLabel },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = ecoColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 if (hasHindi) {
                     item(key = "hindi_${entry.value}") {
                         Surface(

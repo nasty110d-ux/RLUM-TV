@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -126,7 +125,6 @@ fun ProviderSettingsSheet(
     onEnableAllVega: () -> Unit = {},
     onDisableAllVega: () -> Unit = {},
     onEnableRecommendedVega: () -> Unit = {},
-    onEnableCastleAndMovieBox: () -> Unit = {},
     onSyncVegaManifest: () -> Unit = {},
     onTestVegaProvider: (String) -> Unit = {},
     onTestAllVegaProviders: () -> Unit = {},
@@ -187,7 +185,7 @@ fun ProviderSettingsSheet(
                         text = if (selectedEngineTab == 0) {
                             if (showDiagnostics) "Nxsha Diagnostics" else "Nxsha Stream Engine"
                         } else {
-                            "Zenda-Cross Vega Providers"
+                            "Repository Providers"
                         },
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
                         color = TextPrimary
@@ -196,7 +194,7 @@ fun ProviderSettingsSheet(
                         text = if (selectedEngineTab == 0) {
                             "Primary built-in streaming engine (Streaming only)"
                         } else {
-                            "Toggle individual providers ON/OFF or Enable All in one tap"
+                            "Manage installed Vega & CloudStream providers"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
@@ -292,9 +290,9 @@ fun ProviderSettingsSheet(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (vegaEffectiveActive) {
-                                "Vega ($activeVegaCount Active)"
+                                "Repos ($activeVegaCount Active)"
                             } else {
-                                "Vega (OFF)"
+                                "Repos (OFF)"
                             },
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = if (selectedEngineTab == 1) Color.White else TextPrimary,
@@ -324,7 +322,7 @@ fun ProviderSettingsSheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Nxsha is disabled while Vega providers are ON.",
+                                text = "Nxsha is in standby while custom repository providers are ON.",
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = LumYellow
                             )
@@ -341,7 +339,7 @@ fun ProviderSettingsSheet(
                                     .testTag("nxsha_activate_engine_button")
                             ) {
                                 Text(
-                                    text = "Activate Nxsha (Turns Off Vega)",
+                                    text = "Activate Nxsha (Turns Off Custom Repos)",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
@@ -534,13 +532,13 @@ fun ProviderSettingsSheet(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Zenda-Cross Vega Engine",
+                                            text = "Vega & CloudStream Engine",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
                                             color = TextPrimary
                                         )
                                         Text(
                                             text = if (vegaEffectiveActive) {
-                                                "$activeVegaCount of ${compatibleVegaProviders.size} active · Nxsha disabled"
+                                                "$activeVegaCount of ${compatibleVegaProviders.size} active · Nxsha standby"
                                             } else {
                                                 "OFF · Nxsha is active for streaming"
                                             },
@@ -646,30 +644,6 @@ fun ProviderSettingsSheet(
                                 }
 
                                 OutlinedButton(
-                                    onClick = onEnableCastleAndMovieBox,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.65f)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 38.dp)
-                                        .testTag("vega_sheet_castle_moviebox_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Star,
-                                        contentDescription = null,
-                                        tint = LumYellow,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Optimize Castle TV + MovieBox Web",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = LumYellow
-                                    )
-                                }
-
-                                OutlinedButton(
                                     onClick = onTestAllVegaProviders,
                                     enabled = !isTestingAllVegaProviders,
                                     shape = RoundedCornerShape(10.dp),
@@ -688,7 +662,7 @@ fun ProviderSettingsSheet(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Checking All Vega Providers...",
+                                            text = "Checking All Providers...",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = LumYellow
                                         )
@@ -711,25 +685,52 @@ fun ProviderSettingsSheet(
                         }
                     }
 
-                    items(compatibleVegaProviders, key = { it.manifest.value }) { item ->
-                        VegaProviderDualSwitchCard(
-                            item = item,
-                            masterEnabled = vegaMasterEnabled,
-                            isTesting = testingVegaProviderId == item.manifest.value,
-                            showDiagnostics = showDiagnostics,
-                            onToggleProvider = { enabled ->
-                                onToggleVegaProvider(item.manifest.value, enabled)
-                            },
-                            onToggleStreaming = { enabled ->
-                                onToggleVegaStreaming(item.manifest.value, enabled)
-                            },
-                            onToggleDownloading = { enabled ->
-                                onToggleVegaDownloading(item.manifest.value, enabled)
-                            },
-                            onTestProvider = {
-                                onTestVegaProvider(item.manifest.value)
+                    if (compatibleVegaProviders.isEmpty()) {
+                        item(key = "vega_sheet_empty_repos") {
+                            Surface(
+                                color = CardSurface,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "No repositories added yet",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Open Manage Providers in Settings to add your Vega or CloudStream repository URL.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                }
                             }
-                        )
+                        }
+                    } else {
+                        items(compatibleVegaProviders, key = { it.manifest.value }) { item ->
+                            VegaProviderDualSwitchCard(
+                                item = item,
+                                masterEnabled = vegaMasterEnabled,
+                                isTesting = testingVegaProviderId == item.manifest.value,
+                                showDiagnostics = showDiagnostics,
+                                onToggleProvider = { enabled ->
+                                    onToggleVegaProvider(item.manifest.value, enabled)
+                                },
+                                onToggleStreaming = { enabled ->
+                                    onToggleVegaStreaming(item.manifest.value, enabled)
+                                },
+                                onToggleDownloading = { enabled ->
+                                    onToggleVegaDownloading(item.manifest.value, enabled)
+                                },
+                                onTestProvider = {
+                                    onTestVegaProvider(item.manifest.value)
+                                }
+                            )
+                        }
                     }
                 }
             }

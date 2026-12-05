@@ -346,7 +346,7 @@ class DownloadRepository(
                 episodeTitle = episodeTitle,
                 resolution = resCode.uppercase(Locale.US),
                 audioLabel = strictAudioLabel,
-                providerName = option.providerRepoName.ifBlank { "Vega" },
+                providerName = option.providerRepoName.ifBlank { "Provider" },
                 downloadUrl = option.downloadUrl,
                 fallbackUrl = option.fallbackUrl,
                 isDirectFile = false,
@@ -379,7 +379,7 @@ class DownloadRepository(
                 }
             }
             if (healthyChoice == null) {
-                val errMsg = lastProbeErr.ifBlank { "No healthy Vega download source available." }
+                val errMsg = lastProbeErr.ifBlank { "No healthy repository download source available." }
                 LumTvDiagnostics.recordDownloadError("${media.title}: $errMsg")
                 return@withContext DownloadRecord(
                     id = recordId,
@@ -394,7 +394,7 @@ class DownloadRepository(
                     episodeTitle = episodeTitle,
                     resolution = resCode.uppercase(Locale.US),
                     audioLabel = strictAudioLabel,
-                    providerName = selectedOption.providerRepoName.ifBlank { "Vega" },
+                    providerName = selectedOption.providerRepoName.ifBlank { "Provider" },
                     downloadUrl = selectedOption.downloadUrl,
                     isDirectFile = true,
                     state = DownloadState.FAILED,
@@ -430,7 +430,7 @@ class DownloadRepository(
                 episodeTitle = episodeTitle,
                 resolution = resCode.uppercase(Locale.US),
                 audioLabel = strictAudioLabel,
-                providerName = selectedOption.providerRepoName.ifBlank { "Vega" },
+                providerName = selectedOption.providerRepoName.ifBlank { "Provider" },
                 downloadUrl = resolvedSourceUrl,
                 isDirectFile = true,
                 state = DownloadState.FAILED,
@@ -450,13 +450,13 @@ class DownloadRepository(
 
         val mime = if (isHls) "application/vnd.apple.mpegurl" else "video/mp4"
         val providerId = selectedOption.providerRepoId.ifBlank { "vega" }
-        val providerName = selectedOption.providerRepoName.ifBlank { "Vega" }
+        val providerName = selectedOption.providerRepoName.ifBlank { "Provider" }
         val remainingFallbacks = allCandidates
             .filter { it.downloadUrl.trim() != resolvedSourceUrl }
             .map { cand ->
                 DownloadFallbackCandidate(
                     providerRepoId = cand.providerRepoId.ifBlank { "vega" },
-                    providerRepoName = cand.providerRepoName.ifBlank { "Vega" },
+                    providerRepoName = cand.providerRepoName.ifBlank { "Provider" },
                     downloadUrl = cand.downloadUrl.trim(),
                     mimeType = cand.mimeType,
                     headers = cand.headers,
@@ -537,7 +537,7 @@ class DownloadRepository(
                 dao.updateStatus(
                     entity.downloadKey,
                     OfflineDownloadEntity.STATUS_FAILED,
-                    "Download source invalid (Vega provider required)."
+                    "Download source invalid (repository provider required)."
                 )
             }
         }
@@ -803,7 +803,7 @@ private fun OfflineDownloadEntity.toDownloadRecord(
         episodeTitle = episodeTitle.orEmpty(),
         resolution = qualityLabel,
         audioLabel = audioLabel.ifBlank { DownloadRepository.parseAudioLabelFromKey(downloadKey) },
-        providerName = providerName.ifBlank { "Vega" },
+        providerName = providerName.ifBlank { "Provider" },
         downloadUrl = sourceUrl,
         isDirectFile = true,
         state = mappedState,

@@ -198,6 +198,10 @@
           "type": "string",
           "description": "JSON map of custom Vega provider base URLs."
         },
+        "repositoriesJson": {
+          "type": "string",
+          "description": "JSON array of user-added Vega and CloudStream repository configs (max 8000 chars)."
+        },
         "preferredNxshaServer": {
           "type": "string",
           "description": "Preferred Nxsha embed server identifier."

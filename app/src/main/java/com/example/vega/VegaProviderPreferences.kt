@@ -54,6 +54,7 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
     private val manifestCacheJsonKey = stringPreferencesKey("vega_manifest_cache_json")
     private val baseUrlsJsonKey = stringPreferencesKey("vega_base_urls_json")
     private val compatibilityJsonKey = stringPreferencesKey("vega_compatibility_json")
+    private val userRepositoriesJsonKey = stringPreferencesKey("vega_user_repositories_json")
 
     /**
      * Global Vega Master Switch. Safe default: `false` (OFF).
@@ -91,6 +92,11 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
     val compatibilityMap: Flow<Map<String, VegaProviderCompatibility>> =
         context.vegaPocDataStore.data.map { prefs ->
             decodeCompatibilityMap(prefs[compatibilityJsonKey].orEmpty())
+        }
+
+    val installedRepositories: Flow<List<UserRepositoryConfig>> =
+        context.vegaPocDataStore.data.map { prefs ->
+            decodeRepositoriesJson(prefs[userRepositoriesJsonKey].orEmpty())
         }
 
     suspend fun isVegaMasterEnabledOnce(): Boolean {
@@ -177,6 +183,47 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
         }
     }
 
+    suspend fun getRepositoriesOnce(): List<UserRepositoryConfig> {
+        val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull() ?: return emptyList()
+        return decodeRepositoriesJson(prefs[userRepositoriesJsonKey].orEmpty())
+    }
+
+    suspend fun saveRepositories(repos: List<UserRepositoryConfig>) {
+        context.vegaPocDataStore.edit { prefs ->
+            prefs[userRepositoriesJsonKey] = encodeRepositoriesJson(repos)
+        }
+    }
+
+    suspend fun upsertRepository(repo: UserRepositoryConfig) {
+        context.vegaPocDataStore.edit { prefs ->
+            val current = decodeRepositoriesJson(prefs[userRepositoriesJsonKey].orEmpty())
+                .filterNot { it.id == repo.id || it.url.equals(repo.url, ignoreCase = true) }
+            prefs[userRepositoriesJsonKey] = encodeRepositoriesJson(listOf(repo) + current)
+        }
+    }
+
+    suspend fun removeRepository(repoId: String) {
+        context.vegaPocDataStore.edit { prefs ->
+            val updatedRepos = decodeRepositoriesJson(prefs[userRepositoriesJsonKey].orEmpty())
+                .filterNot { it.id == repoId }
+            prefs[userRepositoriesJsonKey] = encodeRepositoriesJson(updatedRepos)
+
+            val currentManifest = decodeManifestJson(prefs[manifestCacheJsonKey].orEmpty())
+            val removedProviderIds = currentManifest
+                .filter { it.repositoryId == repoId }
+                .map { it.value }
+                .toSet()
+            val remainingManifest = currentManifest.filterNot { it.repositoryId == repoId }
+            prefs[manifestCacheJsonKey] = encodeManifestJson(remainingManifest)
+
+            if (removedProviderIds.isNotEmpty()) {
+                val updatedSwitches = decodeSwitches(prefs[switchesJsonKey].orEmpty())
+                    .filterKeys { it !in removedProviderIds }
+                prefs[switchesJsonKey] = encodeSwitches(updatedSwitches)
+            }
+        }
+    }
+
     suspend fun saveBaseUrls(urls: Map<String, String>) {
         if (urls.isEmpty()) return
         context.vegaPocDataStore.edit { prefs ->
@@ -230,6 +277,7 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
         val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull()
         val switches = decodeSwitches(prefs?.get(switchesJsonKey).orEmpty())
         val baseUrlsMap = decodeStringMap(prefs?.get(baseUrlsJsonKey).orEmpty())
+        val repos = decodeRepositoriesJson(prefs?.get(userRepositoriesJsonKey).orEmpty())
         return CloudVegaSettingsSnapshot(
             vegaMasterEnabled = prefs?.get(masterEnabledKey) ?: false,
             vegaExpandEnabled = prefs?.get(expandEnabledKey) ?: false,
@@ -243,7 +291,8 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
                 .map { it.providerId }
                 .distinct()
                 .take(100),
-            customBaseUrlsJson = encodeStringMap(baseUrlsMap).take(8000)
+            customBaseUrlsJson = encodeStringMap(baseUrlsMap).take(8000),
+            repositoriesJson = encodeRepositoriesJson(repos).take(8000)
         )
     }
 
@@ -251,7 +300,10 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
         val prefs = runCatching { context.vegaPocDataStore.data.first() }.getOrNull() ?: return false
         val masterOn = prefs[masterEnabledKey] ?: false
         val switches = decodeSwitches(prefs[switchesJsonKey].orEmpty())
-        return masterOn || switches.values.any { it.streamingEnabled || it.downloadingEnabled }
+        val repos = decodeRepositoriesJson(prefs[userRepositoriesJsonKey].orEmpty())
+        return masterOn ||
+            repos.isNotEmpty() ||
+            switches.values.any { it.streamingEnabled || it.downloadingEnabled }
     }
 
     suspend fun restoreCloudSnapshot(
@@ -259,7 +311,8 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
         vegaExpandEnabled: Boolean,
         enabledStreamingIds: List<String>,
         enabledDownloadingIds: List<String>,
-        customBaseUrlsJson: String
+        customBaseUrlsJson: String,
+        repositoriesJson: String = ""
     ) {
         val streamSet = enabledStreamingIds.mapNotNull { VegaProviderIds.extractVegaValue(it).takeIf(String::isNotBlank) }.toSet()
         val dlSet = enabledDownloadingIds.mapNotNull { VegaProviderIds.extractVegaValue(it).takeIf(String::isNotBlank) }.toSet()
@@ -272,6 +325,7 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
             )
         }
         val restoredBaseUrls = decodeStringMap(customBaseUrlsJson)
+        val restoredRepos = decodeRepositoriesJson(repositoriesJson)
         context.vegaPocDataStore.edit { prefs ->
             prefs[masterEnabledKey] = vegaMasterEnabled && allIds.isNotEmpty()
             prefs[expandEnabledKey] = vegaExpandEnabled
@@ -280,6 +334,9 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
                 val mergedUrls = decodeStringMap(prefs[baseUrlsJsonKey].orEmpty()).toMutableMap()
                 mergedUrls.putAll(restoredBaseUrls)
                 prefs[baseUrlsJsonKey] = encodeStringMap(mergedUrls)
+            }
+            if (restoredRepos.isNotEmpty()) {
+                prefs[userRepositoriesJsonKey] = encodeRepositoriesJson(restoredRepos)
             }
         }
     }
@@ -360,6 +417,14 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
                         .put("type", e.type)
                         .put("disabled", e.disabled)
                         .put("hasSettings", e.hasSettings)
+                        .put("repositoryId", e.repositoryId)
+                        .put("repositoryName", e.repositoryName)
+                        .put("sourceType", e.sourceType.name)
+                        .put("scriptBaseUrl", e.scriptBaseUrl)
+                        .put("adapterKey", e.adapterKey)
+                        .put("languages", JSONArray(e.languages))
+                        .put("tvTypes", JSONArray(e.tvTypes))
+                        .put("pluginUrl", e.pluginUrl)
                 )
             }
             return arr.toString()
@@ -368,6 +433,56 @@ class VegaProviderPreferences(private val context: Context) : VegaKvStorage {
         private fun decodeManifestJson(raw: String): List<VegaProviderManifestEntry> {
             if (raw.isBlank()) return emptyList()
             return runCatching { VegaEngineService.parseManifestJson(raw) }.getOrDefault(emptyList())
+        }
+
+        internal fun encodeRepositoriesJson(repos: List<UserRepositoryConfig>): String {
+            val arr = JSONArray()
+            repos.forEach { repo ->
+                arr.put(
+                    JSONObject()
+                        .put("id", repo.id)
+                        .put("name", repo.name)
+                        .put("url", repo.url)
+                        .put("type", repo.type.name)
+                        .put("iconUrl", repo.iconUrl)
+                        .put("description", repo.description)
+                        .put("providerCount", repo.providerCount)
+                        .put("lastSyncedAtMs", repo.lastSyncedAtMs)
+                        .put("enabled", repo.enabled)
+                )
+            }
+            return arr.toString()
+        }
+
+        internal fun decodeRepositoriesJson(raw: String): List<UserRepositoryConfig> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id", "").trim()
+                        val url = obj.optString("url", "").trim()
+                        if (id.isBlank() || url.isBlank()) continue
+                        val type = ProviderRepositoryType.entries.firstOrNull {
+                            it.name.equals(obj.optString("type", ""), ignoreCase = true)
+                        } ?: ProviderRepositoryType.VEGA
+                        add(
+                            UserRepositoryConfig(
+                                id = id,
+                                name = obj.optString("name", "Repository").trim(),
+                                url = url,
+                                type = type,
+                                iconUrl = obj.optString("iconUrl", "").trim(),
+                                description = obj.optString("description", "").trim(),
+                                providerCount = obj.optInt("providerCount", 0),
+                                lastSyncedAtMs = obj.optLong("lastSyncedAtMs", 0L),
+                                enabled = obj.optBoolean("enabled", true)
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
         }
 
         private fun encodeStringMap(map: Map<String, String>): String {
