@@ -1973,16 +1973,166 @@ class VegaJsRuntime(
               globalScope.axios = axios;
               globalScope.cheerio = cheerio;
 
+              const __lumtvResolvedBaseUrl = String((await __lumtvBridge.getBaseUrl($quotedProviderId)) || "").trim().replace(/\/$/, "");
+              const __lumtvDefaultUrlMap = {
+                Moviesmod: "https://moviesmod.free",
+                mod: "https://moviesmod.free",
+                Topmovies: "https://moviesleech.help",
+                topmovies: "https://moviesleech.help",
+                UhdMovies: "https://uhdmovies.ceo",
+                uhd: "https://uhdmovies.ceo",
+                Vega: "https://vegamovies.latino",
+                vega: "https://vegamovies.latino",
+                lux: "https://rogmovies.beauty",
+                luxMovies: "https://rogmovies.beauty",
+                drive: "https://new5.moviesdrive.cyou",
+                multi: "https://m1.multimovies.courses",
+                w4u: "https://world4ufree.men",
+                world4u: "https://world4ufree.men",
+                extra: "https://e14.extraflix.mobi",
+                ExtraFlix: "https://e14.extraflix.mobi",
+                extraflix: "https://e14.extraflix.mobi",
+                hdhub: "https://new17.hdhub4u.cl",
+                hdhub4u: "https://new17.hdhub4u.cl",
+                kat: "https://new.katmoviehd.top",
+                katmovies: "https://new.katmoviehd.top",
+                tokyoinsider: "https://www.tokyoinsider.com",
+                tokyoInsider: "https://www.tokyoinsider.com",
+                nfMirror: "https://net11.cc",
+                netflixMirror: "https://net11.cc",
+                primeMirror: "https://net11.cc",
+                disneyMirror: "https://net11.cc",
+                movieBoxWeb: "https://officialmoviebox.com",
+                movieBox: "https://officialmoviebox.com",
+                gokuHD: "https://gokuhd.my",
+                mkvDrama: "https://mkvdrama.net",
+                eonMovies: "https://new4.eonmovies.click",
+                primewire: "https://primewire.pw",
+                kissKh: "https://kisskh.is",
+                kisskh: "https://kisskh.is",
+                cinemaLuxe: "https://rogmovies.beauty",
+                showbox: "https://www.showbox.media",
+                animerulz: "https://animerulz.co",
+                moviesapi: "https://vidspark.to",
+                ridomovies: "https://ridomovies.tv",
+                ridoMovies: "https://ridomovies.tv",
+                protonMovies: "https://m.protonmovies.space",
+                filmyfly: "https://filmyfiy.co.in",
+                "4khdhub": "https://4khdhub.one",
+                moviezwap: "https://www.moviezwap.boo",
+                "9xflix": "https://soft-water-2a42.flixoflixx.workers.dev",
+                cinevood: "https://new3.cinevood.plus",
+                "1cinevood": "https://new3.cinevood.plus",
+                kmmovies: "https://kmmovies.quest",
+                kmMovies: "https://kmmovies.quest",
+                zeefliz: "https://zeefliz2.xyz",
+                katmoviefix: "https://katmoviefix.study",
+                katMovieFix: "https://katmoviefix.study",
+                movies4u: "https://movies4u.tc",
+                joya9tv: "https://joya9tv1.com",
+                Joya9tv: "https://joya9tv1.com",
+                skymovieshd: "https://new6.skymovieshd.clinic",
+                skyMovieHD: "https://new6.skymovieshd.clinic",
+                cinefreak: "https://cinefreak.net",
+                anikoto: "https://anikototv.bz",
+                kickAssAnime: "https://kaa.lt",
+                castle: "https://api.hlowb.com",
+                animesalt: "https://animesalt.in",
+                animeworld: "https://watchanimeworld.one",
+                movielinkdb: "http://movielinkbd.tv",
+                movielinkbd: "http://movielinkbd.tv",
+                mxplayer: "https://www.mxplayer.in",
+                dramacool: "https://asianc.id",
+                asianc: "https://asianc.id",
+                RareAnimes: "https://www.rareanimes.foo",
+                rareanimes: "https://www.rareanimes.foo",
+                durbinLive: "https://durbinlive.live",
+                liveTgTv: "https://livetgtv.lovable.app",
+                aniDream: "https://anidream.to",
+                internetArchive: "https://archive.org",
+                hianime: "https://hianime.to",
+                hiAnime: "https://hianime.to"
+              };
+              const __lumtvUrlCacheData = {};
+              for (const [k, u] of Object.entries(__lumtvDefaultUrlMap)) {
+                __lumtvUrlCacheData[k] = { name: k, url: u };
+              }
+              const __lumtvUrlProxy = new Proxy(__lumtvUrlCacheData, {
+                get(target, prop) {
+                  if (typeof prop !== "string") return target[prop];
+                  if (__lumtvResolvedBaseUrl) {
+                    return { name: prop, url: __lumtvResolvedBaseUrl };
+                  }
+                  if (target[prop]) return target[prop];
+                  const lowerProp = prop.toLowerCase();
+                  const foundKey = Object.keys(target).find((k) => k.toLowerCase() === lowerProp);
+                  if (foundKey) return target[foundKey];
+                  return { name: prop, url: "" };
+                }
+              });
+              const __lumtvUrlCacheTarget = {
+                expiresAt: Date.now() + 86400000,
+                data: __lumtvUrlProxy
+              };
+              globalScope.__vegaProviderBaseUrlCache__ = new Proxy(__lumtvUrlCacheTarget, {
+                get(target, prop) {
+                  if (typeof prop !== "string") return target[prop];
+                  if (prop === "expiresAt") return target.expiresAt;
+                  if (prop === "data") return target.data;
+                  return __lumtvUrlProxy[prop];
+                }
+              });
+
+              const openWebView = async (targetUrl, opts) => {
+                const u = String(targetUrl || "").trim();
+                const hdrs = Object.assign({}, commonHeaders, (opts && opts.headers) || {}, {
+                  Cookie: "ext_name=ojplmecpdpgccookcobabopnaifgidhf; xla=s4t"
+                });
+                try {
+                  const r = await axios.get(u, { headers: hdrs, validateStatus: () => true });
+                  const setCookie = (r.headers && (r.headers["set-cookie"] || r.headers["Set-Cookie"])) || "";
+                  const cookieVal = Array.isArray(setCookie)
+                    ? setCookie.map((c) => String(c).split(";")[0]).join("; ")
+                    : (String(setCookie).split(";")[0] || "xla=s4t");
+                  return {
+                    url: u,
+                    data: String(r.data || ""),
+                    cookie: cookieVal || "xla=s4t",
+                    cookies: cookieVal || "xla=s4t",
+                    userAgent: commonHeaders["User-Agent"]
+                  };
+                } catch (_) {
+                  return {
+                    url: u,
+                    data: "",
+                    cookie: "xla=s4t",
+                    cookies: "xla=s4t",
+                    userAgent: commonHeaders["User-Agent"]
+                  };
+                }
+              };
+
               const providerContext = {
                 axios,
                 cheerio,
                 commonHeaders,
+                openWebView,
                 kvStore: {
                   get: (k) => __lumtvBridge.kvGet(String(k)),
+                  getString: (k) => __lumtvBridge.kvGet(String(k)),
                   set: (k, v) => __lumtvBridge.kvSet(String(k), String(v ?? "")),
-                  delete: (k) => __lumtvBridge.kvDelete(String(k))
+                  setString: (k, v) => __lumtvBridge.kvSet(String(k), String(v ?? "")),
+                  delete: (k) => __lumtvBridge.kvDelete(String(k)),
+                  remove: (k) => __lumtvBridge.kvDelete(String(k))
                 },
-                getBaseUrl: (id) => __lumtvBridge.getBaseUrl(String(id || $quotedProviderId)),
+                getBaseUrl: async (id) => {
+                  const key = String(id || $quotedProviderId);
+                  const fromBridge = String((await __lumtvBridge.getBaseUrl(key)) || "").trim().replace(/\/$/, "");
+                  if (fromBridge) return fromBridge;
+                  if (__lumtvResolvedBaseUrl) return __lumtvResolvedBaseUrl;
+                  const entry = __lumtvUrlProxy[key];
+                  return (entry && entry.url) || "";
+                },
                 extractors: {
                   hubcloudExtracter,
                   hubcloudExtractor: hubcloudExtracter,
@@ -2071,7 +2221,7 @@ class VegaJsRuntime(
 
     companion object {
         private const val MAX_DOM_HTML_CHARS = 2_500_000
-        private val globalVmSemaphore = Semaphore(3)
+        private val globalVmSemaphore = Semaphore(8)
         const val DEFAULT_MAX_RESPONSE_BYTES = 6L * 1024L * 1024L
         const val DEFAULT_EXECUTION_TIMEOUT_MS = 25_000L
 

@@ -277,11 +277,48 @@ data class VegaResolvedBundle(
     val rejectedNotes: List<String> = emptyList()
 )
 
+enum class ProviderDiagnosticStageStatus(val shortLabel: String) {
+    UNCHECKED("–"),
+    PASSED("OK"),
+    REPAIRED("Fixed"),
+    WARN("Partial"),
+    FAILED("Fail")
+}
+
+data class VegaProviderDiagnosticReport(
+    val providerId: String,
+    val displayName: String,
+    val sourceType: ProviderRepositoryType = ProviderRepositoryType.VEGA,
+    val bundleStage: ProviderDiagnosticStageStatus = ProviderDiagnosticStageStatus.UNCHECKED,
+    val searchStage: ProviderDiagnosticStageStatus = ProviderDiagnosticStageStatus.UNCHECKED,
+    val metaStage: ProviderDiagnosticStageStatus = ProviderDiagnosticStageStatus.UNCHECKED,
+    val streamAndDownloadStage: ProviderDiagnosticStageStatus = ProviderDiagnosticStageStatus.UNCHECKED,
+    val activeMirrorUrl: String = "",
+    val repairedMirror: Boolean = false,
+    val searchMatchCount: Int = 0,
+    val metaLinkGroupCount: Int = 0,
+    val resolvedStreamCount: Int = 0,
+    val resolvedDownloadCount: Int = 0,
+    val supportsHindi: Boolean = false,
+    val supports480pPlus: Boolean = true,
+    val totalLatencyMs: Long = 0L,
+    val summaryNote: String = "",
+    val recommendedForStreaming: Boolean = false,
+    val recommendedForDownloading: Boolean = false,
+    val recommendationRankScore: Int = 0,
+    val checkedAtMs: Long = System.currentTimeMillis()
+) {
+    val isFullyHealthy: Boolean
+        get() = searchStage in setOf(ProviderDiagnosticStageStatus.PASSED, ProviderDiagnosticStageStatus.REPAIRED) &&
+            streamAndDownloadStage in setOf(ProviderDiagnosticStageStatus.PASSED, ProviderDiagnosticStageStatus.REPAIRED, ProviderDiagnosticStageStatus.WARN)
+}
+
 data class VegaProviderUiState(
     val manifest: VegaProviderManifestEntry,
     val switchState: VegaProviderSwitchState,
     val compatibility: VegaProviderCompatibility,
-    val customBaseUrl: String = ""
+    val customBaseUrl: String = "",
+    val diagnosticReport: VegaProviderDiagnosticReport? = null
 ) {
     val isCompatibleForSelection: Boolean
         get() = !manifest.disabled && compatibility.level != VegaCompatibilityLevel.DISABLED_UPSTREAM
@@ -304,7 +341,9 @@ data class SmartVegaProviderRecommendation(
     val supportsDownloads: Boolean = true,
     val isVerifiedWorking: Boolean = false,
     val isEnabledNow: Boolean = false,
-    val reasonBadge: String = ""
+    val reasonBadge: String = "",
+    val sourceType: ProviderRepositoryType = ProviderRepositoryType.VEGA,
+    val repositoryName: String = ""
 )
 
 data class VegaExpandedProviderSection(
@@ -326,3 +365,4 @@ data class CloudVegaSettingsSnapshot(
     val customBaseUrlsJson: String = "",
     val repositoriesJson: String = ""
 )
+

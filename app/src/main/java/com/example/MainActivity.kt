@@ -811,9 +811,9 @@ private fun LumTvMainScaffold(
                                 bottomBar = {
                                     if (!useRail) {
                                         Column {
-                                            HorizontalDivider(color = SubtleBorder.copy(alpha = 0.45f))
+                                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                                             NavigationBar(
-                                                containerColor = DeepSurface.copy(alpha = 0.98f),
+                                                containerColor = DeepSurface.copy(alpha = 0.96f),
                                                 contentColor = TextPrimary,
                                                 windowInsets = WindowInsets.navigationBars,
                                                 tonalElevation = 0.dp
@@ -831,9 +831,9 @@ private fun LumTvMainScaffold(
                                                         },
                                                         label = { Text(tab.label, maxLines = 1, softWrap = false) },
                                                         colors = NavigationBarItemDefaults.colors(
-                                                            selectedIconColor = Color.White,
-                                                            selectedTextColor = LumGold,
-                                                            indicatorColor = LumGold,
+                                                            selectedIconColor = LumGold,
+                                                            selectedTextColor = TextPrimary,
+                                                            indicatorColor = LumGold.copy(alpha = 0.16f),
                                                             unselectedIconColor = TextSecondary,
                                                             unselectedTextColor = TextSecondary
                                                         ),
@@ -869,9 +869,9 @@ private fun LumTvMainScaffold(
                                                     },
                                                     label = { Text(tab.label, maxLines = 1, softWrap = false) },
                                                     colors = NavigationRailItemDefaults.colors(
-                                                        selectedIconColor = Color.White,
-                                                        selectedTextColor = LumGold,
-                                                        indicatorColor = LumGold,
+                                                        selectedIconColor = LumGold,
+                                                        selectedTextColor = TextPrimary,
+                                                        indicatorColor = LumGold.copy(alpha = 0.16f),
                                                         unselectedIconColor = TextSecondary,
                                                         unselectedTextColor = TextSecondary
                                                     ),

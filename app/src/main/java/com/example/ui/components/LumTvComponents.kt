@@ -775,61 +775,44 @@ fun MediaSectionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(3.5.dp)
-                        .height(20.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(PearlWhite, RubyCrimson, DeepBurgundy)
-                            )
-                        )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.5.sp,
+                        letterSpacing = (-0.25).sp
+                    ),
+                    color = PearlWhite
                 )
-                Column {
+                if (subtitle.isNotBlank()) {
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = (-0.3).sp
-                        ),
-                        color = PearlWhite
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PearlescentSilver.copy(alpha = 0.85f)
                     )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = PearlescentSilver.copy(alpha = 0.85f)
-                        )
-                    }
                 }
             }
             if (onSeeAllClick != null) {
                 Surface(
                     onClick = onSeeAllClick,
                     shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.06f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+                    color = Color.Transparent
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = "See all",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = TextPrimary.copy(alpha = 0.88f)
+                            color = TextSecondary
                         )
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = LumGold,
+                            tint = TextSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -850,7 +833,7 @@ fun MediaSectionRow(
                     media = media,
                     transitionKey = transitionKey,
                     onClick = { onItemClick(media, transitionKey) },
-                    modifier = Modifier.width(140.dp)
+                    modifier = Modifier.width(138.dp)
                 )
             }
         }
@@ -869,7 +852,7 @@ fun PosterCard(
     val pressed by interactionSource.collectIsPressedAsState()
     val reducedMotion = rememberReducedMotion()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) 0.955f else 1f,
+        targetValue = if (pressed && !reducedMotion) 0.96f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -877,7 +860,7 @@ fun PosterCard(
         label = "poster_press_scale"
     )
     val posterBorderColor by animateColorAsState(
-        targetValue = if (pressed) RubyCrimson.copy(alpha = 0.82f) else PearlWhite.copy(alpha = 0.14f),
+        targetValue = if (pressed) RubyCrimson.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.08f),
         animationSpec = tween(durationMillis = 160),
         label = "poster_press_border"
     )
@@ -885,7 +868,7 @@ fun PosterCard(
     Column(
         modifier = modifier
             .scale(scale)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -899,11 +882,11 @@ fun PosterCard(
                 .aspectRatio(2f / 3f)
                 .lumTvSharedPosterBounds(
                     transitionKey = transitionKey,
-                    cornerRadius = 16.dp
+                    cornerRadius = 14.dp
                 )
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(CardSurface)
-                .border(1.dp, posterBorderColor, RoundedCornerShape(16.dp))
+                .border(0.75.dp, posterBorderColor, RoundedCornerShape(14.dp))
         ) {
             val primaryPosterUrl = remember(media.posterUrl, media.backdropUrl, media.imdbId, media.id) {
                 val imdbCandidate = media.imdbId?.takeIf { it.startsWith("tt") }
@@ -948,8 +931,8 @@ fun PosterCard(
                     Icon(
                         imageVector = Icons.Rounded.Movie,
                         contentDescription = null,
-                        tint = LumGold.copy(alpha = 0.35f),
-                        modifier = Modifier.size(30.dp)
+                        tint = TextSecondary.copy(alpha = 0.35f),
+                        modifier = Modifier.size(28.dp)
                     )
                     Text(
                         text = media.title,
@@ -985,17 +968,15 @@ fun PosterCard(
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to ObsidianBlack.copy(alpha = 0.18f),
+                                0.0f to ObsidianBlack.copy(alpha = 0.14f),
                                 0.25f to Color.Transparent,
                                 0.72f to Color.Transparent,
-                                1.0f to ObsidianBlack.copy(alpha = 0.48f)
+                                1.0f to ObsidianBlack.copy(alpha = 0.44f)
                             )
                         )
                     )
             )
 
-            // Only show a top-left audio badge when it is a meaningful highlight (e.g. HINDI / DUAL),
-            // never spam "Original Audio" across every single poster card.
             val strictPosterBadge = remember(media.audioBadge, media.originalLanguage, media.isHindiDubbed) {
                 AudioLanguageResolver.normalizeStrictAudioBadge(
                     rawBadge = media.audioBadge,
@@ -1007,51 +988,52 @@ fun PosterCard(
             val isDualPosterBadge = strictPosterBadge.contains("Dual", ignoreCase = true)
             if (isHindiPosterBadge || isDualPosterBadge) {
                 Surface(
-                    color = LumGold.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(7.dp),
+                    color = ObsidianBlack.copy(alpha = 0.76f),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(0.5.dp, LumGold.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp)
+                        .padding(7.dp)
                 ) {
                     Text(
                         text = if (isDualPosterBadge) "DUAL" else "HINDI",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 9.sp,
-                            letterSpacing = 0.6.sp
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 8.5.sp,
+                            letterSpacing = 0.5.sp
                         ),
-                        color = Color.White,
+                        color = PearlWhite,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
+                        modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp)
                     )
                 }
             }
 
             if (media.rating > 0.0) {
                 Surface(
-                    color = ObsidianBlack.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(7.dp),
-                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
+                    color = ObsidianBlack.copy(alpha = 0.74f),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
+                        .padding(7.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
+                        modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Star,
                             contentDescription = null,
                             tint = RatingGold,
-                            modifier = Modifier.size(10.5.dp)
+                            modifier = Modifier.size(10.dp)
                         )
                         Text(
                             text = media.formattedRating,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp
+                                fontSize = 9.5.sp
                             ),
                             color = TextPrimary
                         )
@@ -1061,48 +1043,48 @@ fun PosterCard(
 
             if (showProviderBadge && media.sourceProviderName.isNotBlank()) {
                 Surface(
-                    color = ObsidianBlack.copy(alpha = 0.82f),
-                    shape = RoundedCornerShape(7.dp),
-                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.18f)),
+                    color = ObsidianBlack.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(8.dp)
+                        .padding(7.dp)
                 ) {
                     Text(
                         text = media.sourceProviderName,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 9.sp
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 8.5.sp
                         ),
-                        color = LumYellow,
+                        color = TextPrimary.copy(alpha = 0.92f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(7.dp))
 
         Text(
             text = media.title,
             style = MaterialTheme.typography.titleSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.5.sp,
-                letterSpacing = (-0.15).sp
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                letterSpacing = (-0.1).sp
             ),
             color = PearlWhite,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
 
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(1.5.dp))
 
         Text(
             text = media.subtitleMeta,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-            color = PearlescentSilver.copy(alpha = 0.80f),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+            color = PearlescentSilver,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1130,11 +1112,11 @@ fun ContinueWatchingCard(
 
     Column(
         modifier = modifier
-            .width(232.dp)
+            .width(226.dp)
             .scale(scale)
             .clip(RoundedCornerShape(14.dp))
             .background(CardSurface)
-            .border(1.dp, SubtleBorder.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+            .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -1157,22 +1139,23 @@ fun ContinueWatchingCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ObsidianBlack.copy(alpha = 0.34f))
+                    .background(ObsidianBlack.copy(alpha = 0.28f))
             )
 
             Surface(
-                color = LumGold,
+                color = ObsidianBlack.copy(alpha = 0.72f),
                 shape = CircleShape,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(44.dp)
+                    .size(40.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = "Resume ${item.title}",
                         tint = Color.White,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }

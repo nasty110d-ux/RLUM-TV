@@ -365,25 +365,62 @@ class VegaEngineService(
                 }
             } else {
                 val epLink = selectedGroup.episodesLink.takeIf { it.isNotBlank() } ?: continue
-                val resolvedEp = jsRuntime.executeGetEpisodes(
+                val resolvedEpisodes = jsRuntime.executeGetEpisodes(
                     providerId = providerEntry.value,
                     scriptSource = scriptSource,
                     url = epLink
-                ).getOrNull()?.firstOrNull()?.link?.takeIf { it.isNotBlank() }
-                val ctxText = listOf(selectedGroup.title, selectedGroup.quality)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" ")
-                val resHint = listOf(selectedGroup.quality, selectedGroup.title)
-                    .firstNotNullOfOrNull { detectResolutionToken(it) }
-                tasks.add(
-                    CandidateLinkTask(
-                        group = selectedGroup,
-                        directItem = null,
-                        targetLink = resolvedEp ?: epLink,
-                        releaseContextText = ctxText,
-                        resolutionHint = resHint
+                ).getOrNull().orEmpty().filter { it.link.isNotBlank() }
+                if (resolvedEpisodes.isNotEmpty()) {
+                    val prefCode = NxshaAudioPolicy.normalizeCode(preferredAudioLang)
+                    val sortedEps = resolvedEpisodes.sortedWith(
+                        compareBy<VegaEpisode> { ep ->
+                            val cls = classifyReleaseAudio(
+                                title = "${selectedGroup.title} ${selectedGroup.quality} ${ep.title}",
+                                providerId = providerEntry.value
+                            )
+                            when (prefCode) {
+                                NxshaAudioPolicy.CODE_ENG -> when (cls.priorityRank) { 1 -> 0; 0 -> 1; else -> 2 }
+                                NxshaAudioPolicy.CODE_DEFAULT -> when (cls.priorityRank) { 2 -> 0; 0 -> 1; else -> 2 }
+                                else -> cls.priorityRank
+                            }
+                        }.thenBy { ep ->
+                            val token = detectResolutionToken("${ep.title} ${selectedGroup.quality} ${selectedGroup.title}") ?: "480p"
+                            com.example.data.playback.NetworkQualityAdvisor.resolutionLadderRank(token)
+                        }
                     )
-                )
+                    for (ep in sortedEps.take(maxDirectPerGroup)) {
+                        if (tasks.size >= maxTaskSample) break
+                        val ctxText = listOf(selectedGroup.title, selectedGroup.quality, ep.title)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" ")
+                        val resHint = listOf(ep.title, selectedGroup.quality, selectedGroup.title)
+                            .firstNotNullOfOrNull { detectResolutionToken(it) }
+                        tasks.add(
+                            CandidateLinkTask(
+                                group = selectedGroup,
+                                directItem = null,
+                                targetLink = ep.link,
+                                releaseContextText = ctxText,
+                                resolutionHint = resHint
+                            )
+                        )
+                    }
+                } else {
+                    val ctxText = listOf(selectedGroup.title, selectedGroup.quality)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                    val resHint = listOf(selectedGroup.quality, selectedGroup.title)
+                        .firstNotNullOfOrNull { detectResolutionToken(it) }
+                    tasks.add(
+                        CandidateLinkTask(
+                            group = selectedGroup,
+                            directItem = null,
+                            targetLink = epLink,
+                            releaseContextText = ctxText,
+                            resolutionHint = resHint
+                        )
+                    )
+                }
             }
         }
 

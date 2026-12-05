@@ -32,56 +32,181 @@ class CloudStreamSafeAdapterEngine(
 ) {
 
     /**
-     * Resolves a canonical bundled adapter key from a CloudStream plugin's `internalName` or `name`.
+     * Resolves a canonical bundled adapter key from a CloudStream plugin's `internalName` or `name`
+     * across Phisher98, CSX (Megix), Redowan, and CNCVerse repositories.
      */
     fun resolveAdapterKey(internalName: String, displayName: String): String {
         val combined = "$internalName $displayName".lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]+"), "")
         return when {
             combined.contains("castle") || combined.contains("hlowb") -> "castle"
-            combined.contains("moviebox") || combined.contains("aoneroom") || combined.contains("superstream") || combined.contains("showbox") -> "movieBoxWeb"
-            combined.contains("vegamovies") || combined.contains("vega") || combined.contains("rogmovies") -> "vega"
-            combined.contains("4khdhub") -> "4khdhub"
-            combined.contains("hdhub4u") || combined.contains("hdhub") -> "hdhub4u"
-            combined.contains("moviesmod") || combined.contains("topmovies") -> "mod"
+            combined.contains("moviebox") || combined.contains("aoneroom") ||
+                combined.contains("superstream") || combined.contains("showbox") ||
+                combined.contains("cinestream") || combined.contains("streamplay") ||
+                combined.contains("sorastream") ||
+                combined.contains("torrastream") || combined.contains("streamflix") ||
+                combined.contains("pikashow") || combined.contains("doflix") ||
+                combined.contains("xonprovider") || combined.contains("rtally") ||
+                combined.contains("watch32") -> "movieBoxWeb"
+            combined.contains("vegamovies") || combined.contains("vega") ||
+                combined.contains("rogmovies") -> "vega"
+            combined.contains("4khdhub") || combined.contains("fourkhdhub") -> "4khdhub"
+            combined.contains("hdhub4u") || combined.contains("hdhub") ||
+                combined.contains("cncverse") -> "hdhub4u"
+            combined.contains("topmovies") || combined.contains("moviesleech") -> "topmovies"
+            combined.contains("moviesmod") -> "mod"
             combined.contains("moviesdrive") || combined.contains("mdrive") -> "drive"
             combined.contains("uhdmovies") -> "uhd"
             combined.contains("multimovies") -> "multi"
-            combined.contains("hianime") || combined.contains("aniwatch") || combined.contains("zoro") -> "hianime"
-            combined.contains("cinemaluxe") || combined.contains("luxmovies") -> "lux"
-            combined.contains("katmovie") -> "kat"
+            combined.contains("cinevood") || combined.contains("1cinevood") ||
+                combined.contains("cinevez") ||
+                combined.contains("tamilblasters") || combined.contains("tamilmv") ||
+                combined.contains("movierulz") || combined.contains("masstamilan") ||
+                combined.contains("tamilian") || combined.contains("einthusan") -> "1cinevood"
+            combined.contains("bollyflix") || combined.contains("9kmovies") ||
+                combined.contains("themoviesflix") || combined.contains("moviesflix") ||
+                combined.contains("extraflix") || combined.contains("hdmovie2") ||
+                combined.contains("hindmoviez") || combined.contains("allmovieland") ||
+                combined.contains("dudefilms") || combined.contains("xdmovies") ||
+                combined.contains("zinkmovies") || combined.contains("desicinemas") ||
+                combined.contains("piratexplay") -> "extraflix"
+            combined.contains("cinemaluxe") || combined.contains("luxmovies") -> "luxMovies"
+            combined.contains("katmovie") -> "katmovies"
             combined.contains("filmyfly") -> "filmyfly"
-            combined.contains("movies4u") -> "movies4u"
+            combined.contains("movies4u") || combined.contains("movipk") -> "movies4u"
             combined.contains("zeefliz") -> "zeefliz"
             combined.contains("world4u") -> "world4u"
+            combined.contains("gokuhd") -> "gokuHD"
+            combined.contains("eonmovies") -> "eonMovies"
+            combined.contains("moviezwap") || combined.contains("mp4moviez") -> "moviezwap"
+            combined.contains("cinefreak") || combined.contains("cinedoze") ||
+                combined.contains("mlsbd") || combined.contains("banglaplex") ||
+                combined.contains("emwbd") -> "cinefreak"
+            combined.contains("movielinkbd") || combined.contains("movienestbd") ||
+                combined.contains("circleftp") || combined.contains("roarzone") ||
+                combined.contains("bdixcloud") || combined.contains("dhakaflix") -> "movielinkdb"
+            combined.contains("animesalt") || combined.contains("animedekho") ||
+                combined.contains("animedubhindi") || combined.contains("anivortex") -> "animesalt"
+            combined.contains("animeworld") -> "animeworld"
+            combined.contains("anikoto") || combined.contains("anichi") ||
+                combined.contains("anikage") || combined.contains("anilight") ||
+                combined.contains("animesuge") || combined.contains("anizone") ||
+                combined.contains("animexin") -> "anikoto"
+            combined.contains("kickassanime") || combined.contains("animepahe") -> "kickAssAnime"
+            combined.contains("kartoons") || combined.contains("toonhub") ||
+                combined.contains("toonstream") || combined.contains("toontales") ||
+                combined.contains("topcartoons") -> "kartoons"
+            combined.contains("hianime") || combined.contains("aniwatch") || combined.contains("zoro") -> "hianime"
             combined.contains("proton") -> "protonMovies"
             combined.contains("flixhq") -> "flixhq"
-            combined.contains("kisskh") -> "kisskh"
+            combined.contains("kisskh") || combined.contains("onetouchtv") -> "kissKh"
+            combined.contains("dramacool") || combined.contains("asianc") -> "dramacool"
+            combined.contains("ringz") -> "ringz"
+            combined.contains("primewire") -> "primewire"
+            combined.contains("guardahd") -> "guardahd"
+            combined.contains("ridomovies") -> "ridomovies"
             combined.contains("archive") -> "internetArchive"
             else -> internalName.trim().ifBlank { displayName.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_") }
         }
     }
 
     /**
+     * Returns TRUE if [adapterKey] corresponds to a compiled QuickJS provider bundle in the
+     * Zenda-Cross `vega-providers` `dist/<adapterKey>/` repository.
+     */
+    fun hasBundledVegaJsAdapter(adapterKey: String): Boolean {
+        return adapterKey in BUNDLED_VEGA_JS_ADAPTER_KEYS
+    }
+
+    fun isGitHubRepoOrigin(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.US)
+        return lower.contains("raw.githubusercontent.com") ||
+            lower.contains("github.com") ||
+            lower.contains("gitlab.com") ||
+            lower.contains("codeberg.org")
+    }
+
+    /**
      * Resolves candidate live base URLs for a CloudStream plugin using user overrides,
      * synced mirror registries, and the bundled profile mirror list.
+     * Never includes GitHub repository folder URLs (`raw.githubusercontent.com/.../builds`) as media domains.
      */
     suspend fun resolveCandidateDomains(entry: VegaProviderManifestEntry): List<String> {
         val adapterKey = entry.adapterKey.ifBlank { resolveAdapterKey(entry.value, entry.displayName) }
         val customUrl = baseUrlLookup(entry.value).trim().ifBlank { baseUrlLookup(adapterKey).trim() }
         val profile = VegaProviderProfileRegistry.profileFor(adapterKey)
         return buildList {
-            if (customUrl.startsWith("http")) add(customUrl.trimEnd('/'))
-            if (entry.scriptBaseUrl.startsWith("http") && !entry.scriptBaseUrl.endsWith(".cs3", ignoreCase = true)) {
+            if (customUrl.startsWith("http") && !isGitHubRepoOrigin(customUrl)) {
+                add(customUrl.trimEnd('/'))
+            }
+            if (entry.scriptBaseUrl.startsWith("http") &&
+                !entry.scriptBaseUrl.endsWith(".cs3", ignoreCase = true) &&
+                !isGitHubRepoOrigin(entry.scriptBaseUrl)
+            ) {
                 add(entry.scriptBaseUrl.trimEnd('/'))
             }
+            VegaProviderRepository.DEFAULT_PROVIDER_BASE_URLS[adapterKey]
+                ?.takeIf { it.startsWith("http") && !isGitHubRepoOrigin(it) }
+                ?.let { add(it.trimEnd('/')) }
             profile.fallbackDomains.forEach { dom ->
-                if (dom.startsWith("http")) add(dom.trimEnd('/'))
-            }
-            VegaProviderRepository.DEFAULT_PROVIDER_BASE_URLS[adapterKey]?.takeIf { it.startsWith("http") }?.let {
-                add(it.trimEnd('/'))
+                if (dom.startsWith("http") && !isGitHubRepoOrigin(dom)) add(dom.trimEnd('/'))
             }
         }.distinct()
+    }
+
+    companion object {
+        val BUNDLED_VEGA_JS_ADAPTER_KEYS: Set<String> = setOf(
+            "vega",
+            "hdhub4u",
+            "4khdhub",
+            "mod",
+            "topmovies",
+            "drive",
+            "uhd",
+            "multi",
+            "movieBoxWeb",
+            "castle",
+            "1cinevood",
+            "extraflix",
+            "luxMovies",
+            "katmovies",
+            "filmyfly",
+            "movies4u",
+            "zeefliz",
+            "world4u",
+            "gokuHD",
+            "eonMovies",
+            "moviezwap",
+            "cinefreak",
+            "movielinkdb",
+            "animesalt",
+            "animeworld",
+            "anikoto",
+            "kickAssAnime",
+            "kartoons",
+            "hianime",
+            "protonMovies",
+            "flixhq",
+            "kissKh",
+            "kisskh",
+            "dramacool",
+            "ringz",
+            "primewire",
+            "guardahd",
+            "ridomovies",
+            "autoEmbed",
+            "internetArchive",
+            "Joya9tv",
+            "skyMovieHD",
+            "katMovieFix",
+            "kmMovies",
+            "ogomovies",
+            "123Movies",
+            "showbox",
+            "animeetsu",
+            "tokyoInsider",
+            "rareanimes"
+        )
     }
 
     /**

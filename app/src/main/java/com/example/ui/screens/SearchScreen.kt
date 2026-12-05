@@ -244,7 +244,7 @@ fun SearchScreen(
             .background(ObsidianBlack)
             .statusBarsPadding()
     ) {
-        // Sleek Modern Search Header
+        // Clean Minimal Search Header
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -255,29 +255,13 @@ fun SearchScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.5.dp)
-                            .height(22.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color(0xFFFFD166), LumGold)
-                                )
-                            )
-                    )
-                    Text(
-                        text = "Search",
-                        style = MaterialTheme.typography.headlineLarge.copy(
-                            fontWeight = FontWeight.ExtraBold
-                        ),
-                        color = TextPrimary
-                    )
-                }
+                Text(
+                    text = "Search",
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = TextPrimary
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -297,18 +281,18 @@ fun SearchScreen(
                         onClick = { onToggleVegaExpand(!vegaExpandEnabled) },
                         shape = CircleShape,
                         color = if (expandActiveUi) {
-                            LumGold.copy(alpha = 0.22f)
+                            LumGold.copy(alpha = 0.18f)
                         } else if (vegaExpandEnabled) {
-                            LumGold.copy(alpha = 0.14f)
+                            LumGold.copy(alpha = 0.12f)
                         } else {
-                            Color(0xFF12141C)
+                            DeepSurface
                         },
                         border = BorderStroke(
                             width = 1.dp,
                             color = if (expandActiveUi || vegaExpandEnabled) {
-                                LumGold
+                                LumGold.copy(alpha = 0.7f)
                             } else {
-                                Color.White.copy(alpha = 0.12f)
+                                Color.White.copy(alpha = 0.08f)
                             }
                         ),
                         modifier = Modifier
@@ -333,13 +317,13 @@ fun SearchScreen(
                                     "Expand"
                                 },
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (expandActiveUi || vegaExpandEnabled) FontWeight.ExtraBold else FontWeight.SemiBold
+                                    fontWeight = if (expandActiveUi || vegaExpandEnabled) FontWeight.Bold else FontWeight.Medium
                                 ),
                                 color = if (expandActiveUi || vegaExpandEnabled) Color.White else TextPrimary
                             )
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(6.dp)
                                     .clip(CircleShape)
                                     .background(
                                         when {
@@ -362,15 +346,15 @@ fun SearchScreen(
                 },
                 placeholder = {
                     Text(
-                        text = "Movies, web series, genres, actors...",
-                        color = TextSecondary.copy(alpha = 0.78f)
+                        text = "Movies, series, anime, genres...",
+                        color = TextSecondary.copy(alpha = 0.75f)
                     )
                 },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = LumGold
+                        tint = TextSecondary
                     )
                 },
                 trailingIcon = {
@@ -391,12 +375,12 @@ fun SearchScreen(
                     }
                 },
                 singleLine = true,
-                shape = CircleShape,
+                shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color(0xFF13151E),
-                    unfocusedContainerColor = Color(0xFF11131B),
-                    focusedBorderColor = LumGold,
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.11f),
+                    focusedContainerColor = CardSurface,
+                    unfocusedContainerColor = DeepSurface,
+                    focusedBorderColor = LumGold.copy(alpha = 0.7f),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.08f),
                     focusedTextColor = TextPrimary,
                     unfocusedTextColor = TextPrimary,
                     cursorColor = LumGold

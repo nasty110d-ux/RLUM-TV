@@ -72,9 +72,15 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "vega",
-            defaultReferer = "https://vegamovies.rs/",
-            defaultOrigin = "https://vegamovies.rs",
-            fallbackDomains = listOf("https://vegamovies.rs", "https://vegamovies.ms", "https://vegamovies.yt"),
+            defaultReferer = "https://vegamovies.latino/",
+            defaultOrigin = "https://vegamovies.latino",
+            fallbackDomains = listOf(
+                "https://vegamovies.latino",
+                "https://rogmovies.beauty",
+                "https://vegamovies.rs",
+                "https://vegamovies.ms",
+                "https://vegamovies.yt"
+            ),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -82,9 +88,14 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "hdhub4u",
-            defaultReferer = "https://hdhub4u.tv/",
-            defaultOrigin = "https://hdhub4u.tv",
-            fallbackDomains = listOf("https://hdhub4u.tv", "https://hdhub4u.rehab", "https://hdhub4u.foo"),
+            defaultReferer = "https://new17.hdhub4u.cl/",
+            defaultOrigin = "https://new17.hdhub4u.cl",
+            fallbackDomains = listOf(
+                "https://new17.hdhub4u.cl",
+                "https://hdhub4u.tv",
+                "https://hdhub4u.rehab",
+                "https://hdhub4u.foo"
+            ),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -92,9 +103,13 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "4khdhub",
-            defaultReferer = "https://4khdhub.dad/",
-            defaultOrigin = "https://4khdhub.dad",
-            fallbackDomains = listOf("https://4khdhub.dad", "https://4khdhub.fans"),
+            defaultReferer = "https://4khdhub.one/",
+            defaultOrigin = "https://4khdhub.one",
+            fallbackDomains = listOf(
+                "https://4khdhub.one",
+                "https://4khdhub.dad",
+                "https://4khdhub.fans"
+            ),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -102,9 +117,15 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "mod",
-            defaultReferer = "https://moviesmod.plus/",
-            defaultOrigin = "https://moviesmod.plus",
-            fallbackDomains = listOf("https://moviesmod.plus", "https://moviesmod.email", "https://moviesmod.zip"),
+            defaultReferer = "https://moviesmod.free/",
+            defaultOrigin = "https://moviesmod.free",
+            fallbackDomains = listOf(
+                "https://moviesmod.free",
+                "https://moviesleech.help",
+                "https://moviesmod.plus",
+                "https://moviesmod.email",
+                "https://moviesmod.zip"
+            ),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -112,9 +133,14 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "drive",
-            defaultReferer = "https://moviesdrive.design/",
-            defaultOrigin = "https://moviesdrive.design",
-            fallbackDomains = listOf("https://moviesdrive.design", "https://moviesdrive.cv", "https://moviesdrive.ma"),
+            defaultReferer = "https://new5.moviesdrive.cyou/",
+            defaultOrigin = "https://new5.moviesdrive.cyou",
+            fallbackDomains = listOf(
+                "https://new5.moviesdrive.cyou",
+                "https://moviesdrive.design",
+                "https://moviesdrive.cv",
+                "https://moviesdrive.ma"
+            ),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -132,9 +158,13 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "multi",
-            defaultReferer = "https://multimovies.lat/",
-            defaultOrigin = "https://multimovies.lat",
-            fallbackDomains = listOf("https://multimovies.lat", "https://multimovies.life"),
+            defaultReferer = "https://m1.multimovies.courses/",
+            defaultOrigin = "https://m1.multimovies.courses",
+            fallbackDomains = listOf(
+                "https://m1.multimovies.courses",
+                "https://multimovies.lat",
+                "https://multimovies.life"
+            ),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -142,9 +172,39 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "uhd",
-            defaultReferer = "https://uhdmovies.bet/",
-            defaultOrigin = "https://uhdmovies.bet",
-            fallbackDomains = listOf("https://uhdmovies.bet", "https://uhdmovies.fans"),
+            defaultReferer = "https://uhdmovies.ceo/",
+            defaultOrigin = "https://uhdmovies.ceo",
+            fallbackDomains = listOf(
+                "https://uhdmovies.ceo",
+                "https://uhdmovies.bet",
+                "https://uhdmovies.fans"
+            ),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Movies", "Series")
+        ),
+        VegaProviderProfile(
+            providerId = "1cinevood",
+            defaultReferer = "https://new3.cinevood.plus/",
+            defaultOrigin = "https://new3.cinevood.plus",
+            fallbackDomains = listOf(
+                "https://new3.cinevood.plus",
+                "https://1cinevood.site"
+            ),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Movies", "Series")
+        ),
+        VegaProviderProfile(
+            providerId = "extraflix",
+            defaultReferer = "https://e14.extraflix.mobi/",
+            defaultOrigin = "https://e14.extraflix.mobi",
+            fallbackDomains = listOf(
+                "https://e14.extraflix.mobi",
+                "https://extraflix.mobi"
+            ),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true,
@@ -172,54 +232,54 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "lux",
-            defaultReferer = "https://cinemaluxe.store/",
-            defaultOrigin = "https://cinemaluxe.store",
-            fallbackDomains = listOf("https://cinemaluxe.store", "https://cinemaluxe.dad", "https://cinemaluxe.fans"),
+            defaultReferer = "https://rogmovies.beauty/",
+            defaultOrigin = "https://rogmovies.beauty",
+            fallbackDomains = listOf("https://rogmovies.beauty", "https://cinemaluxe.store", "https://cinemaluxe.dad"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "luxMovies",
-            defaultReferer = "https://cinemaluxe.store/",
-            defaultOrigin = "https://cinemaluxe.store",
-            fallbackDomains = listOf("https://cinemaluxe.store", "https://cinemaluxe.dad", "https://cinemaluxe.fans"),
+            defaultReferer = "https://rogmovies.beauty/",
+            defaultOrigin = "https://rogmovies.beauty",
+            fallbackDomains = listOf("https://rogmovies.beauty", "https://cinemaluxe.store", "https://cinemaluxe.dad"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "cinemaLuxe",
-            defaultReferer = "https://cinemaluxe.store/",
-            defaultOrigin = "https://cinemaluxe.store",
-            fallbackDomains = listOf("https://cinemaluxe.store", "https://cinemaluxe.dad", "https://cinemaluxe.fans"),
+            defaultReferer = "https://rogmovies.beauty/",
+            defaultOrigin = "https://rogmovies.beauty",
+            fallbackDomains = listOf("https://rogmovies.beauty", "https://cinemaluxe.store", "https://cinemaluxe.dad"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "kat",
-            defaultReferer = "https://katmoviehd.rodeo/",
-            defaultOrigin = "https://katmoviehd.rodeo",
-            fallbackDomains = listOf("https://katmoviehd.rodeo", "https://katmoviehd.nl", "https://katmoviehd.my"),
+            defaultReferer = "https://new.katmoviehd.top/",
+            defaultOrigin = "https://new.katmoviehd.top",
+            fallbackDomains = listOf("https://new.katmoviehd.top", "https://katmoviehd.rodeo", "https://katmoviehd.nl"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "katmovies",
-            defaultReferer = "https://katmoviehd.rodeo/",
-            defaultOrigin = "https://katmoviehd.rodeo",
-            fallbackDomains = listOf("https://katmoviehd.rodeo", "https://katmoviehd.nl", "https://katmoviehd.my"),
+            defaultReferer = "https://new.katmoviehd.top/",
+            defaultOrigin = "https://new.katmoviehd.top",
+            fallbackDomains = listOf("https://new.katmoviehd.top", "https://katmoviehd.rodeo", "https://katmoviehd.nl"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
-            providerId = "Topmovies",
-            defaultReferer = "https://topmovies.bet/",
-            defaultOrigin = "https://topmovies.bet",
-            fallbackDomains = listOf("https://topmovies.bet", "https://topmovies.autos", "https://topmovies.beer"),
+            providerId = "topmovies",
+            defaultReferer = "https://moviesleech.help/",
+            defaultOrigin = "https://moviesleech.help",
+            fallbackDomains = listOf("https://moviesleech.help", "https://topmovies.bet", "https://topmovies.autos"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -235,30 +295,117 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "movies4u",
-            defaultReferer = "https://movies4u.vip/",
-            defaultOrigin = "https://movies4u.vip",
-            fallbackDomains = listOf("https://movies4u.vip", "https://movies4u.bids", "https://movies4u.lol"),
+            defaultReferer = "https://movies4u.tc/",
+            defaultOrigin = "https://movies4u.tc",
+            fallbackDomains = listOf("https://movies4u.tc", "https://movies4u.vip", "https://movies4u.bids"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "zeefliz",
-            defaultReferer = "https://zeefliz.store/",
-            defaultOrigin = "https://zeefliz.store",
-            fallbackDomains = listOf("https://zeefliz.store", "https://zeefliz.dad", "https://zeefliz.ink"),
+            defaultReferer = "https://zeefliz.life/",
+            defaultOrigin = "https://zeefliz.life",
+            fallbackDomains = listOf("https://zeefliz.life", "https://zeefliz.store", "https://zeefliz.dad"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "world4u",
-            defaultReferer = "https://world4ufree.ist/",
-            defaultOrigin = "https://world4ufree.ist",
-            fallbackDomains = listOf("https://world4ufree.ist", "https://world4ufree.boutique", "https://world4ufree.surf"),
+            defaultReferer = "https://world4ufree.men/",
+            defaultOrigin = "https://world4ufree.men",
+            fallbackDomains = listOf("https://world4ufree.men", "https://world4ufree.ist", "https://world4ufree.boutique"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "gokuHD",
+            defaultReferer = "https://gokuhd.my/",
+            defaultOrigin = "https://gokuhd.my",
+            fallbackDomains = listOf("https://gokuhd.my"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "cinefreak",
+            defaultReferer = "https://cinefreak.net/",
+            defaultOrigin = "https://cinefreak.net",
+            fallbackDomains = listOf("https://cinefreak.net"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "movielinkdb",
+            defaultReferer = "https://movielinkbd.to/",
+            defaultOrigin = "https://movielinkbd.to",
+            fallbackDomains = listOf("https://movielinkbd.to", "https://cinefreak.net"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "animesalt",
+            defaultReferer = "https://animesalt.in/",
+            defaultOrigin = "https://animesalt.in",
+            fallbackDomains = listOf("https://animesalt.in"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Anime", "Series")
+        ),
+        VegaProviderProfile(
+            providerId = "animeworld",
+            defaultReferer = "https://watchanimeworld.one/",
+            defaultOrigin = "https://watchanimeworld.one",
+            fallbackDomains = listOf("https://watchanimeworld.one"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Anime", "Series")
+        ),
+        VegaProviderProfile(
+            providerId = "anikoto",
+            defaultReferer = "https://anikototv.bz/",
+            defaultOrigin = "https://anikototv.bz",
+            fallbackDomains = listOf("https://anikototv.bz"),
+            supportsHindi = false,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Anime")
+        ),
+        VegaProviderProfile(
+            providerId = "kickAssAnime",
+            defaultReferer = "https://kaa.lt/",
+            defaultOrigin = "https://kaa.lt",
+            fallbackDomains = listOf("https://kaa.lt"),
+            supportsHindi = false,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Anime")
+        ),
+        VegaProviderProfile(
+            providerId = "kartoons",
+            defaultReferer = "https://api.kartoons.fun/",
+            defaultOrigin = "https://api.kartoons.fun",
+            fallbackDomains = listOf("https://api.kartoons.fun"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Anime", "Series")
+        ),
+        VegaProviderProfile(
+            providerId = "dramacool",
+            defaultReferer = "https://asianc.id/",
+            defaultOrigin = "https://asianc.id",
+            fallbackDomains = listOf("https://asianc.id"),
+            supportsHindi = false,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Series")
         ),
         VegaProviderProfile(
             providerId = "animeetsu",
@@ -282,9 +429,9 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "kisskh",
-            defaultReferer = "https://kisskh.co/",
-            defaultOrigin = "https://kisskh.co",
-            fallbackDomains = listOf("https://kisskh.co", "https://kisskh.la", "https://kisskh.ovh"),
+            defaultReferer = "https://kisskh.do/",
+            defaultOrigin = "https://kisskh.do",
+            fallbackDomains = listOf("https://kisskh.do", "https://kisskh.co", "https://kisskh.la", "https://kisskh.ovh"),
             supportsHindi = false,
             supportsMultiRes = true,
             supportsDownloads = false,
@@ -312,36 +459,36 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "eonMovies",
-            defaultReferer = "https://eonmovies.com/",
-            defaultOrigin = "https://eonmovies.com",
-            fallbackDomains = listOf("https://eonmovies.com", "https://eonmovies.vip"),
+            defaultReferer = "https://new4.eonmovies.click/",
+            defaultOrigin = "https://new4.eonmovies.click",
+            fallbackDomains = listOf("https://new4.eonmovies.click", "https://eonmovies.com", "https://eonmovies.vip"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "moviezwap",
-            defaultReferer = "https://www.moviezwap.pink/",
-            defaultOrigin = "https://www.moviezwap.pink",
-            fallbackDomains = listOf("https://www.moviezwap.pink", "https://www.moviezwap.guru", "https://www.moviezwap.surf"),
+            defaultReferer = "https://www.moviezwap.boo/",
+            defaultOrigin = "https://www.moviezwap.boo",
+            fallbackDomains = listOf("https://www.moviezwap.boo", "https://www.moviezwap.pink", "https://www.moviezwap.guru"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "Joya9tv",
-            defaultReferer = "https://joya9tv.com/",
-            defaultOrigin = "https://joya9tv.com",
-            fallbackDomains = listOf("https://joya9tv.com", "https://joya9tv.net"),
+            defaultReferer = "https://joya9tv1.com/",
+            defaultOrigin = "https://joya9tv1.com",
+            fallbackDomains = listOf("https://joya9tv1.com", "https://joya9tv.com", "https://joya9tv.net"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "protonMovies",
-            defaultReferer = "https://protonmovies.top/",
-            defaultOrigin = "https://protonmovies.top",
-            fallbackDomains = listOf("https://protonmovies.top", "https://protonmovies.pics", "https://protonmovies.ink"),
+            defaultReferer = "https://m2.protonmovies.Space/",
+            defaultOrigin = "https://m2.protonmovies.Space",
+            fallbackDomains = listOf("https://m2.protonmovies.Space", "https://protonmovies.top", "https://protonmovies.pics"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -384,18 +531,18 @@ object VegaProviderProfileRegistry {
         ),
         VegaProviderProfile(
             providerId = "primewire",
-            defaultReferer = "https://www.primewire.tf/",
-            defaultOrigin = "https://www.primewire.tf",
-            fallbackDomains = listOf("https://www.primewire.tf", "https://www.primewire.mov"),
+            defaultReferer = "https://primewire.pw/",
+            defaultOrigin = "https://primewire.pw",
+            fallbackDomains = listOf("https://primewire.pw", "https://www.primewire.tf", "https://www.primewire.mov"),
             supportsHindi = false,
             supportsMultiRes = true,
             supportsDownloads = true
         ),
         VegaProviderProfile(
             providerId = "kmMovies",
-            defaultReferer = "https://kmmovies.store/",
-            defaultOrigin = "https://kmmovies.store",
-            fallbackDomains = listOf("https://kmmovies.store", "https://kmmovies.lol", "https://kmmovies.life"),
+            defaultReferer = "https://my.kmmovies.best/",
+            defaultOrigin = "https://my.kmmovies.best",
+            fallbackDomains = listOf("https://my.kmmovies.best", "https://kmmovies.store", "https://kmmovies.lol"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -408,23 +555,79 @@ object VegaProviderProfileRegistry {
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "skyMovieHD",
+            defaultReferer = "https://new6.skymovieshd.clinic/",
+            defaultOrigin = "https://new6.skymovieshd.clinic",
+            fallbackDomains = listOf("https://new6.skymovieshd.clinic"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "katMovieFix",
+            defaultReferer = "https://katmoviefix.study/",
+            defaultOrigin = "https://katmoviefix.study",
+            fallbackDomains = listOf("https://katmoviefix.study"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "rareanimes",
+            defaultReferer = "https://www.rareanimes.foo/",
+            defaultOrigin = "https://www.rareanimes.foo",
+            fallbackDomains = listOf("https://www.rareanimes.foo"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Anime")
+        ),
+        VegaProviderProfile(
+            providerId = "filmyfly",
+            defaultReferer = "https://www.filmyfly.Deferred.com/",
+            defaultOrigin = "https://www.filmyfly.Deferred.com",
+            fallbackDomains = listOf("https://www.filmyfly.Deferred.com", "https://filmyfly.durban", "https://filmyfly.vet"),
+            supportsHindi = true,
+            supportsMultiRes = true,
+            supportsDownloads = true
+        ),
+        VegaProviderProfile(
+            providerId = "hianime",
+            defaultReferer = "https://hianime.to/",
+            defaultOrigin = "https://hianime.to",
+            fallbackDomains = listOf("https://hianime.to", "https://hianime.nz", "https://hianime.sx"),
+            supportsHindi = false,
+            supportsMultiRes = true,
+            supportsDownloads = true,
+            categories = setOf("Anime")
         )
     ).associateBy { it.providerId.lowercase(Locale.US) }
 
+    private val sharedAdapterResolver = CloudStreamSafeAdapterEngine()
+
     fun profileFor(providerId: String): VegaProviderProfile {
-        val clean = VegaProviderIds.extractVegaValue(providerId).trim()
+        val clean = VegaProviderIds.extractVegaValue(providerId).trim().removePrefix("cs_")
         val lower = clean.lowercase(Locale.US)
         PROFILES[lower]?.let { return it }
+        val canonicalKey = sharedAdapterResolver.resolveAdapterKey(clean, clean)
+        PROFILES[canonicalKey.lowercase(Locale.US)]?.let { return it }
         val inferredHindi = lower.contains("hindi") || lower.contains("bolly") ||
             lower.contains("hub") || lower.contains("filmy") || lower.contains("vega") ||
             lower.contains("movie") || lower.contains("lux") || lower.contains("kat") ||
-            lower.contains("des")
-        val inferredStreamOnly = clean in VegaProviderRepository.STREAM_ONLY_PROVIDERS
-        val defaultUrl = VegaProviderRepository.DEFAULT_PROVIDER_BASE_URLS[clean].orEmpty()
+            lower.contains("des") || lower.contains("vood") || lower.contains("flix") ||
+            lower.contains("cnc") || lower.contains("drive") || lower.contains("mod")
+        val inferredStreamOnly = clean in VegaProviderRepository.STREAM_ONLY_PROVIDERS ||
+            canonicalKey in VegaProviderRepository.STREAM_ONLY_PROVIDERS
+        val defaultUrl = VegaProviderRepository.DEFAULT_PROVIDER_BASE_URLS[clean]
+            ?: VegaProviderRepository.DEFAULT_PROVIDER_BASE_URLS[canonicalKey]
+            ?: ""
         return VegaProviderProfile(
             providerId = clean,
             defaultReferer = if (defaultUrl.isNotBlank()) "${defaultUrl.trimEnd('/')}/" else "",
             defaultOrigin = defaultUrl.trimEnd('/'),
+            fallbackDomains = if (defaultUrl.isNotBlank()) listOf(defaultUrl.trimEnd('/')) else emptyList(),
             supportsHindi = inferredHindi,
             supportsMultiRes = true,
             supportsDownloads = !inferredStreamOnly,

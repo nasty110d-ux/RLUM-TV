@@ -76,13 +76,17 @@ import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vega.ProviderDiagnosticStageStatus
 import com.example.vega.ProviderRepositoryType
 import com.example.vega.ProviderSortOrder
 import com.example.vega.SmartContentFilterEngine
 import com.example.vega.SmartSourceFilter
+import com.example.vega.SmartVegaProviderRecommendation
 import com.example.vega.UserRepositoryConfig
 import com.example.vega.VegaCompatibilityLevel
+import com.example.vega.VegaProviderDiagnosticReport
 import com.example.vega.VegaProviderProfileRegistry
+import com.example.vega.VegaProviderRepository
 import com.example.vega.VegaProviderRuntimeStatus
 import com.example.vega.VegaProviderUiState
 
@@ -146,6 +150,13 @@ fun ManageProvidersScreen(
 
     val compatibleProviders = remember(vegaProviders) {
         vegaProviders.filter { !it.manifest.disabled }
+    }
+
+    val smartRecommendations = remember(compatibleProviders) {
+        VegaProviderRepository.buildSmartProviderRecommendationsForStreamingAndDownloading(
+            states = compatibleProviders,
+            limit = 6
+        )
     }
 
     val (healthyPool, unavailablePool) = remember(compatibleProviders, runtimeHealth) {
@@ -270,10 +281,44 @@ fun ManageProvidersScreen(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Paste a Vega manifest.json, GitHub owner/repo, or CloudStream repo.json / plugins.json / cloudstreamrepo:// URL.",
+                        text = "Paste a Vega manifest.json, GitHub owner/repo, or CloudStream repo.json / plugins.json / cloudstreamrepo:// URL, or pick a verified preset:",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_repo_presets_row")
+                    ) {
+                        items(
+                            VegaProviderRepository.PRESET_COMMUNITY_REPOSITORIES,
+                            key = { it.second }
+                        ) { (presetName, presetUrl) ->
+                            val isCsPreset = presetUrl.startsWith("cloudstreamrepo://", ignoreCase = true) ||
+                                presetName.contains("(CS)", ignoreCase = true)
+                            val presetColor = if (isCsPreset) LumYellow else LumGold
+                            Surface(
+                                color = presetColor.copy(alpha = 0.14f),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, presetColor.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        repoUrlInput = presetUrl
+                                        repoNameInput = presetName
+                                        if (repositoryActionError != null) onClearRepositoryError()
+                                    }
+                                    .testTag("add_repo_preset_${presetName.lowercase().replace(" ", "_")}")
+                            ) {
+                                Text(
+                                    text = presetName,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = presetColor,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = repoUrlInput,
                         onValueChange = {
@@ -439,13 +484,13 @@ fun ManageProvidersScreen(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             placeholder = {
-                Text("Search Vega & CloudStream providers...", color = TextSecondary)
+                Text("Search Vega & CloudStream providers...", color = TextSecondary.copy(alpha = 0.8f))
             },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = LumGold
+                    tint = TextSecondary
                 )
             },
             trailingIcon = {
@@ -460,12 +505,12 @@ fun ManageProvidersScreen(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = CardSurface,
-                unfocusedContainerColor = CardSurface,
-                focusedBorderColor = LumGold,
-                unfocusedBorderColor = SubtleBorder,
+                unfocusedContainerColor = DeepSurface,
+                focusedBorderColor = LumGold.copy(alpha = 0.7f),
+                unfocusedBorderColor = Color.White.copy(alpha = 0.08f),
                 focusedTextColor = TextPrimary,
                 unfocusedTextColor = TextPrimary,
                 cursorColor = LumGold
@@ -488,8 +533,8 @@ fun ManageProvidersScreen(
                 Surface(
                     onClick = { activeFilter = chip },
                     shape = CircleShape,
-                    color = if (active) LumGold else CardSurface,
-                    border = if (active) null else BorderStroke(1.dp, SubtleBorder),
+                    color = if (active) LumGold else DeepSurface,
+                    border = if (active) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
                     modifier = Modifier.testTag("manage_providers_filter_${chip.name.lowercase()}")
                 ) {
                     Text(
@@ -517,15 +562,15 @@ fun ManageProvidersScreen(
                         onClearRepositoryError()
                         showAddRepoDialog = true
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
                         .testTag("manage_providers_add_repo_btn")
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text("Add Repo", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                 }
             }
@@ -535,39 +580,39 @@ fun ManageProvidersScreen(
                         val orders = ProviderSortOrder.entries
                         sortOrder = orders[(orders.indexOf(sortOrder) + 1) % orders.size]
                     },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.5f)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
                         .testTag("manage_providers_sort_btn")
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, tint = LumYellow, modifier = Modifier.size(15.dp))
+                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text(sortOrder.label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = LumYellow)
+                    Text(sortOrder.label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
                 }
             }
             item {
                 OutlinedButton(
                     onClick = onEnableRecommended,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
                         .testTag("manage_providers_recommended_btn")
                 ) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = LumGold, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("Recommended", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
+                    Text("Recommended", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
                 }
             }
             item {
                 OutlinedButton(
                     onClick = onEnableAll,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
                         .testTag("manage_providers_enable_all_btn")
@@ -578,9 +623,9 @@ fun ManageProvidersScreen(
             item {
                 OutlinedButton(
                     onClick = if (vegaEffectiveActive) onDisableAll else onSelectNxshaEngine,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
                         .testTag("manage_providers_disable_all_btn")
@@ -592,9 +637,9 @@ fun ManageProvidersScreen(
                 OutlinedButton(
                     onClick = onSyncManifest,
                     enabled = !isSyncingManifest,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
                         .testTag("manage_providers_sync_btn")
@@ -603,7 +648,7 @@ fun ManageProvidersScreen(
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), color = LumGold, strokeWidth = 2.dp)
                     } else {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Sync providers", tint = LumGold, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text("Sync All", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
                     }
                 }
@@ -612,9 +657,9 @@ fun ManageProvidersScreen(
                 OutlinedButton(
                     onClick = onTestAll,
                     enabled = !isTestingAll,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, LumGold.copy(alpha = 0.5f)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 40.dp)
                         .testTag("manage_providers_test_all_btn")
@@ -624,8 +669,8 @@ fun ManageProvidersScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Checking...", style = MaterialTheme.typography.labelMedium, color = LumYellow)
                     } else {
-                        Icon(Icons.Rounded.Verified, contentDescription = null, tint = LumYellow, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(Icons.Rounded.Verified, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text("Test Health", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
                     }
                 }
@@ -807,6 +852,116 @@ fun ManageProvidersScreen(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Smart Best Choices for Streaming & Downloading (shown for full repos or diagnosed pools)
+            if (smartRecommendations.isNotEmpty() &&
+                (compatibleProviders.size > 3 || compatibleProviders.any { it.diagnosticReport != null })
+            ) {
+                item(key = "manage_providers_smart_recommendations_hub") {
+                    Surface(
+                        color = DeepSurface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, LumGold.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("manage_providers_smart_recommendations_section")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Best Choices for Stream & Download",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = LumGold
+                                    )
+                                    Text(
+                                        text = "Ranked by Hindi audio priority, 480p+ multi-res, & direct download extraction",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onEnableRecommended,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("manage_providers_apply_smart_picks_btn")
+                                ) {
+                                    Text("Apply Best", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = SuccessGreen)
+                                }
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(smartRecommendations, key = { it.providerId }) { rec ->
+                                    val isCsRec = rec.sourceType == ProviderRepositoryType.CLOUDSTREAM
+                                    val recBadgeColor = if (isCsRec) LumYellow else LumGold
+                                    Surface(
+                                        color = CardSurface,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, SubtleBorder),
+                                        modifier = Modifier
+                                            .clickable {
+                                                onToggleStreaming(rec.providerId, true)
+                                                if (rec.supportsDownloads) {
+                                                    onToggleDownloading(rec.providerId, true)
+                                                }
+                                            }
+                                            .testTag("manage_smart_rec_${rec.providerId}")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = rec.displayName,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = TextPrimary,
+                                                    maxLines = 1
+                                                )
+                                                Surface(
+                                                    color = recBadgeColor.copy(alpha = 0.16f),
+                                                    shape = CircleShape
+                                                ) {
+                                                    Text(
+                                                        text = rec.sourceType.badgeLabel,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = recBadgeColor,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = buildString {
+                                                    append(if (rec.supportsDownloads) "Stream + DL" else "Stream")
+                                                    if (rec.supportsHindi) append(" · Hindi")
+                                                    if (rec.supportsMultiRes) append(" · 480p+")
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SuccessGreen,
+                                                maxLines = 1
+                                            )
                                         }
                                     }
                                 }
@@ -1177,6 +1332,14 @@ private fun ManageProviderRowCard(
                 }
             }
 
+            // Real-time 4-stage diagnostic report (Bundle · Search · Meta · Stream/DL + Auto-Mirror Repair)
+            item.diagnosticReport?.let { diag ->
+                DiagnosticStageRow(
+                    providerValue = entry.value,
+                    report = diag
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1250,3 +1413,96 @@ private fun ManageProviderRowCard(
         }
     }
 }
+
+@Composable
+private fun DiagnosticStageRow(
+    providerValue: String,
+    report: VegaProviderDiagnosticReport
+) {
+    Surface(
+        color = DeepSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, SubtleBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("manage_provider_diag_${providerValue}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item(key = "stage_bundle") {
+                    DiagnosticStagePill(label = "Bundle", status = report.bundleStage)
+                }
+                item(key = "stage_search") {
+                    DiagnosticStagePill(label = "Search (${report.searchMatchCount})", status = report.searchStage)
+                }
+                item(key = "stage_meta") {
+                    DiagnosticStagePill(label = "Meta (${report.metaLinkGroupCount})", status = report.metaStage)
+                }
+                item(key = "stage_stream_dl") {
+                    DiagnosticStagePill(
+                        label = "Stream/DL (${report.resolvedStreamCount}/${report.resolvedDownloadCount})",
+                        status = report.streamAndDownloadStage
+                    )
+                }
+                if (report.repairedMirror) {
+                    item(key = "stage_repaired") {
+                        Surface(
+                            color = LumGold.copy(alpha = 0.18f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = "Mirror Repaired",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = LumGold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            if (report.summaryNote.isNotBlank()) {
+                Text(
+                    text = report.summaryNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticStagePill(
+    label: String,
+    status: ProviderDiagnosticStageStatus
+) {
+    val (pillColor, statusIcon) = when (status) {
+        ProviderDiagnosticStageStatus.PASSED -> SuccessGreen to "✓"
+        ProviderDiagnosticStageStatus.REPAIRED -> LumGold to "↻"
+        ProviderDiagnosticStageStatus.WARN -> LumAmber to "!"
+        ProviderDiagnosticStageStatus.FAILED -> ErrorCrimson to "✕"
+        ProviderDiagnosticStageStatus.UNCHECKED -> TextSecondary to "·"
+    }
+    Surface(
+        color = pillColor.copy(alpha = 0.14f),
+        shape = CircleShape
+    ) {
+        Text(
+            text = "$statusIcon $label",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = pillColor,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+        )
+    }
+}
+

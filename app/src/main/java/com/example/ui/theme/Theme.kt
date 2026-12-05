@@ -37,7 +37,7 @@ private val LumTvColorScheme = darkColorScheme(
 )
 
 object ColorTokens {
-    val Hairline = Color(0xFF2C1E26)
+    val Hairline = Color(0xFF1E222D)
 }
 
 private val LumTvShapes = Shapes(
