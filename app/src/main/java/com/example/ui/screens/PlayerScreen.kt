@@ -9,7 +9,6 @@ import android.content.pm.ActivityInfo
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -135,6 +134,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -142,6 +142,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -1928,7 +1929,7 @@ fun PlayerScreen(
                         MimeTypes.APPLICATION_SUBRIP
                     }
                     add(
-                        ExoMediaItem.SubtitleConfiguration.Builder(Uri.fromFile(localFile))
+                        ExoMediaItem.SubtitleConfiguration.Builder(localFile.toUri())
                             .setMimeType(mimeType)
                             .setLanguage(sub.languageCode)
                             .setLabel("${sub.languageLabel} (Sub)")
@@ -2025,7 +2026,7 @@ fun PlayerScreen(
                             providerId = srvNow.repoId
                         )
                     if (isTruncatedPreview && !userManuallySelectedServer && autoProviderFallback) {
-                        val hasAlternateServer = servers.any { it.id != srvNow!!.id && it.id !in failedServerIds }
+                        val hasAlternateServer = servers.any { it.id != srvNow.id && it.id !in failedServerIds }
                         if (hasAlternateServer) {
                             tryNextAutoServer("Short preview clip detected — switching to full movie source...")
                             return
@@ -2069,8 +2070,9 @@ fun PlayerScreen(
 
                     if (hitPreviewOrEarlyCutoff && !isDisposed && autoProviderFallback) {
                         if (livePos > 1_500L) pendingSeekPositionMs = livePos
-                        val provId = srvNow!!.repoId
-                        val canRefreshOnce = onRefreshServerLink != null &&
+                        val provId = srvNow.repoId
+                        val refreshLinkFn = onRefreshServerLink
+                        val canRefreshOnce = refreshLinkFn != null &&
                             provId.startsWith("vega_") &&
                             provId !in refreshedProvidersThisSession &&
                             !isRefreshingExpiredLink &&
@@ -2087,7 +2089,7 @@ fun PlayerScreen(
                             autoSwitchNotice = "Refreshing full movie stream..."
                             playerRefreshScope.launch {
                                 val refreshed = runCatching {
-                                    onRefreshServerLink!!.invoke(
+                                    refreshLinkFn.invoke(
                                         latestRequest,
                                         provId,
                                         selectedLangCode,
@@ -2591,8 +2593,7 @@ fun PlayerScreen(
                             if (!userManuallySelectedServer &&
                                 autoProviderFallback &&
                                 currentEmbedAudioRank > 0 &&
-                                autoAudioServerHops < 2 &&
-                                currentSrv != null
+                                autoAudioServerHops < 2
                             ) {
                                 val betterMirror = servers.firstOrNull { cand ->
                                     cand.id != currentSrv.id &&
@@ -2884,7 +2885,7 @@ fun PlayerScreen(
                                     item {
                                         PlayerActionChip(
                                             icon = Icons.Rounded.GraphicEq,
-                                            label = activeAudioLabel.ifBlank { "Audio" },
+                                            label = activeAudioLabel.ifBlank { stringResource(R.string.player_audio) },
                                             highlighted = true,
                                             onClick = { activeSheet = PlayerSheetType.AUDIO },
                                             testTag = "embed_audio_button"
@@ -3364,7 +3365,7 @@ fun PlayerScreen(
                                             item {
                                                 PlayerActionChip(
                                                     icon = Icons.Rounded.GraphicEq,
-                                                    label = activeAudioLabel.ifBlank { "Audio" },
+                                                    label = activeAudioLabel.ifBlank { stringResource(R.string.player_audio) },
                                                     highlighted = true,
                                                     onClick = { activeSheet = PlayerSheetType.AUDIO },
                                                     testTag = "player_audio_button"
@@ -3398,11 +3399,12 @@ fun PlayerScreen(
                                             )
                                         }
                                         item {
-                                            val sourceChipLabel = remember(activeServer?.name, servers.size) {
+                                            val fallbackSourceLabel = stringResource(R.string.player_source)
+                                            val sourceChipLabel = remember(activeServer?.name, servers.size, fallbackSourceLabel) {
                                                 val base = activeServer?.name?.trim().orEmpty()
                                                     .takeIf { it.isNotBlank() }
                                                     ?.let { if (it.length > 16) it.take(15) + "…" else it }
-                                                    ?: "Source"
+                                                    ?: fallbackSourceLabel
                                                 if (servers.size > 1) "$base (${servers.size})" else base
                                             }
                                             PlayerActionChip(
@@ -3858,7 +3860,7 @@ fun PlayerScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "UP NEXT IN ${nextEpisodeCountdown}S",
+                        text = "${stringResource(R.string.player_next_episode).uppercase(Locale.US)} · ${nextEpisodeCountdown}S",
                         style = MaterialTheme.typography.labelSmall,
                         color = LumYellow
                     )
@@ -3954,7 +3956,7 @@ fun PlayerScreen(
                             }
                         }
                         PlayerSelectionSheet(
-                            title = "Quality",
+                            title = stringResource(R.string.player_quality),
                             subtitle = "Current: $activeQualityShort",
                             options = embedQualRows.map { it.second to it.third },
                             onDismiss = { activeSheet = null },
@@ -4105,7 +4107,7 @@ fun PlayerScreen(
                                 }
                             }
                             PlayerSelectionSheet(
-                                title = "Quality",
+                                title = stringResource(R.string.player_quality),
                                 subtitle = "Current: $activeQualityShort",
                                 options = nativeQualityRows,
                                 onDismiss = { activeSheet = null },
@@ -4218,7 +4220,7 @@ fun PlayerScreen(
                             }
                         }
                         ExoAudioTrackBottomSheet(
-                            title = "Audio",
+                            title = stringResource(R.string.player_audio),
                             subtitle = audioTrackStatus.displayLabel,
                             tracks = embedItems,
                             showSearchHindiNextServer = canTryNextServerForHindi,
@@ -4333,7 +4335,7 @@ fun PlayerScreen(
                         )
 
                         ExoAudioTrackBottomSheet(
-                            title = "Audio",
+                            title = stringResource(R.string.player_audio),
                             subtitle = nativeAudioStatus.displayLabel,
                             tracks = sheetTracks,
                             showSearchHindiNextServer = canSearchNextForHindi,
@@ -4429,7 +4431,7 @@ fun PlayerScreen(
                             }
                         }
                         PlayerSelectionSheet(
-                            title = "Subtitles",
+                            title = stringResource(R.string.player_subtitles),
                             subtitle = subNote,
                             options = embedSubEntries.map { (code, label, _) ->
                                 label to (code.equals(selectedSubCode, ignoreCase = true))
@@ -4448,7 +4450,7 @@ fun PlayerScreen(
                         )
                     } else {
                         PlayerSelectionSheet(
-                            title = "Subtitles",
+                            title = stringResource(R.string.player_subtitles),
                             subtitle = subNote,
                             options = subtitleOptions.map { it.label to it.isSelected },
                             onDismiss = { activeSheet = null },
@@ -4637,7 +4639,7 @@ fun PlayerScreen(
                 PlayerSheetType.SPEED -> {
                     val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
                     PlayerSelectionSheet(
-                        title = "Playback Speed",
+                        title = stringResource(R.string.player_speed),
                         options = speeds.map { spd ->
                             (if (spd == 1.0f) "1.0x (Normal)" else "${spd}x") to (spd == playbackSpeed)
                         },
@@ -5454,6 +5456,33 @@ private fun PlayerServerPrioritySheet(
     onSelectServer: (PlaybackServer) -> Unit
 ) {
     var showUnavailable by remember { mutableStateOf(false) }
+    var serverFilter by remember { mutableStateOf(com.example.vega.SmartContentFilterState()) }
+    var onlineFastOnly by remember { mutableStateOf(false) }
+
+    val filteredServers = remember(servers, serverFilter, onlineFastOnly, serverProbes) {
+        val base = if (serverFilter.isDefault) {
+            servers
+        } else {
+            com.example.vega.SmartContentFilterEngine.filterAndSortServers(
+                servers = servers,
+                filter = serverFilter,
+                fallbackToUnfiltered = false
+            )
+        }
+        if (!onlineFastOnly) {
+            base
+        } else {
+            val fast = base.filter { srv ->
+                val st = serverProbes[srv.id]?.status
+                st != ServerHealthStatus.OFFLINE
+            }
+            if (serverFilter.sortOrder == com.example.vega.SmartSortOrder.FASTEST) {
+                fast.sortedBy { serverProbes[it.id]?.latencyMs?.takeIf { l -> l > 0L } ?: Long.MAX_VALUE }
+            } else {
+                fast
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -5522,6 +5551,141 @@ private fun PlayerServerPrioritySheet(
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
                 )
             }
+            if (servers.size > 1) {
+                Spacer(modifier = Modifier.height(10.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("player_source_filter_strip")
+                ) {
+                    val isAll = serverFilter.isDefault && !onlineFastOnly
+                    item {
+                        Surface(
+                            onClick = {
+                                serverFilter = com.example.vega.SmartContentFilterState()
+                                onlineFastOnly = false
+                            },
+                            shape = CircleShape,
+                            color = if (isAll) LumGold else CardSurface,
+                            border = if (isAll) null else BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier.testTag("player_filter_all")
+                        ) {
+                            Text(
+                                text = "All (${servers.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isAll) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    item {
+                        val fastActive = onlineFastOnly || serverFilter.sortOrder == com.example.vega.SmartSortOrder.FASTEST
+                        Surface(
+                            onClick = {
+                                val next = !fastActive
+                                onlineFastOnly = next
+                                serverFilter = serverFilter.copy(
+                                    sortOrder = if (next) com.example.vega.SmartSortOrder.FASTEST else com.example.vega.SmartSortOrder.SMART_BEST
+                                )
+                            },
+                            shape = CircleShape,
+                            color = if (fastActive) SuccessGreen.copy(alpha = 0.2f) else CardSurface,
+                            border = BorderStroke(1.dp, if (fastActive) SuccessGreen else SubtleBorder),
+                            modifier = Modifier.testTag("player_filter_fast")
+                        ) {
+                            Text(
+                                text = "Fastest",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (fastActive) SuccessGreen else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    item {
+                        val hindiActive = serverFilter.audio == com.example.vega.SmartAudioFilter.HINDI
+                        Surface(
+                            onClick = {
+                                serverFilter = serverFilter.copy(
+                                    audio = if (hindiActive) com.example.vega.SmartAudioFilter.PREFERRED else com.example.vega.SmartAudioFilter.HINDI
+                                )
+                            },
+                            shape = CircleShape,
+                            color = if (hindiActive) LumGold else CardSurface,
+                            border = if (hindiActive) null else BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier.testTag("player_filter_hindi")
+                        ) {
+                            Text(
+                                text = "Hindi",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (hindiActive) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    item {
+                        val hdActive = serverFilter.quality == com.example.vega.SmartQualityFilter.HD_720
+                        Surface(
+                            onClick = {
+                                serverFilter = serverFilter.copy(
+                                    quality = if (hdActive) com.example.vega.SmartQualityFilter.PREFERRED else com.example.vega.SmartQualityFilter.HD_720
+                                )
+                            },
+                            shape = CircleShape,
+                            color = if (hdActive) LumGold else CardSurface,
+                            border = if (hdActive) null else BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier.testTag("player_filter_720p")
+                        ) {
+                            Text(
+                                text = "720p+",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (hdActive) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    item {
+                        val fhdActive = serverFilter.quality == com.example.vega.SmartQualityFilter.FHD_1080
+                        Surface(
+                            onClick = {
+                                serverFilter = serverFilter.copy(
+                                    quality = if (fhdActive) com.example.vega.SmartQualityFilter.PREFERRED else com.example.vega.SmartQualityFilter.FHD_1080
+                                )
+                            },
+                            shape = CircleShape,
+                            color = if (fhdActive) LumGold else CardSurface,
+                            border = if (fhdActive) null else BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier.testTag("player_filter_1080p")
+                        ) {
+                            Text(
+                                text = "1080p+",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (fhdActive) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    item {
+                        val saverActive = serverFilter.sortOrder == com.example.vega.SmartSortOrder.DATA_SAVER
+                        Surface(
+                            onClick = {
+                                serverFilter = serverFilter.copy(
+                                    sortOrder = if (saverActive) com.example.vega.SmartSortOrder.SMART_BEST else com.example.vega.SmartSortOrder.DATA_SAVER
+                                )
+                            },
+                            shape = CircleShape,
+                            color = if (saverActive) LumGold else CardSurface,
+                            border = if (saverActive) null else BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier.testTag("player_filter_data_saver")
+                        ) {
+                            Text(
+                                text = "Data Saver",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (saverActive) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(10.dp))
             LazyColumn(
                 modifier = Modifier
@@ -5545,8 +5709,39 @@ private fun PlayerServerPrioritySheet(
                             )
                         }
                     }
+                } else if (filteredServers.isEmpty()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardSurface,
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "No sources match this filter.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        serverFilter = com.example.vega.SmartContentFilterState()
+                                        onlineFastOnly = false
+                                    }
+                                ) {
+                                    Text("Reset", color = LumGold)
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    itemsIndexed(servers, key = { _, srv -> srv.id }) { index, srv ->
+                    itemsIndexed(filteredServers, key = { _, srv -> srv.id }) { index, srv ->
                         val selected = srv.id == activeServerId
                         val probe = serverProbes[srv.id]
                         val (statusText, statusColor) = when (probe?.status) {
@@ -6001,7 +6196,7 @@ private fun EmbedStreamWebView(
     val latestResHeight by rememberUpdatedState(
         preferredResolutionCode.filter { it.isDigit() }.toIntOrNull() ?: 480
     )
-    val activeHost = remember(embedUrl) { runCatching { Uri.parse(embedUrl).host.orEmpty() }.getOrDefault("") }
+    val activeHost = remember(embedUrl) { runCatching { embedUrl.toUri().host.orEmpty() }.getOrDefault("") }
 
     // Register PiP RemoteAction + Unmute + Live Audio/Quality enforcement command bridge
     DisposableEffect(Unit) {
@@ -6352,7 +6547,6 @@ private fun EmbedStreamWebView(
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
-                            databaseEnabled = true
                             mediaPlaybackRequiresUserGesture = false
                             javaScriptCanOpenWindowsAutomatically = false
                             setSupportMultipleWindows(false)
@@ -7120,7 +7314,7 @@ private fun EmbedStreamWebView(
                                 val host = request?.url?.host.orEmpty()
                                 if (request?.isForMainFrame == false) return false
                                 val currentEmbedHost = runCatching {
-                                    Uri.parse(view?.url ?: embedUrl).host.orEmpty()
+                                    (view?.url ?: embedUrl).toUri().host.orEmpty()
                                 }.getOrDefault(activeHost)
                                 return !PlaybackProvider.isTrustedMainFrameNavigation(host, currentEmbedHost)
                             }
@@ -7188,7 +7382,7 @@ private fun EmbedStreamWebView(
                     latestOnError("WebView unavailable (${err.localizedMessage ?: "system update"})")
                     container.addView(
                         TextView(ctx).apply {
-                            text = "Initializing fallback stream..."
+                            text = ctx.getString(R.string.player_initializing_fallback)
                             setTextColor(android.graphics.Color.WHITE)
                         }
                     )

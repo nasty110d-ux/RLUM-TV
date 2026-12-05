@@ -81,7 +81,7 @@ class ContinueWatchingRepository(
 
         // Completed-item protection: never overwrite a completed movie/episode with a 0ms startup tick
         val effectiveParentPosition = if (existingAlreadyCompleted && safePosition < 5_000L) {
-            existing!!.positionMs
+            existing.positionMs
         } else {
             safePosition
         }
@@ -114,7 +114,7 @@ class ContinueWatchingRepository(
                 existingEp.durationMs > 0L &&
                 existingEp.positionMs >= (existingEp.durationMs * 0.95).toLong()
             val effectiveEpPosition = if (epAlreadyCompleted && safePosition < 5_000L) {
-                existingEp!!.positionMs
+                existingEp.positionMs
             } else {
                 safePosition
             }

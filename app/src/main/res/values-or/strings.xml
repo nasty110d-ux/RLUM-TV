@@ -31,4 +31,5 @@
     <string name="settings_diagnostics">ଡାଇଗ୍ନୋଷ୍ଟିକ୍ସ ଓ ସମସ୍ୟା ସମାଧାନ</string>
     <string name="settings_clear_cache">କ୍ୟାସ୍ ସଫା କରନ୍ତୁ</string>
     <string name="settings_clear_history">ଇତିହାସ ସଫା କରନ୍ତୁ</string>
+    <string name="player_initializing_fallback">ଫଲବ୍ୟାକ୍ ଷ୍ଟ୍ରିମ୍ ଆରମ୍ଭ ହେଉଛି…</string>
 </resources>

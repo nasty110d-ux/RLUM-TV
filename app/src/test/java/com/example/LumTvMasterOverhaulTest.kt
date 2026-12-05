@@ -414,10 +414,10 @@ class LumTvMasterOverhaulTest {
             setLocale(Locale.ENGLISH)
         }
         val hiConfig = Configuration(context.resources.configuration).apply {
-            setLocale(Locale("hi"))
+            setLocale(Locale.forLanguageTag("hi"))
         }
         val orConfig = Configuration(context.resources.configuration).apply {
-            setLocale(Locale("or"))
+            setLocale(Locale.forLanguageTag("or"))
         }
 
         val enCtx = context.createConfigurationContext(enConfig)

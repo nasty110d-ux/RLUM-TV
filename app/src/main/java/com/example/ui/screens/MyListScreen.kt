@@ -62,10 +62,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.download.DownloadRepository
 import com.example.model.DownloadRecord
 import com.example.model.DownloadState
@@ -149,7 +151,11 @@ fun MyListScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (!showLibraryTabs && selectedTab == LibraryTab.DOWNLOADS) "Downloads" else "Watchlist",
+                text = if (!showLibraryTabs && selectedTab == LibraryTab.DOWNLOADS) {
+                    stringResource(R.string.downloads_title)
+                } else {
+                    stringResource(R.string.nav_my_list)
+                },
                 style = MaterialTheme.typography.headlineLarge,
                 color = TextPrimary
             )
@@ -705,7 +711,7 @@ fun MyListScreen(
                                         onClick = onClearHistory,
                                         modifier = Modifier.testTag("clear_history_button")
                                     ) {
-                                        Text("Clear History", color = LumGold)
+                                        Text(stringResource(R.string.settings_clear_history), color = LumGold)
                                     }
                                 }
                                 val uniqueHistory = remember(watchHistoryState.data) {

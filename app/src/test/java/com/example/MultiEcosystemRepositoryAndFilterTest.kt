@@ -692,4 +692,75 @@ class MultiEcosystemRepositoryAndFilterTest {
         )
         assertEquals(listOf("vega_720_hi", "vega_360_hi"), healthRankedProviders.map { it.id })
     }
+
+    @Test
+    fun smartFilterEngine_strictModeSpecificProviderAndDirectVideoDownload() {
+        val downloads = listOf(
+            DownloadOption(
+                resolutionCode = "720p",
+                resolutionLabel = "720p Hindi MKV",
+                estimatedSizeLabel = "850 MB",
+                audioLabel = "Hindi",
+                downloadUrl = "https://cdn.vega.test/movie720.mkv",
+                mimeType = "video/x-matroska",
+                isDirectFile = true,
+                isAuthorizedDirect = true,
+                providerRepoId = "vega:vega",
+                providerRepoName = "VegaMovies",
+                providerServerName = "Vega 720p"
+            ),
+            DownloadOption(
+                resolutionCode = "1080p",
+                resolutionLabel = "1080p Hindi ZIP",
+                estimatedSizeLabel = "2.1 GB",
+                audioLabel = "Hindi",
+                downloadUrl = "https://cdn.cs.test/pack.zip",
+                mimeType = "application/zip",
+                isDirectFile = true,
+                isAuthorizedDirect = true,
+                providerRepoId = "vega:cs_hdhub4u",
+                providerRepoName = "HDHub4u CS",
+                providerServerName = "HDHub4u Pack"
+            ),
+            DownloadOption(
+                resolutionCode = "1080p",
+                resolutionLabel = "1080p English MP4",
+                estimatedSizeLabel = "1.7 GB",
+                audioLabel = "English",
+                downloadUrl = "https://cdn.cs.test/movie1080.mp4",
+                mimeType = "video/mp4",
+                isDirectFile = true,
+                isAuthorizedDirect = true,
+                providerRepoId = "vega:cs_hdhub4u",
+                providerRepoName = "HDHub4u CS",
+                providerServerName = "HDHub4u Direct MP4"
+            )
+        )
+
+        // Direct MP4/MKV filter should exclude ZIP pack even if 1080p
+        val direct1080 = SmartContentFilterEngine.filterAndSortDownloadOptions(
+            options = downloads,
+            filter = SmartContentFilterState(quality = SmartQualityFilter.FHD_1080),
+            fallbackToUnfiltered = false,
+            directVideoOnly = true
+        )
+        assertEquals(listOf("https://cdn.cs.test/movie1080.mp4"), direct1080.map { it.downloadUrl })
+
+        // Specific provider filter normalized across "vega:cs_hdhub4u" vs "cs_hdhub4u"
+        val scopedToHdhub = SmartContentFilterEngine.filterAndSortDownloadOptions(
+            options = downloads,
+            filter = SmartContentFilterState(specificProviderId = "cs_hdhub4u"),
+            fallbackToUnfiltered = false
+        )
+        assertEquals(2, scopedToHdhub.size)
+        assertTrue(scopedToHdhub.all { it.providerRepoId == "vega:cs_hdhub4u" })
+
+        // Strict no-fallback returns empty list when no option satisfies filter (e.g. 4K)
+        val no4k = SmartContentFilterEngine.filterAndSortDownloadOptions(
+            options = downloads,
+            filter = SmartContentFilterState(quality = SmartQualityFilter.UHD_4K),
+            fallbackToUnfiltered = false
+        )
+        assertTrue(no4k.isEmpty())
+    }
 }

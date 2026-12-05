@@ -1,6 +1,7 @@
 package com.example.service
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -134,8 +135,14 @@ object DownloadNotificationHelper {
         return builder.build()
     }
 
+    @SuppressLint("MissingPermission")
     fun notifyStatus(context: Context, entity: OfflineDownloadEntity) {
-        if (!canPostNotifications(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         ensureChannel(context)
         val manager = NotificationManagerCompat.from(context)
         runCatching {
@@ -155,15 +162,6 @@ object DownloadNotificationHelper {
     fun cancelNotification(context: Context, downloadKey: String) {
         runCatching {
             NotificationManagerCompat.from(context).cancel(notificationIdFor(downloadKey))
-        }
-    }
-
-    private fun canPostNotifications(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            true
         }
     }
 

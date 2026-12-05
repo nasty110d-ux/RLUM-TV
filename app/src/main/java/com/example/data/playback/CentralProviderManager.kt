@@ -165,7 +165,6 @@ class CentralProviderManager(
         effectiveResolutionCode: String = PlaybackProvider.DEFAULT_QUALITY_CODE,
         serverPriority: String = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
         syncedHubs: List<ProviderHubState> = ApiHubManager.defaultInitialHubs(),
-        screenScapeHealthy: Boolean = false,
         preferredProviderId: String = NxshaProvider.PROVIDER_ID,
         preferredNxshaServer: String = "",
         nxshaOneServerOnly: Boolean = false,
@@ -180,8 +179,7 @@ class CentralProviderManager(
         val vegaActive = vegaProviderRepository?.isVegaActiveSnapshot() == true
         if (vegaActive) {
             val cachedVegaServers = vegaProviderRepository
-                ?.getCachedStreamingBundlesForMedia(media, seasonNumber, episodeNumber)
-                .orEmpty()
+                .getCachedStreamingBundlesForMedia(media, seasonNumber, episodeNumber)
                 .flatMap { it.playbackServers }
             return rankCompatibleSources(
                 servers = cachedVegaServers,
@@ -229,7 +227,6 @@ class CentralProviderManager(
         effectiveResolutionCode: String = PlaybackProvider.DEFAULT_QUALITY_CODE,
         serverPriority: String = PlaybackProvider.PRIORITY_AUTO_HINDI_FIRST,
         syncedHubs: List<ProviderHubState> = ApiHubManager.defaultInitialHubs(),
-        screenScapeHealthy: Boolean = false,
         preferredProviderId: String = NxshaProvider.PROVIDER_ID,
         allowAutoFailover: Boolean = true,
         forceRefresh: Boolean = false,
@@ -256,7 +253,7 @@ class CentralProviderManager(
             }?.removePrefix("vega_")
             val vegaBundles = runCatching {
                 withTimeoutOrNull(20_000L) {
-                    vegaProviderRepository?.resolveStreamingForMedia(
+                    vegaProviderRepository.resolveStreamingForMedia(
                         media = media,
                         seasonNumber = seasonNumber,
                         episodeNumber = episodeNumber,
@@ -267,10 +264,10 @@ class CentralProviderManager(
                 }
             }.getOrNull().orEmpty()
 
-            val tracker = vegaProviderRepository?.healthTracker
+            val tracker = vegaProviderRepository.healthTracker
             val vegaServers = vegaBundles.flatMap { it.playbackServers }
                 .filter { srv -> ContentIdentityMatcher.isServerAccurateForRequest(srv, media, seasonNumber, episodeNumber) }
-                .filterNot { srv -> tracker?.isUrlOrProviderUnavailable(srv.streamUrl, srv.repoId) == true }
+                .filterNot { srv -> tracker.isUrlOrProviderUnavailable(srv.streamUrl, srv.repoId) }
             val rankedVega = if (manualProviderId != null) {
                 val (preferred, others) = vegaServers.partition { srv ->
                     srv.repoId.removePrefix("vega_").equals(manualProviderId, ignoreCase = true)
@@ -715,7 +712,7 @@ class CentralProviderManager(
             // so resolveDownloadsForMedia reuses the warm cache in 0ms and only queries download-only providers.
             val vegaBundles = runCatching {
                 withTimeoutOrNull(20_000L) {
-                    vegaProviderRepository?.resolveStreamingForMedia(
+                    vegaProviderRepository.resolveStreamingForMedia(
                         media = media,
                         seasonNumber = seasonNumber,
                         episodeNumber = episodeNumber,
@@ -727,7 +724,7 @@ class CentralProviderManager(
 
             val vegaDownloads = runCatching {
                 withTimeoutOrNull(18_000L) {
-                    vegaProviderRepository?.resolveDownloadsForMedia(
+                    vegaProviderRepository.resolveDownloadsForMedia(
                         media = media,
                         seasonNumber = seasonNumber,
                         episodeNumber = episodeNumber,
@@ -737,10 +734,10 @@ class CentralProviderManager(
                 }
             }.getOrNull().orEmpty()
 
-            val tracker = vegaProviderRepository?.healthTracker
+            val tracker = vegaProviderRepository.healthTracker
             val vegaServers = rankCompatibleSources(
                 servers = vegaBundles.flatMap { it.playbackServers }
-                    .filterNot { tracker?.isUrlOrProviderUnavailable(it.streamUrl, it.repoId) == true },
+                    .filterNot { tracker.isUrlOrProviderUnavailable(it.streamUrl, it.repoId) },
                 probesById = emptyMap(),
                 requestedAudioLang = requestedAudioCode,
                 targetResolutionCode = requestedQualityCode
@@ -753,7 +750,7 @@ class CentralProviderManager(
                         !it.isNxshaInPlayerDownload &&
                         !it.providerRepoId.equals(NxshaProvider.PROVIDER_ID, ignoreCase = true) &&
                         it.downloadUrl.isNotBlank() &&
-                        tracker?.isUrlOrProviderUnavailable(it.downloadUrl, it.providerRepoId) != true
+                        !tracker.isUrlOrProviderUnavailable(it.downloadUrl, it.providerRepoId)
                 }
                 .distinctBy { "${it.providerRepoId.lowercase()}|${it.providerServerName.lowercase()}|${it.resolutionCode.lowercase()}|${it.audioLabel.lowercase()}" }
 

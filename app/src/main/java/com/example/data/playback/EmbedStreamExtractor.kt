@@ -127,9 +127,10 @@ class EmbedStreamExtractor(private val context: Context) {
                     return captured
                 }
                 // Keep best fallback while checking up to 2 more mirrors for an explicit Hindi track
-                if (bestFallback == null ||
-                    (captured.isMasterPlaylist && !bestFallback!!.isMasterPlaylist) ||
-                    captured.availableResolutions.size > bestFallback!!.availableResolutions.size
+                val currentFallback = bestFallback
+                if (currentFallback == null ||
+                    (captured.isMasterPlaylist && !currentFallback.isMasterPlaylist) ||
+                    captured.availableResolutions.size > currentFallback.availableResolutions.size
                 ) {
                     bestFallback = captured
                 }

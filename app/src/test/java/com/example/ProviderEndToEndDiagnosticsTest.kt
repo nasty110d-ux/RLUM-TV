@@ -410,4 +410,120 @@ class ProviderEndToEndDiagnosticsTest {
         assertTrue("Expected recommendedForStreaming", report.recommendedForStreaming)
         assertTrue("Expected recommendedForDownloading", report.recommendedForDownloading)
     }
+
+    @Test
+    fun selectedProviderScoping_neverLeaksDisabledProvidersOrUnrelatedHomepageNavLinks() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = com.example.vega.VegaProviderPreferences(context)
+        prefs.setVegaMasterEnabled(true)
+
+        // Verify canonical baseUrl resolution for CloudStream aliases without pre-saved user URLs
+        val driveUrl = VegaProviderRepository.resolveProviderBaseUrl(prefs, "cs_moviesdrive")
+        val soraUrl = VegaProviderRepository.resolveProviderBaseUrl(prefs, "cs_sorastream")
+        val vegaUrl = VegaProviderRepository.resolveProviderBaseUrl(prefs, "cs_vegamovies")
+        assertTrue("Expected cs_moviesdrive to resolve a base URL", driveUrl.startsWith("https://"))
+        assertTrue("Expected cs_sorastream to resolve a base URL", soraUrl.startsWith("https://"))
+        assertTrue("Expected cs_vegamovies to resolve a base URL", vegaUrl.startsWith("https://"))
+
+        // Mock HTTP server returning nav/sidebar junk + one matching movie on selected provider,
+        // and completely unrelated homepage junk on another provider.
+        val htmlNavAndMatch = """
+            <html><body>
+              <header><nav>
+                <a href="/genre/action">Home Action Movies</a>
+                <a href="https://t.me/fake">Join Telegram</a>
+              </nav></header>
+              <aside class="sidebar">
+                <a href="/random-sidebar-horror">Random Horror Movie</a>
+              </aside>
+              <article>
+                <a href="/interstellar-2014-hindi"><img src="/poster-inter.jpg"/><h2>Interstellar (2014) Hindi Dual Audio</h2></a>
+              </article>
+            </body></html>
+        """.trimIndent()
+        val htmlUnrelatedOnly = """
+            <html><body>
+              <article>
+                <a href="/pushpa-2"><h2>Pushpa 2 The Rule 2024</h2></a>
+                <a href="/squid-game"><h2>Squid Game Season 2</h2></a>
+              </article>
+            </body></html>
+        """.trimIndent()
+
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val body = when {
+                    url.contains("provider-a.test") -> htmlNavAndMatch
+                    else -> htmlUnrelatedOnly
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody())
+                    .build()
+            }
+            .build()
+
+        val testEngine = CloudStreamSafeAdapterEngine(
+            httpClient = mockClient,
+            baseUrlLookup = { id ->
+                if (id.contains("hdhub4u", true)) "https://provider-a.test" else "https://provider-b.test"
+            },
+            allowLoopbackForTests = true
+        )
+
+        val entryA = VegaProviderManifestEntry(
+            displayName = "Provider A",
+            value = "cs_hdhub4u",
+            adapterKey = "hdhub4u",
+            sourceType = ProviderRepositoryType.CLOUDSTREAM,
+            disabled = false
+        )
+        val entryB = VegaProviderManifestEntry(
+            displayName = "Provider B",
+            value = "cs_katmovies",
+            adapterKey = "katmovies",
+            sourceType = ProviderRepositoryType.CLOUDSTREAM,
+            disabled = false
+        )
+
+        val postsA = testEngine.searchPosts(entryA, "Interstellar", page = 1).getOrThrow()
+        assertEquals(listOf("Interstellar (2014) Hindi Dual Audio"), postsA.map { it.title })
+
+        val postsB = testEngine.searchPosts(entryB, "Interstellar", page = 1).getOrThrow()
+        assertTrue("Unrelated homepage results must NOT be returned for search query", postsB.isEmpty())
+
+        // Verify searchAcrossEnabledProviders strictly honors enabled toggles and specificProviderId
+        val repo = VegaProviderRepository(
+            context = context,
+            httpClient = mockClient,
+            allowLoopbackForTests = true,
+            cloudStreamEngine = testEngine
+        )
+        prefs.saveCachedManifest(listOf(entryA, entryB))
+        prefs.saveBaseUrls(
+            mapOf(
+                "cs_hdhub4u" to "https://provider-a.test",
+                "hdhub4u" to "https://provider-a.test",
+                "cs_katmovies" to "https://provider-b.test",
+                "katmovies" to "https://provider-b.test"
+            )
+        )
+        prefs.setBatchProviderSwitches(
+            mapOf(
+                "cs_hdhub4u" to com.example.vega.VegaProviderSwitchState("cs_hdhub4u", streamingEnabled = true, downloadingEnabled = true),
+                "cs_katmovies" to com.example.vega.VegaProviderSwitchState("cs_katmovies", streamingEnabled = false, downloadingEnabled = false)
+            )
+        )
+
+        val scopedResults = repo.searchAcrossEnabledProviders("Interstellar", specificProviderId = "cs_katmovies")
+        assertTrue("Disabled provider cs_katmovies must return 0 results even when specifically requested", scopedResults.isEmpty())
+
+        val activeResults = repo.searchAcrossEnabledProviders("Interstellar")
+        assertEquals(listOf("Interstellar (2014) Hindi Dual Audio"), activeResults.map { it.title })
+        assertTrue(activeResults.all { it.sourceProviderId == "cs_hdhub4u" })
+    }
 }

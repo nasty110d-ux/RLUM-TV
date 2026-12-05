@@ -207,7 +207,6 @@ class PlaybackProvider {
         preferredQuality: String? = DEFAULT_QUALITY_CODE,
         serverPriority: String = PRIORITY_AUTO_HINDI_FIRST,
         syncedHubs: List<ProviderHubState> = ApiHubManager.defaultInitialHubs(),
-        screenScapeHealthy: Boolean = false,
         dataSaverEnabled: Boolean = false,
         preferredMaxQuality: String = "1080p",
         network: NetworkSnapshot = NetworkSnapshot(),

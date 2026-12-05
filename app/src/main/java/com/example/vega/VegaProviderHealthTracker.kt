@@ -3,9 +3,9 @@ package com.example.vega
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
 data class VegaProviderRuntimeStatus(
@@ -233,7 +233,7 @@ class VegaProviderHealthTracker {
         }
 
         /**
-         * Parses HTTP `Retry-After` header (either integer delay-seconds or RFC-1123 HTTP-date).
+         * Parses HTTP `Retry-After` header (either integer delay-seconds or RFC-1123/850/asctime HTTP-date).
          * Returns seconds until retry, or null if absent/invalid.
          */
         fun parseRetryAfterSeconds(headerValue: String?, nowMs: Long = System.currentTimeMillis()): Long? {
@@ -241,13 +241,24 @@ class VegaProviderHealthTracker {
             raw.toLongOrNull()?.let { sec ->
                 return sec.coerceAtLeast(1L)
             }
-            return runCatching {
-                val targetMs = ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME)
-                    .toInstant()
-                    .toEpochMilli()
-                val diffSec = ((targetMs - nowMs) / 1000L)
-                diffSec.coerceAtLeast(1L)
-            }.getOrNull()
+            val patterns = arrayOf(
+                "EEE, dd MMM yyyy HH:mm:ss z",
+                "EEE, dd-MMM-yy HH:mm:ss z",
+                "EEE MMM d HH:mm:ss yyyy"
+            )
+            for (pattern in patterns) {
+                val parsedDate = runCatching {
+                    SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                        isLenient = false
+                    }.parse(raw)
+                }.getOrNull()
+                if (parsedDate != null) {
+                    val diffSec = (parsedDate.time - nowMs) / 1000L
+                    return diffSec.coerceAtLeast(1L)
+                }
+            }
+            return null
         }
     }
 }

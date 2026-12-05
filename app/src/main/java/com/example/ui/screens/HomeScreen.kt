@@ -83,9 +83,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import kotlin.random.Random
 import com.example.data.catalog.DynamicSuggestionRows
 import com.example.data.catalog.HomeFeedData
@@ -308,7 +310,7 @@ fun HomeScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Open Offline Downloads",
+                                    text = stringResource(R.string.offline_banner_action),
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                     color = PearlWhite
                                 )
@@ -434,7 +436,7 @@ fun HomeScreen(
                                             )
                                             Column {
                                                 Text(
-                                                    text = "Offline mode",
+                                                    text = stringResource(R.string.offline_banner_title),
                                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                                     color = PearlWhite
                                                 )
@@ -458,7 +460,7 @@ fun HomeScreen(
                                                 .testTag("home_offline_banner_downloads")
                                         ) {
                                             Text(
-                                                text = "Downloads",
+                                                text = stringResource(R.string.nav_downloads),
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                             )
                                         }
@@ -514,8 +516,13 @@ fun HomeScreen(
                                                         .testTag("home_filter_${filter.name.lowercase()}")
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
+                                                        val chipLabel = when (filter) {
+                                                            HomeFeedFilter.FILMS -> stringResource(R.string.discover_movies)
+                                                            HomeFeedFilter.SERIES -> stringResource(R.string.discover_series)
+                                                            else -> filter.label
+                                                        }
                                                         Text(
-                                                            text = filter.label,
+                                                            text = chipLabel,
                                                             style = MaterialTheme.typography.labelLarge.copy(
                                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                                 fontSize = 12.5.sp
@@ -628,7 +635,7 @@ fun HomeScreen(
                                     item(key = "continue_watching") {
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             Text(
-                                                text = "Continue Watching",
+                                                text = stringResource(R.string.continue_watching),
                                                 style = MaterialTheme.typography.titleLarge.copy(
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 18.5.sp,

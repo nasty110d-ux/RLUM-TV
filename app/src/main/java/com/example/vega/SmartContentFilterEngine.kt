@@ -248,7 +248,8 @@ object SmartContentFilterEngine {
 
             val isAnime = item.aniListId != null ||
                 item.genres.any { it.contains("anime", ignoreCase = true) } ||
-                VegaProviderIds.extractVegaValue(item.sourceProviderId) in VegaProviderRepository.ANIME_ONLY_PROVIDERS
+                combinedMeta.contains("anime") ||
+                normalizeProviderKey(item.sourceProviderId).removePrefix("cs_") in VegaProviderRepository.ANIME_ONLY_PROVIDERS
             val matchesType = when (filter.mediaType) {
                 SmartMediaTypeFilter.ALL -> true
                 SmartMediaTypeFilter.MOVIES -> item.mediaType == MediaType.MOVIE && !isAnime
@@ -264,8 +265,7 @@ object SmartContentFilterEngine {
                 SmartSourceFilter.NXSHA -> !item.isFromVegaProvider && item.hasNxshaPlayableId
             }
 
-            val matchesProvider = filter.specificProviderId.isBlank() ||
-                item.sourceProviderId.equals(filter.specificProviderId, ignoreCase = true)
+            val matchesProvider = matchesSpecificProvider(item.sourceProviderId, filter.specificProviderId)
 
             matchesAudio && matchesQuality && matchesMode && matchesType && matchesSource && matchesProvider
         }
@@ -309,7 +309,8 @@ object SmartContentFilterEngine {
         filter: SmartContentFilterState,
         preferredAudioLang: String = "hi",
         preferredQuality: String = "480p",
-        originalLanguage: String = ""
+        originalLanguage: String = "",
+        fallbackToUnfiltered: Boolean = true
     ): List<PlaybackServer> {
         if (servers.isEmpty()) return emptyList()
         val effectiveAudioCode = if (filter.audio != SmartAudioFilter.PREFERRED) {
@@ -323,7 +324,7 @@ object SmartContentFilterEngine {
             NxshaResolutionPolicy.parseHeight(preferredQuality) ?: 480
         }
 
-        val filtered = servers.filter { srv ->
+        val matching = servers.filter { srv ->
             val text = "${srv.name} ${srv.audioPriorityLabel} ${srv.supportedLanguages.joinToString(" ")} ${srv.qualityBadge}".lowercase(Locale.US)
             val matchesAudio = when (filter.audio) {
                 SmartAudioFilter.PREFERRED -> true
@@ -353,8 +354,12 @@ object SmartContentFilterEngine {
                     srv.repoId.equals("nxsha", ignoreCase = true) ||
                     srv.providerGroup.contains("Nxsha", ignoreCase = true)
             }
-            matchesAudio && matchesQuality && matchesMode && matchesSource
-        }.ifEmpty { servers }
+            val matchesProvider = matchesSpecificProvider(srv.repoId, filter.specificProviderId) ||
+                (filter.specificProviderId.isNotBlank() && srv.providerGroup.contains(normalizeProviderKey(filter.specificProviderId).removePrefix("cs_"), ignoreCase = true))
+            matchesAudio && matchesQuality && matchesMode && matchesSource && matchesProvider
+        }
+        val filtered = if (fallbackToUnfiltered) matching.ifEmpty { servers } else matching
+        if (filtered.isEmpty()) return emptyList()
 
         return when (filter.sortOrder) {
             SmartSortOrder.SMART_BEST -> filtered.sortedWith(
@@ -397,7 +402,9 @@ object SmartContentFilterEngine {
         options: List<DownloadOption>,
         filter: SmartContentFilterState,
         preferredAudioLang: String = "hi",
-        preferredQuality: String = "480p"
+        preferredQuality: String = "480p",
+        fallbackToUnfiltered: Boolean = true,
+        directVideoOnly: Boolean = false
     ): List<DownloadOption> {
         if (options.isEmpty()) return emptyList()
         val effectiveAudioCode = if (filter.audio != SmartAudioFilter.PREFERRED) {
@@ -411,7 +418,13 @@ object SmartContentFilterEngine {
             NxshaResolutionPolicy.parseHeight(preferredQuality) ?: 480
         }
 
-        val filtered = options.filter { opt ->
+        fun isDirectVideoContainer(opt: DownloadOption): Boolean {
+            val mime = opt.mimeType.lowercase(Locale.US)
+            val url = opt.downloadUrl.lowercase(Locale.US)
+            return mime.contains("mp4") || mime.contains("matroska") || url.contains(".mp4") || url.contains(".mkv")
+        }
+
+        val matching = options.filter { opt ->
             val text = "${opt.resolutionLabel} ${opt.audioLabel} ${opt.providerRepoName} ${opt.providerServerName}".lowercase(Locale.US)
             val matchesAudio = when (filter.audio) {
                 SmartAudioFilter.PREFERRED -> true
@@ -423,7 +436,8 @@ object SmartContentFilterEngine {
             val optHeight = NxshaResolutionPolicy.parseHeight(opt.resolutionCode.ifBlank { opt.resolutionLabel }) ?: 0
             val matchesQuality = when (filter.quality) {
                 SmartQualityFilter.PREFERRED -> true
-                else -> optHeight == 0 || optHeight == filter.quality.targetHeight
+                SmartQualityFilter.UHD_4K -> optHeight >= 2160 || (fallbackToUnfiltered && optHeight == 0)
+                else -> optHeight == filter.quality.targetHeight || (fallbackToUnfiltered && optHeight == 0)
             }
             val isCs = opt.providerRepoId.startsWith("vega:cs_") ||
                 opt.providerRepoId.startsWith("cs_") ||
@@ -434,14 +448,13 @@ object SmartContentFilterEngine {
                 SmartSourceFilter.CLOUDSTREAM -> isCs
                 SmartSourceFilter.NXSHA -> !opt.providerRepoId.startsWith("vega:")
             }
-            matchesAudio && matchesQuality && matchesSource
-        }.ifEmpty { options }
-
-        fun isDirectVideoContainer(opt: DownloadOption): Boolean {
-            val mime = opt.mimeType.lowercase(Locale.US)
-            val url = opt.downloadUrl.lowercase(Locale.US)
-            return mime.contains("mp4") || mime.contains("matroska") || url.contains(".mp4") || url.contains(".mkv")
+            val matchesProvider = matchesSpecificProvider(opt.providerRepoId, filter.specificProviderId) ||
+                (filter.specificProviderId.isNotBlank() && opt.providerRepoName.contains(normalizeProviderKey(filter.specificProviderId).removePrefix("cs_"), ignoreCase = true))
+            val matchesDirect = !directVideoOnly || (opt.isDirectFile && isDirectVideoContainer(opt))
+            matchesAudio && matchesQuality && matchesSource && matchesProvider && matchesDirect
         }
+        val filtered = if (fallbackToUnfiltered) matching.ifEmpty { options } else matching
+        if (filtered.isEmpty()) return emptyList()
 
         return when (filter.sortOrder) {
             SmartSortOrder.SMART_BEST -> filtered.sortedWith(
@@ -478,6 +491,20 @@ object SmartContentFilterEngine {
             }
             SmartSortOrder.LATEST -> filtered
         }
+    }
+
+    private fun normalizeProviderKey(raw: String?): String =
+        VegaProviderIds.extractVegaValue(raw)
+            .removePrefix("vega:")
+            .trim()
+            .lowercase(Locale.US)
+
+    private fun matchesSpecificProvider(candidateProviderId: String?, specificProviderId: String): Boolean {
+        val target = normalizeProviderKey(specificProviderId)
+        if (target.isBlank()) return true
+        val candidate = normalizeProviderKey(candidateProviderId)
+        if (candidate.isBlank()) return false
+        return candidate == target || candidate.removePrefix("cs_") == target.removePrefix("cs_")
     }
 
     private fun mediaAudioPreferenceRank(item: MediaItem, preferredAudioCode: String): Int {

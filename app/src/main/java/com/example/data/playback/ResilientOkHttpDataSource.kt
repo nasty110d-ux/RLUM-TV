@@ -2,6 +2,7 @@ package com.example.data.playback
 
 import android.net.Uri
 import android.util.Log
+import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -104,7 +105,7 @@ class ResilientOkHttpDataSource(
     }
 
     override fun getUri(): Uri? {
-        return response?.request?.url?.toString()?.let { Uri.parse(it) } ?: dataSpec?.uri
+        return response?.request?.url?.toString()?.toUri() ?: dataSpec?.uri
     }
 
     @Throws(HttpDataSource.HttpDataSourceException::class)

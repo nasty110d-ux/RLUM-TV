@@ -120,8 +120,6 @@ fun ProviderSettingsSheet(
     onSelectNxshaEngine: () -> Unit = {},
     onToggleVegaMaster: (Boolean) -> Unit = {},
     onToggleVegaProvider: (String, Boolean) -> Unit = { _, _ -> },
-    onToggleVegaStreaming: (String, Boolean) -> Unit = { _, _ -> },
-    onToggleVegaDownloading: (String, Boolean) -> Unit = { _, _ -> },
     onEnableAllVega: () -> Unit = {},
     onDisableAllVega: () -> Unit = {},
     onEnableRecommendedVega: () -> Unit = {},
@@ -720,12 +718,6 @@ fun ProviderSettingsSheet(
                                 onToggleProvider = { enabled ->
                                     onToggleVegaProvider(item.manifest.value, enabled)
                                 },
-                                onToggleStreaming = { enabled ->
-                                    onToggleVegaStreaming(item.manifest.value, enabled)
-                                },
-                                onToggleDownloading = { enabled ->
-                                    onToggleVegaDownloading(item.manifest.value, enabled)
-                                },
                                 onTestProvider = {
                                     onTestVegaProvider(item.manifest.value)
                                 }
@@ -745,9 +737,7 @@ internal fun VegaProviderDualSwitchCard(
     masterEnabled: Boolean,
     isTesting: Boolean,
     showDiagnostics: Boolean,
-    onToggleProvider: ((Boolean) -> Unit)? = null,
-    onToggleStreaming: (Boolean) -> Unit = {},
-    onToggleDownloading: (Boolean) -> Unit = {},
+    onToggleProvider: (Boolean) -> Unit = {},
     onTestProvider: () -> Unit
 ) {
     val entry = item.manifest
@@ -864,14 +854,7 @@ internal fun VegaProviderDualSwitchCard(
                     Switch(
                         checked = isEnabled,
                         enabled = isInteractable,
-                        onCheckedChange = { nextEnabled ->
-                            if (onToggleProvider != null) {
-                                onToggleProvider(nextEnabled)
-                            } else {
-                                onToggleStreaming(nextEnabled)
-                                onToggleDownloading(nextEnabled)
-                            }
-                        },
+                        onCheckedChange = onToggleProvider,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = LumGold,

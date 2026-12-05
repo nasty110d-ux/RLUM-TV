@@ -36,8 +36,8 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.nio.charset.StandardCharsets
+import android.util.Base64
 import java.security.MessageDigest
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -417,27 +417,20 @@ class VegaJsRuntime(
             }
             function("base64Encode") { args ->
                 val input = args.getOrNull(0)?.toString().orEmpty()
-                Base64.getEncoder().encodeToString(input.toByteArray(StandardCharsets.ISO_8859_1))
+                encodeBase64(input.toByteArray(StandardCharsets.ISO_8859_1))
             }
             function("base64Decode") { args ->
-                val input = args.getOrNull(0)?.toString().orEmpty().replace(Regex("\\s+"), "")
-                if (input.isEmpty()) return@function ""
+                val input = args.getOrNull(0)?.toString().orEmpty()
+                if (input.isBlank()) return@function ""
                 runCatching {
-                    val normalized = input.replace('-', '+').replace('_', '/')
-                    val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-                    val decoded = runCatching { Base64.getMimeDecoder().decode(padded) }
-                        .getOrElse { Base64.getDecoder().decode(padded) }
-                    String(decoded, StandardCharsets.UTF_8)
+                    String(decodeBase64(input), StandardCharsets.UTF_8)
                 }.getOrDefault("")
             }
             function("base64DecodeBytesJson") { args ->
-                val input = args.getOrNull(0)?.toString().orEmpty().replace(Regex("\\s+"), "")
-                if (input.isEmpty()) return@function "[]"
+                val input = args.getOrNull(0)?.toString().orEmpty()
+                if (input.isBlank()) return@function "[]"
                 runCatching {
-                    val normalized = input.replace('-', '+').replace('_', '/')
-                    val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-                    val decoded = runCatching { Base64.getMimeDecoder().decode(padded) }
-                        .getOrElse { Base64.getDecoder().decode(padded) }
+                    val decoded = decodeBase64(input)
                     val arr = JSONArray()
                     decoded.forEach { b -> arr.put(b.toInt() and 0xFF) }
                     arr.toString()
@@ -449,7 +442,7 @@ class VegaJsRuntime(
                 runCatching {
                     val arr = JSONArray(json)
                     val bytes = ByteArray(arr.length()) { idx -> (arr.optInt(idx, 0) and 0xFF).toByte() }
-                    Base64.getEncoder().encodeToString(bytes)
+                    encodeBase64(bytes)
                 }.getOrDefault("")
             }
             function("md5Hex") { args ->
@@ -485,6 +478,16 @@ class VegaJsRuntime(
         }
     }
 
+    private fun encodeBase64(bytes: ByteArray): String =
+        Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+    private fun decodeBase64(input: String): ByteArray {
+        val normalized = input.trim().replace('-', '+').replace('_', '/').replace(Regex("\\s+"), "")
+        if (normalized.isEmpty()) return ByteArray(0)
+        val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+        return Base64.decode(padded, Base64.DEFAULT)
+    }
+
     private fun hashHex(algo: String, input: String): String = runCatching {
         MessageDigest.getInstance(algo)
             .digest(input.toByteArray(StandardCharsets.UTF_8))
@@ -495,7 +498,7 @@ class VegaJsRuntime(
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
         val raw = mac.doFinal(data.toByteArray(StandardCharsets.UTF_8))
-        if (asBase64) Base64.getEncoder().encodeToString(raw)
+        if (asBase64) encodeBase64(raw)
         else raw.joinToString("") { "%02x".format(it) }
     }.getOrDefault("")
 
@@ -530,10 +533,7 @@ class VegaJsRuntime(
 
     private fun aesCbcTransform(input: String, keyStr: String, ivStr: String, encrypt: Boolean): String = runCatching {
         if (!encrypt) {
-            val normalized = input.trim().replace('-', '+').replace('_', '/').replace(Regex("\\s+"), "")
-            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-            val decodedCipher = runCatching { Base64.getMimeDecoder().decode(padded) }
-                .getOrElse { Base64.getDecoder().decode(padded) }
+            val decodedCipher = decodeBase64(input)
             // Support CryptoJS OpenSSL passphrase format ("Salted__" + 8-byte salt)
             if (decodedCipher.size > 16 &&
                 decodedCipher[0] == 'S'.code.toByte() &&
@@ -584,7 +584,7 @@ class VegaJsRuntime(
             }
             val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
-            Base64.getEncoder().encodeToString(cipher.doFinal(input.toByteArray(StandardCharsets.UTF_8)))
+            encodeBase64(cipher.doFinal(input.toByteArray(StandardCharsets.UTF_8)))
         }
     }.getOrDefault("")
 
@@ -2202,10 +2202,7 @@ class VegaJsRuntime(
                   genres: Array.isArray(exported.genres) ? exported.genres : []
                 });
               }
-              let fn = exported[fnName];
-              if (typeof fn !== "function" && fnName === "getSearchPosts" && typeof exported["getPosts"] === "function") {
-                fn = exported["getPosts"];
-              }
+              const fn = exported[fnName];
               if (typeof fn !== "function") {
                 throw new Error("Provider function '" + fnName + "' is not exported");
               }

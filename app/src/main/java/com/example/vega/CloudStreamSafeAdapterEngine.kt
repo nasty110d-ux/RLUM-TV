@@ -28,7 +28,8 @@ import java.util.Locale
 class CloudStreamSafeAdapterEngine(
     private val httpClient: OkHttpClient = VegaJsRuntime.defaultVegaOkHttpClient(),
     private val baseUrlLookup: suspend (String) -> String = { "" },
-    private val allowLoopbackForTests: Boolean = false
+    private val allowLoopbackForTests: Boolean = false,
+    private val onMirrorRepaired: suspend (String, String) -> Unit = { _, _ -> }
 ) {
 
     /**
@@ -210,7 +211,8 @@ class CloudStreamSafeAdapterEngine(
     }
 
     /**
-     * Fetches live home/catalog posters directly from the CloudStream provider's live site/API.
+     * Fetches live home/catalog posters directly from the CloudStream provider's live site/API,
+     * auto-repairing within the provider's own candidate domains and persisting only verified mirrors.
      */
     suspend fun fetchHomePosts(
         entry: VegaProviderManifestEntry,
@@ -221,8 +223,9 @@ class CloudStreamSafeAdapterEngine(
             val domains = resolveCandidateDomains(entry)
             check(domains.isNotEmpty()) { "No live mirror domain configured for ${entry.displayName}" }
 
+            val primaryDomain = domains.firstOrNull().orEmpty()
             var lastError: Throwable? = null
-            for (domain in domains.take(3)) {
+            for (domain in domains.take(4)) {
                 val res = runCatching {
                     when (adapterKey) {
                         "internetArchive" -> fetchInternetArchivePosts(domain, query = "", page = page, providerId = entry.value)
@@ -234,17 +237,23 @@ class CloudStreamSafeAdapterEngine(
                         }
                     }
                 }
-                res.onSuccess { posts ->
-                    if (posts.isNotEmpty()) return@runCatching posts
-                }.onFailure { lastError = it }
+                val posts = res.getOrNull().orEmpty()
+                if (res.isSuccess && posts.isNotEmpty()) {
+                    if (domain != primaryDomain) {
+                        persistRepairedMirror(entry.value, adapterKey, domain)
+                    }
+                    return@runCatching posts
+                }
+                res.exceptionOrNull()?.let { lastError = it }
             }
-            if (lastError != null) throw lastError!!
+            lastError?.let { throw it }
             emptyList()
         }
     }
 
     /**
-     * Performs real-time search directly on the CloudStream provider's live site/API.
+     * Performs real-time search directly on the CloudStream provider's live site/API,
+     * auto-repairing across the provider's candidate domains and persisting only verified mirrors.
      */
     suspend fun searchPosts(
         entry: VegaProviderManifestEntry,
@@ -258,9 +267,10 @@ class CloudStreamSafeAdapterEngine(
             val domains = resolveCandidateDomains(entry)
             check(domains.isNotEmpty()) { "No live mirror domain configured for ${entry.displayName}" }
             val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
+            val primaryDomain = domains.firstOrNull().orEmpty()
 
             var lastError: Throwable? = null
-            for (domain in domains.take(3)) {
+            for (domain in domains.take(4)) {
                 val res = runCatching {
                     when (adapterKey) {
                         "internetArchive" -> fetchInternetArchivePosts(domain, query = cleanQuery, page = page, providerId = entry.value)
@@ -269,15 +279,17 @@ class CloudStreamSafeAdapterEngine(
                             val searchPaths = listOf(
                                 "$domain/?s=$encoded",
                                 "$domain/search/$encoded",
-                                "$domain/search?q=$encoded"
+                                "$domain/search?q=$encoded",
+                                "$domain/search?keyword=$encoded"
                             )
                             var found = emptyList<VegaPost>()
                             for (url in searchPaths) {
                                 val html = runCatching { executeSafeGet(url, referer = "$domain/") }.getOrNull().orEmpty()
                                 if (html.isNotBlank()) {
                                     val parsed = parseGenericCatalogHtml(html, baseUrl = domain, providerId = entry.value)
-                                    if (parsed.isNotEmpty()) {
-                                        found = parsed
+                                    val relevant = filterRelevantSearchPosts(parsed, cleanQuery)
+                                    if (relevant.isNotEmpty()) {
+                                        found = relevant
                                         break
                                     }
                                 }
@@ -286,18 +298,24 @@ class CloudStreamSafeAdapterEngine(
                         }
                     }
                 }
-                res.onSuccess { posts ->
-                    if (posts.isNotEmpty()) return@runCatching posts
-                }.onFailure { lastError = it }
+                val filtered = res.getOrNull()?.let { filterRelevantSearchPosts(it, cleanQuery) }.orEmpty()
+                if (res.isSuccess && filtered.isNotEmpty()) {
+                    if (domain != primaryDomain) {
+                        persistRepairedMirror(entry.value, adapterKey, domain)
+                    }
+                    return@runCatching filtered
+                }
+                res.exceptionOrNull()?.let { lastError = it }
             }
-            if (lastError != null) throw lastError!!
+            lastError?.let { throw it }
             emptyList()
         }
     }
 
     /**
      * Fetches real-time title metadata (poster, synopsis, IMDb ID, tags, direct quality links)
-     * directly from a CloudStream provider's post page or JSON endpoint.
+     * directly from a CloudStream provider's post page or JSON endpoint, with automatic
+     * same-provider mirror repair when the original domain fails or blocks.
      */
     suspend fun fetchMeta(
         entry: VegaProviderManifestEntry,
@@ -313,17 +331,47 @@ class CloudStreamSafeAdapterEngine(
             if (adapterKey == "internetArchive" && cleanLink.contains("archive.org/details/", ignoreCase = true)) {
                 return@runCatching fetchInternetArchiveMeta(cleanLink)
             }
-            val raw = executeSafeGet(cleanLink, referer = "$baseOrigin/")
-            if (raw.trimStart().startsWith("{")) {
-                return@runCatching parseJsonMetaFallback(raw, cleanLink)
+            val candidateLinks = buildList {
+                add(cleanLink to baseOrigin)
+                if (!baseOrigin.contains("127.0.0.1") && !baseOrigin.contains("localhost")) {
+                    resolveCandidateDomains(entry)
+                        .filter { !it.equals(baseOrigin, ignoreCase = true) }
+                        .take(3)
+                        .forEach { altOrigin ->
+                            val rewritten = rewriteOrigin(cleanLink, baseOrigin, altOrigin)
+                            add(rewritten to altOrigin)
+                        }
+                }
             }
-            parseGenericMetaHtml(raw, baseUrl = baseOrigin, pageUrl = cleanLink)
+            var lastError: Throwable? = null
+            for ((idx, pair) in candidateLinks.withIndex()) {
+                val (targetUrl, targetOrigin) = pair
+                val attempt = runCatching {
+                    val raw = executeSafeGet(targetUrl, referer = "$targetOrigin/")
+                    if (raw.trimStart().startsWith("{")) {
+                        parseJsonMetaFallback(raw, targetUrl)
+                    } else {
+                        parseGenericMetaHtml(raw, baseUrl = targetOrigin, pageUrl = targetUrl)
+                    }
+                }
+                val meta = attempt.getOrNull()
+                if (meta != null && (meta.title.isNotBlank() || meta.linkList.isNotEmpty())) {
+                    if (idx > 0 && targetOrigin.isNotBlank()) {
+                        persistRepairedMirror(entry.value, adapterKey, targetOrigin)
+                    }
+                    return@runCatching meta
+                }
+                attempt.exceptionOrNull()?.let { lastError = it }
+            }
+            lastError?.let { throw it }
+            error("Failed to fetch metadata from ${entry.displayName}")
         }
     }
 
     /**
      * Extracts direct playable & downloadable media streams (`.m3u8`, `.mp4`, `.mkv`,
-     * Pixeldrain, Gofile, HubCloud, GDFlix, Archive.org, MovieBox CDN) safely via native HTTP/HTML.
+     * Pixeldrain, Gofile, HubCloud, GDFlix, Archive.org, MovieBox CDN) safely via native HTTP/HTML,
+     * with automatic same-provider mirror fallback if the host page fails.
      */
     suspend fun extractStreams(
         entry: VegaProviderManifestEntry,
@@ -358,19 +406,62 @@ class CloudStreamSafeAdapterEngine(
                 )
             }
 
-            // 2. Fetch page/API and extract direct media URLs safely (1 hop + extractor chains)
+            // 2. Fetch page/API and extract direct media URLs safely (auto-repairing provider mirrors if needed)
             val origin = extractOrigin(cleanLink)
-            val raw = executeSafeGet(cleanLink, referer = "$origin/")
-            val extracted = extractDirectStreamsFromPayload(
-                rawPayload = raw,
-                pageUrl = cleanLink,
-                providerId = entry.value,
-                providerName = entry.displayName,
-                adapterKey = adapterKey,
-                releaseTitle = releaseTitle
-            )
-            extracted
+            val domains = if (!origin.contains("127.0.0.1") && !origin.contains("localhost")) {
+                resolveCandidateDomains(entry)
+            } else emptyList()
+            val candidateLinks = buildList {
+                add(cleanLink to origin)
+                if (domains.any { it.equals(origin, ignoreCase = true) }) {
+                    domains.filter { !it.equals(origin, ignoreCase = true) }
+                        .take(3)
+                        .forEach { altOrigin ->
+                            add(rewriteOrigin(cleanLink, origin, altOrigin) to altOrigin)
+                        }
+                }
+            }
+            var lastError: Throwable? = null
+            for ((idx, pair) in candidateLinks.withIndex()) {
+                val (candidateUrl, candidateOrigin) = pair
+                val attempt = runCatching {
+                    val raw = executeSafeGet(candidateUrl, referer = "$candidateOrigin/")
+                    extractDirectStreamsFromPayload(
+                        rawPayload = raw,
+                        pageUrl = candidateUrl,
+                        providerId = entry.value,
+                        providerName = entry.displayName,
+                        adapterKey = adapterKey,
+                        releaseTitle = releaseTitle
+                    )
+                }
+                val extracted = attempt.getOrNull().orEmpty()
+                if (attempt.isSuccess && extracted.isNotEmpty()) {
+                    if (idx > 0 && candidateOrigin.isNotBlank()) {
+                        persistRepairedMirror(entry.value, adapterKey, candidateOrigin)
+                    }
+                    return@runCatching extracted
+                }
+                attempt.exceptionOrNull()?.let { lastError = it }
+            }
+            lastError?.let { throw it }
+            emptyList()
         }
+    }
+
+    private suspend fun persistRepairedMirror(providerId: String, adapterKey: String, workingOrigin: String) {
+        val clean = workingOrigin.trimEnd('/')
+        if (!clean.startsWith("http") || clean.contains("127.0.0.1") || clean.contains("localhost")) return
+        runCatching { onMirrorRepaired(providerId, clean) }
+        if (adapterKey.isNotBlank() && !adapterKey.equals(providerId, ignoreCase = true)) {
+            runCatching { onMirrorRepaired(adapterKey, clean) }
+        }
+    }
+
+    private fun rewriteOrigin(fullUrl: String, oldOrigin: String, newOrigin: String): String {
+        val cleanNew = newOrigin.trimEnd('/')
+        if (oldOrigin.isBlank() || !fullUrl.startsWith(oldOrigin, ignoreCase = true)) return fullUrl
+        return cleanNew + fullUrl.substring(oldOrigin.length)
     }
 
     private fun fetchInternetArchivePosts(
@@ -450,17 +541,68 @@ class CloudStreamSafeAdapterEngine(
         query: String,
         providerId: String
     ): List<VegaPost> {
-        val targetUrl = if (query.isBlank()) {
-            "$domain/"
+        val candidateUrls = if (query.isBlank()) {
+            listOf("$domain/")
         } else {
             val enc = URLEncoder.encode(query, "UTF-8")
-            "$domain/search?keyword=$enc"
+            listOf(
+                "$domain/search?keyword=$enc",
+                "$domain/?s=$enc",
+                "$domain/search/$enc"
+            )
         }
-        val raw = executeSafeGet(targetUrl, referer = "$domain/")
-        if (raw.trimStart().startsWith("{") || raw.trimStart().startsWith("[")) {
-            return parseJsonPostsFallback(raw, baseUrl = domain, providerId = providerId)
+        for (targetUrl in candidateUrls) {
+            val raw = runCatching { executeSafeGet(targetUrl, referer = "$domain/") }.getOrNull().orEmpty()
+            if (raw.isBlank()) continue
+            val parsed = if (raw.trimStart().startsWith("{") || raw.trimStart().startsWith("[")) {
+                parseJsonPostsFallback(raw, baseUrl = domain, providerId = providerId)
+            } else {
+                parseGenericCatalogHtml(raw, baseUrl = domain, providerId = providerId)
+            }
+            if (query.isBlank()) {
+                if (parsed.isNotEmpty()) return parsed
+            } else {
+                val relevant = filterRelevantSearchPosts(parsed, query)
+                if (relevant.isNotEmpty()) return relevant
+            }
         }
-        return parseGenericCatalogHtml(raw, baseUrl = domain, providerId = providerId)
+        return emptyList()
+    }
+
+    internal fun filterRelevantSearchPosts(posts: List<VegaPost>, query: String): List<VegaPost> {
+        if (posts.isEmpty()) return emptyList()
+        val rawTokens = query.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+            .split(" ")
+            .filter { it.isNotBlank() }
+        if (rawTokens.isEmpty()) return emptyList()
+        val stopWords = setOf("the", "a", "an", "of", "and", "in", "on", "at", "to", "for", "by", "with")
+        val meaningful = rawTokens.filter { it !in stopWords }.ifEmpty { rawTokens }
+        val significant = meaningful.filter { it.length >= 2 }.ifEmpty { meaningful }
+        val collapsedQuery = meaningful.joinToString("")
+
+        return posts.filter { post ->
+            val normTitle = post.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim()
+            val normSlug = runCatching {
+                URI(post.link).path.orEmpty().lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim()
+            }.getOrDefault("")
+            val combinedText = "$normTitle $normSlug"
+            val combinedTokens = combinedText.split(" ").filter { it.isNotBlank() }.toSet()
+            val collapsedTitle = normTitle.replace(" ", "")
+            val hasCollapsed = collapsedQuery.length >= 4 &&
+                (collapsedTitle.contains(collapsedQuery) || normSlug.replace(" ", "").contains(collapsedQuery))
+            if (hasCollapsed) return@filter true
+
+            val matchedTokens = significant.count { tok ->
+                tok in combinedTokens || (tok.length >= 4 && combinedTokens.any { it.startsWith(tok) || tok.startsWith(it) })
+            }
+            when {
+                significant.size <= 1 -> matchedTokens >= 1
+                significant.size == 2 -> matchedTokens >= 1 && (matchedTokens == 2 || significant.any { it.length >= 4 && it in combinedTokens })
+                else -> matchedTokens >= kotlin.math.ceil(significant.size * 0.5).toInt().coerceAtLeast(2)
+            }
+        }
     }
 
     internal fun parseJsonPostsFallback(raw: String, baseUrl: String, providerId: String): List<VegaPost> {
@@ -497,8 +639,21 @@ class CloudStreamSafeAdapterEngine(
 
     internal fun parseGenericCatalogHtml(html: String, baseUrl: String, providerId: String): List<VegaPost> {
         val doc = Jsoup.parse(html, baseUrl)
+        // Strip navigation, sidebar, header, footer, and widget chrome so unrelated menu/trending
+        // links never leak into search or catalog results.
+        doc.select(
+            "header, nav, footer, aside, .sidebar, #sidebar, .widget, .menu, .navbar, .nav-menu, " +
+                ".related-posts, .related, .trending-sidebar, [role=navigation], .breadcrumb, " +
+                ".pagination, .page-numbers, script, style, noscript"
+        ).remove()
         val seen = LinkedHashSet<String>()
         val results = mutableListOf<VegaPost>()
+        val navLabels = setOf(
+            "home", "movies", "web series", "series", "bollywood", "hollywood", "south",
+            "anime", "genre", "genres", "contact", "contact us", "dmca", "privacy", "privacy policy",
+            "disclaimer", "join telegram", "telegram", "how to download", "login", "register",
+            "next", "prev", "previous", "page", "more", "menu", "search", "about", "request"
+        )
         val selectors = listOf(
             "article a[href]",
             ".post a[href]",
@@ -515,10 +670,18 @@ class CloudStreamSafeAdapterEngine(
                 if (!href.startsWith("http") || href in seen) continue
                 val lowerHref = href.lowercase(Locale.US)
                 if (lowerHref.contains("/category/") ||
+                    lowerHref.contains("/genre/") ||
                     lowerHref.contains("/tag/") ||
                     lowerHref.contains("/author/") ||
+                    lowerHref.contains("/year/") ||
+                    lowerHref.contains("/quality/") ||
+                    lowerHref.contains("/language/") ||
+                    lowerHref.contains("/page/") ||
+                    lowerHref.contains("t.me/") ||
+                    lowerHref.contains("telegram.me/") ||
                     lowerHref.contains("javascript:") ||
-                    lowerHref.endsWith("#")
+                    lowerHref.endsWith("#") ||
+                    lowerHref.trimEnd('/') == baseUrl.lowercase(Locale.US).trimEnd('/')
                 ) continue
                 val img = a.selectFirst("img") ?: a.parent()?.selectFirst("img")
                 val rawImg = listOf(
@@ -533,6 +696,7 @@ class CloudStreamSafeAdapterEngine(
                     a.text()
                 ).mapNotNull { it?.trim() }.firstOrNull { it.length >= 2 } ?: continue
                 if (title.length > 220) continue
+                if (title.lowercase(Locale.US) in navLabels) continue
                 if (seen.add(href)) {
                     results.add(
                         VegaPost(

@@ -92,6 +92,7 @@ import com.example.vega.VegaProviderUiState
 
 enum class ProviderFilterChip(val label: String) {
     ALL("All"),
+    ACTIVE("Active"),
     WORKING("Working"),
     VEGA("Vega"),
     CLOUDSTREAM("CloudStream"),
@@ -119,12 +120,8 @@ fun ManageProvidersScreen(
     onSelectNxshaEngine: () -> Unit = {},
     onToggleVegaMaster: (Boolean) -> Unit = {},
     onToggleVegaExpand: (Boolean) -> Unit = {},
-    onToggleProvider: ((String, Boolean) -> Unit)? = null,
-    onToggleStreaming: (String, Boolean) -> Unit = { _, _ -> },
-    onToggleDownloading: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleProvider: (String, Boolean) -> Unit = { _, _ -> },
     onEnableRecommended: () -> Unit = {},
-    @Suppress("UNUSED_PARAMETER")
-    onEnableCastleAndMovieBox: () -> Unit = {},
     onEnableAll: () -> Unit = {},
     onDisableAll: () -> Unit = {},
     onAddRepository: (url: String, customName: String, onDone: (Boolean, String) -> Unit) -> Unit = { _, _, _ -> },
@@ -153,13 +150,7 @@ fun ManageProvidersScreen(
         vegaProviders.filter { !it.manifest.disabled }
     }
     val handleUnifiedToggle: (String, Boolean) -> Unit = { id, enabled ->
-        if (onToggleProvider != null) {
-            onToggleProvider(id, enabled)
-        } else {
-            val profile = VegaProviderProfileRegistry.profileFor(id)
-            onToggleStreaming(id, enabled)
-            onToggleDownloading(id, enabled && profile.supportsDownloads)
-        }
+        onToggleProvider(id, enabled)
     }
 
     val smartRecommendations = remember(compatibleProviders) {
@@ -196,6 +187,7 @@ fun ManageProvidersScreen(
             providers = healthyPool,
             query = searchQuery,
             repoFilter = repoFilter,
+            onlyEnabled = activeFilter == ProviderFilterChip.ACTIVE,
             onlyWorking = activeFilter == ProviderFilterChip.WORKING,
             onlyHindi = activeFilter == ProviderFilterChip.HINDI,
             onlyMultiRes = activeFilter == ProviderFilterChip.MULTI_RES,

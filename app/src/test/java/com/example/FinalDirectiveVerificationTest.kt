@@ -626,7 +626,6 @@ class FinalDirectiveVerificationTest {
                     vegaMasterEnabled = true,
                     vegaEffectiveActive = true,
                     vegaStreamingCount = 3,
-                    vegaDownloadingCount = 2,
                     unavailableProvidersCount = 1,
                     onGoogleSignInSuccess = {},
                     onSignOut = {},

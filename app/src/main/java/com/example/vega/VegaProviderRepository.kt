@@ -71,7 +71,13 @@ class VegaProviderRepository(
         baseUrlLookup = { providerValue ->
             resolveProviderBaseUrl(preferences, providerValue)
         },
-        allowLoopbackForTests = allowLoopbackForTests
+        allowLoopbackForTests = allowLoopbackForTests,
+        onMirrorRepaired = { providerKey, workingMirror ->
+            val expanded = BundleUrlNormalizer.expandUrlAliases(
+                mapOf(providerKey to workingMirror.trimEnd('/'))
+            )
+            preferences.saveBaseUrls(expanded)
+        }
     ),
     val repositoryImporter: RepositoryImporter = RepositoryImporter(
         httpClient = httpClient,
@@ -607,12 +613,20 @@ class VegaProviderRepository(
      */
     suspend fun searchAcrossEnabledProviders(
         query: String,
-        maxProviders: Int = Int.MAX_VALUE
+        maxProviders: Int = Int.MAX_VALUE,
+        specificProviderId: String? = null
     ): List<MediaItem> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
         if (cleanQuery.length < 2) return@withContext emptyList()
         if (!preferences.isVegaMasterEnabledOnce()) return@withContext emptyList()
-        val enabledProviders = getEnabledCompatibleProvidersOnce().take(maxProviders)
+        val cleanSpecific = specificProviderId?.trim()?.removePrefix("vega_").orEmpty()
+        val enabledProviders = getEnabledCompatibleProvidersOnce()
+            .filter { (entry, _) ->
+                cleanSpecific.isBlank() ||
+                    entry.value.equals(cleanSpecific, ignoreCase = true) ||
+                    entry.value.removePrefix("cs_").equals(cleanSpecific.removePrefix("cs_"), ignoreCase = true)
+            }
+            .take(maxProviders)
         if (enabledProviders.isEmpty()) return@withContext emptyList()
 
         val searchSemaphore = Semaphore(4)
@@ -649,8 +663,11 @@ class VegaProviderRepository(
             onProgress(emptyList())
             return@withContext emptyList()
         }
+        val cleanOnly = onlyProviderId?.trim()?.removePrefix("vega_").orEmpty()
         val enabledProviders = getEnabledCompatibleProvidersOnce().filter { (entry, _) ->
-            onlyProviderId.isNullOrBlank() || entry.value.equals(onlyProviderId.trim(), ignoreCase = true)
+            cleanOnly.isBlank() ||
+                entry.value.equals(cleanOnly, ignoreCase = true) ||
+                entry.value.removePrefix("cs_").equals(cleanOnly.removePrefix("cs_"), ignoreCase = true)
         }
         if (enabledProviders.isEmpty()) {
             onProgress(emptyList())
@@ -818,6 +835,90 @@ class VegaProviderRepository(
         return loadProviderScriptBundle(syntheticVegaEntry, forceRefresh = forceRefresh)
     }
 
+    private fun isLoopbackUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.US)
+        return lower.contains("127.0.0.1") || lower.contains("localhost")
+    }
+
+    private suspend fun persistProviderMirror(providerId: String, adapterKey: String, mirrorUrl: String) {
+        val clean = mirrorUrl.trim().trimEnd('/')
+        if (!clean.startsWith("http")) return
+        val expanded = BundleUrlNormalizer.expandUrlAliases(
+            buildMap {
+                put(providerId, clean)
+                if (adapterKey.isNotBlank() && !adapterKey.equals(providerId, ignoreCase = true)) {
+                    put(adapterKey, clean)
+                }
+            }
+        )
+        runCatching { preferences.saveBaseUrls(expanded) }
+    }
+
+    private fun candidateMirrorsForProvider(entry: VegaProviderManifestEntry, currentBase: String): List<String> {
+        val cleanCur = currentBase.trim().trimEnd('/')
+        if (isLoopbackUrl(cleanCur)) return emptyList()
+        val profileKey = entry.adapterKey.ifBlank { entry.value }
+        val profile = VegaProviderProfileRegistry.profileFor(profileKey)
+        return buildList {
+            addAll(profile.fallbackDomains)
+            DEFAULT_PROVIDER_BASE_URLS[profileKey]?.let { add(it) }
+            DEFAULT_PROVIDER_BASE_URLS[entry.value]?.let { add(it) }
+        }.map { it.trim().trimEnd('/') }
+            .filter {
+                it.startsWith("http") &&
+                    !cloudStreamEngine.isGitHubRepoOrigin(it) &&
+                    !it.equals(cleanCur, ignoreCase = true)
+            }
+            .distinct()
+    }
+
+    private fun rewriteUrlOrigin(url: String, newOrigin: String): String {
+        val cleanNew = newOrigin.trim().trimEnd('/')
+        if (!cleanNew.startsWith("http")) return url
+        return runCatching {
+            val uri = java.net.URI(url)
+            val path = uri.rawPath.orEmpty()
+            val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+            val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
+            "$cleanNew$path$query$fragment"
+        }.getOrDefault(url)
+    }
+
+    private suspend fun fetchQuickJsHomePostsWithMirrorRepair(
+        entry: VegaProviderManifestEntry,
+        scriptSource: String,
+        filter: String
+    ): List<VegaPost> {
+        val primary = withTimeoutOrNull(9_500L) {
+            jsRuntime.executeGetPosts(entry.value, scriptSource, filter = filter, page = 1)
+        }
+        val primaryPosts = primary?.getOrNull().orEmpty()
+        if (primary != null && primary.isSuccess && primaryPosts.isNotEmpty()) {
+            return primaryPosts
+        }
+        val adapterKey = entry.adapterKey.ifBlank { entry.value }
+        val originalBase = resolveProviderBaseUrl(preferences, entry.value).trimEnd('/')
+        val candidates = candidateMirrorsForProvider(entry, originalBase).take(3)
+        var repaired = false
+        var bestPosts = primaryPosts
+        for (mirror in candidates) {
+            persistProviderMirror(entry.value, adapterKey, mirror)
+            val attempt = withTimeoutOrNull(8_500L) {
+                jsRuntime.executeGetPosts(entry.value, scriptSource, filter = filter, page = 1)
+            }
+            val posts = attempt?.getOrNull().orEmpty()
+            if (attempt != null && attempt.isSuccess && posts.isNotEmpty()) {
+                bestPosts = posts
+                repaired = true
+                break
+            }
+        }
+        if (!repaired && originalBase.isNotBlank()) {
+            persistProviderMirror(entry.value, adapterKey, originalBase)
+        }
+        return bestPosts
+    }
+
     private suspend fun fetchProviderDirectHomeRows(
         entry: VegaProviderManifestEntry
     ): List<Pair<String, List<MediaItem>>> {
@@ -829,10 +930,7 @@ class VegaProviderRepository(
                         jsRuntime.executeGetCatalog(entry.value, jsScript).getOrNull()
                     }.getOrNull()
                     val firstFilter = catalog?.catalog?.firstOrNull()?.filter.orEmpty()
-                    val jsPosts = runCatching {
-                        jsRuntime.executeGetPosts(entry.value, jsScript, filter = firstFilter, page = 1)
-                            .getOrDefault(emptyList())
-                    }.getOrDefault(emptyList())
+                    val jsPosts = fetchQuickJsHomePostsWithMirrorRepair(entry, jsScript, filter = firstFilter)
                     val jsItems = jsPosts.distinctBy { it.link.trim() }
                         .take(18)
                         .mapNotNull { postToRealTimeMediaItem(it, entry) }
@@ -857,18 +955,14 @@ class VegaProviderRepository(
         }.getOrNull()
         val categories = catalog?.catalog.orEmpty().take(2)
         if (categories.isEmpty()) {
-            val fallbackPosts = runCatching {
-                jsRuntime.executeGetPosts(entry.value, script, filter = "", page = 1).getOrDefault(emptyList())
-            }.getOrDefault(emptyList())
+            val fallbackPosts = fetchQuickJsHomePostsWithMirrorRepair(entry, script, filter = "")
             val items = fallbackPosts.distinctBy { it.link.trim() }
                 .take(18)
                 .mapNotNull { postToRealTimeMediaItem(it, entry) }
             return if (items.isNotEmpty()) listOf("${entry.displayName} · Latest" to items) else emptyList()
         }
         return categories.mapNotNull { cat ->
-            val posts = runCatching {
-                jsRuntime.executeGetPosts(entry.value, script, filter = cat.filter, page = 1).getOrDefault(emptyList())
-            }.getOrDefault(emptyList())
+            val posts = fetchQuickJsHomePostsWithMirrorRepair(entry, script, filter = cat.filter)
             val items = posts.distinctBy { it.link.trim() }
                 .take(16)
                 .mapNotNull { postToRealTimeMediaItem(it, entry) }
@@ -907,20 +1001,33 @@ class VegaProviderRepository(
                     }
                 }
             }
-            val rawPosts = cloudStreamEngine.searchPosts(entry, rawQuery, page = 1).getOrDefault(emptyList())
-            val ranked = rankMatchingPosts(
-                posts = rawPosts,
-                targetTitle = rawQuery,
-                releaseYear = "",
-                preferredAudioLang = "hi",
-                mediaType = MediaType.MOVIE,
-                targetImdb = null,
-                enforceMediaTypePenalty = false
-            ).ifEmpty { rawPosts }
-            return ranked
-                .distinctBy { it.link.trim() }
-                .take(maxItems)
-                .mapNotNull { post -> postToRealTimeMediaItem(post, entry) }
+            val variants = buildSmartSearchQueryVariants(rawQuery).take(2).ifEmpty { listOf(rawQuery) }
+            val collectedPosts = LinkedHashMap<String, VegaPost>()
+            for (variant in variants) {
+                val rawPosts = cloudStreamEngine.searchPosts(entry, variant, page = 1).getOrDefault(emptyList())
+                rawPosts.forEach { post ->
+                    val key = post.link.trim()
+                    if (key.isNotBlank() && !collectedPosts.containsKey(key)) {
+                        collectedPosts[key] = post
+                    }
+                }
+                val rankedNow = rankMatchingPosts(
+                    posts = collectedPosts.values.toList(),
+                    targetTitle = rawQuery,
+                    releaseYear = "",
+                    preferredAudioLang = "hi",
+                    mediaType = MediaType.MOVIE,
+                    targetImdb = null,
+                    enforceMediaTypePenalty = false
+                )
+                if (rankedNow.isNotEmpty()) {
+                    return rankedNow
+                        .distinctBy { it.link.trim() }
+                        .take(maxItems)
+                        .mapNotNull { post -> postToRealTimeMediaItem(post, entry) }
+                }
+            }
+            return emptyList()
         }
         val script = loadProviderScriptBundle(entry).getOrThrow()
         val matchingPosts = executeSmartSearchPosts(
@@ -961,13 +1068,14 @@ class VegaProviderRepository(
                     page = 1
                 )
             }
-            if ((res == null || res.isFailure) && idx == 0) {
-                val profile = VegaProviderProfileRegistry.profileFor(providerEntry.value)
-                var curBase = preferences.getBaseUrl(providerEntry.value).trimEnd('/')
-                for (mirror in profile.fallbackDomains) {
-                    val cleanMirror = mirror.trimEnd('/')
-                    if (cleanMirror.equals(curBase, ignoreCase = true)) continue
-                    runCatching { preferences.saveBaseUrls(mapOf(providerEntry.value to cleanMirror)) }
+            val primaryEmpty = res == null || res.isFailure || res.getOrNull().isNullOrEmpty()
+            if (primaryEmpty && idx == 0) {
+                val adapterKey = providerEntry.adapterKey.ifBlank { providerEntry.value }
+                val originalBase = resolveProviderBaseUrl(preferences, providerEntry.value).trimEnd('/')
+                val candidates = candidateMirrorsForProvider(providerEntry, originalBase)
+                var repaired = false
+                for (cleanMirror in candidates) {
+                    persistProviderMirror(providerEntry.value, adapterKey, cleanMirror)
                     val mirrorRes = withTimeoutOrNull(timeoutMs) {
                         jsRuntime.executeGetSearchPosts(
                             providerId = providerEntry.value,
@@ -976,16 +1084,17 @@ class VegaProviderRepository(
                             page = 1
                         )
                     }
-                    if (mirrorRes != null && mirrorRes.isSuccess) {
+                    val mirrorPosts = mirrorRes?.getOrNull().orEmpty()
+                    if (mirrorRes != null && mirrorRes.isSuccess && mirrorPosts.isNotEmpty()) {
                         res = mirrorRes
-                        curBase = cleanMirror
+                        repaired = true
                         break
                     }
                 }
-                if (res == null || res.isFailure) {
+                if (!repaired && !isLoopbackUrl(originalBase) && !rawDistBaseUrl.contains("127.0.0.1:1")) {
                     val refreshed = runCatching { syncBaseUrlsRegistry() }.getOrDefault(emptyMap())
-                    val updatedBase = refreshed[providerEntry.value]?.trimEnd('/').orEmpty()
-                    if (updatedBase.isNotBlank() && !updatedBase.equals(curBase, ignoreCase = true)) {
+                    val updatedBase = (refreshed[providerEntry.value] ?: refreshed[adapterKey]).orEmpty().trimEnd('/')
+                    if (updatedBase.isNotBlank() && !updatedBase.equals(originalBase, ignoreCase = true)) {
                         val syncedRes = withTimeoutOrNull(timeoutMs) {
                             jsRuntime.executeGetSearchPosts(
                                 providerId = providerEntry.value,
@@ -994,10 +1103,15 @@ class VegaProviderRepository(
                                 page = 1
                             )
                         }
-                        if (syncedRes != null && syncedRes.isSuccess) {
+                        val syncedPosts = syncedRes?.getOrNull().orEmpty()
+                        if (syncedRes != null && syncedRes.isSuccess && syncedPosts.isNotEmpty()) {
                             res = syncedRes
+                            repaired = true
                         }
                     }
+                }
+                if (!repaired && originalBase.isNotBlank()) {
+                    persistProviderMirror(providerEntry.value, adapterKey, originalBase)
                 }
             }
             val fetched = res?.getOrNull().orEmpty()
@@ -1045,20 +1159,32 @@ class VegaProviderRepository(
                 link = postLink
             )
         }
-        if (primary != null && primary.isSuccess) {
-            return primary.getOrNull()
+        val primaryMeta = primary?.getOrNull()
+        if (primary != null && primary.isSuccess && primaryMeta != null &&
+            (primaryMeta.title.isNotBlank() || primaryMeta.linkList.isNotEmpty())
+        ) {
+            return primaryMeta
+        }
+        val originalBase = resolveProviderBaseUrl(preferences, providerId).trimEnd('/')
+        if (isLoopbackUrl(postLink) || isLoopbackUrl(originalBase)) {
+            return primaryMeta
         }
         val profile = VegaProviderProfileRegistry.profileFor(providerId)
-        val curBase = preferences.getBaseUrl(providerId).trimEnd('/')
-        for (mirror in profile.fallbackDomains) {
-            val cleanMirror = mirror.trimEnd('/')
-            if (cleanMirror.equals(curBase, ignoreCase = true)) continue
-            val rewrittenLink = if (curBase.isNotBlank() && postLink.startsWith(curBase, ignoreCase = true)) {
-                cleanMirror + postLink.substring(curBase.length)
-            } else {
-                postLink
+        val candidates = buildList {
+            addAll(profile.fallbackDomains)
+            DEFAULT_PROVIDER_BASE_URLS[providerId]?.let { add(it) }
+        }.map { it.trim().trimEnd('/') }
+            .filter {
+                it.startsWith("http") &&
+                    !cloudStreamEngine.isGitHubRepoOrigin(it) &&
+                    !it.equals(originalBase, ignoreCase = true)
             }
-            runCatching { preferences.saveBaseUrls(mapOf(providerId to cleanMirror)) }
+            .distinct()
+
+        var repaired = false
+        for (cleanMirror in candidates) {
+            val rewrittenLink = rewriteUrlOrigin(postLink, cleanMirror)
+            persistProviderMirror(providerId, "", cleanMirror)
             val attempt = withTimeoutOrNull(12_000L) {
                 jsRuntime.executeGetMeta(
                     providerId = providerId,
@@ -1066,30 +1192,39 @@ class VegaProviderRepository(
                     link = rewrittenLink
                 )
             }
-            if (attempt != null && attempt.isSuccess) {
-                return attempt.getOrNull()
+            val meta = attempt?.getOrNull()
+            if (attempt != null && attempt.isSuccess && meta != null &&
+                (meta.title.isNotBlank() || meta.linkList.isNotEmpty())
+            ) {
+                repaired = true
+                return meta
             }
         }
-        val refreshed = runCatching { syncBaseUrlsRegistry() }.getOrDefault(emptyMap())
-        val updatedBase = refreshed[providerId]?.trimEnd('/').orEmpty()
-        if (updatedBase.isNotBlank() && !updatedBase.equals(curBase, ignoreCase = true)) {
-            val rewritten = if (curBase.isNotBlank() && postLink.startsWith(curBase, ignoreCase = true)) {
-                updatedBase + postLink.substring(curBase.length)
-            } else {
-                postLink
-            }
-            val syncedAttempt = withTimeoutOrNull(12_000L) {
-                jsRuntime.executeGetMeta(
-                    providerId = providerId,
-                    scriptSource = scriptSource,
-                    link = rewritten
-                )
-            }
-            if (syncedAttempt != null && syncedAttempt.isSuccess) {
-                return syncedAttempt.getOrNull()
+        if (!rawDistBaseUrl.contains("127.0.0.1:1")) {
+            val refreshed = runCatching { syncBaseUrlsRegistry() }.getOrDefault(emptyMap())
+            val updatedBase = refreshed[providerId]?.trimEnd('/').orEmpty()
+            if (updatedBase.isNotBlank() && !updatedBase.equals(originalBase, ignoreCase = true)) {
+                val rewritten = rewriteUrlOrigin(postLink, updatedBase)
+                val syncedAttempt = withTimeoutOrNull(12_000L) {
+                    jsRuntime.executeGetMeta(
+                        providerId = providerId,
+                        scriptSource = scriptSource,
+                        link = rewritten
+                    )
+                }
+                val syncedMeta = syncedAttempt?.getOrNull()
+                if (syncedAttempt != null && syncedAttempt.isSuccess && syncedMeta != null &&
+                    (syncedMeta.title.isNotBlank() || syncedMeta.linkList.isNotEmpty())
+                ) {
+                    repaired = true
+                    return syncedMeta
+                }
             }
         }
-        return primary?.getOrNull()
+        if (!repaired && originalBase.isNotBlank()) {
+            persistProviderMirror(providerId, "", originalBase)
+        }
+        return primaryMeta
     }
 
     /**
@@ -1142,14 +1277,14 @@ class VegaProviderRepository(
                     val fallbackPostLink = postLink.ifBlank {
                         val searched = cloudStreamEngine.searchPosts(targetEntry, media.title, page = 1)
                             .getOrDefault(emptyList())
-                        (rankMatchingPosts(
+                        rankMatchingPosts(
                             posts = searched,
                             targetTitle = media.title,
                             releaseYear = media.releaseYear,
                             preferredAudioLang = "hi",
                             mediaType = media.mediaType,
                             targetImdb = media.imdbId
-                        ).firstOrNull() ?: searched.firstOrNull())?.link.orEmpty()
+                        ).firstOrNull()?.link.orEmpty()
                     }
                     if (fallbackPostLink.isBlank()) return@withContext null
                     meta = cloudStreamEngine.fetchMeta(targetEntry, fallbackPostLink).getOrNull() ?: return@withContext null
@@ -1168,7 +1303,7 @@ class VegaProviderRepository(
                         preferredAudioLang = "hi",
                         mediaType = media.mediaType,
                         targetImdb = media.imdbId
-                    ).firstOrNull() ?: searched.firstOrNull() ?: return@withContext null
+                    ).firstOrNull() ?: return@withContext null
                     matched.link
                 }
                 meta = cloudStreamEngine.fetchMeta(targetEntry, postLink).getOrNull() ?: return@withContext null
@@ -1684,7 +1819,7 @@ class VegaProviderRepository(
             }
             // Restore original mirror if no fallback mirror improved the result
             if (!repairedMirror && initialMirror.isNotBlank() && activeMirror != initialMirror) {
-                runCatching { preferences.saveBaseUrls(mapOf(entry.value to initialMirror)) }
+                persistProviderMirror(entry.value, adapterKey, initialMirror)
                 activeMirror = initialMirror
             }
         }
@@ -2124,7 +2259,9 @@ class VegaProviderRepository(
     ): List<VegaResolvedBundle> = withContext(Dispatchers.IO) {
         if (!preferences.isVegaMasterEnabledOnce()) return@withContext emptyList()
         val manualClean = manualPreferredProviderId?.trim()?.removePrefix("vega_").orEmpty()
-        val scanKey = "${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${preferredAudioLang.lowercase(Locale.US)}|$manualClean"
+        val sourceClean = VegaProviderIds.extractVegaValue(media.sourceProviderId)
+        val effectivePreferredProvider = manualClean.ifBlank { sourceClean }
+        val scanKey = "${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${preferredAudioLang.lowercase(Locale.US)}|$effectivePreferredProvider"
         inFlightStreamingScans[scanKey]?.let { existing ->
             if (existing.isActive) {
                 return@withContext runCatching { existing.await() }.getOrDefault(emptyList())
@@ -2143,7 +2280,11 @@ class VegaProviderRepository(
             .ifEmpty { allSwitchEnabledStreaming }
             .sortedWith(
                 compareBy<VegaProviderManifestEntry> { entry ->
-                    if (manualClean.isNotBlank() && entry.value.equals(manualClean, ignoreCase = true)) 0 else 1
+                    if (effectivePreferredProvider.isNotBlank() && (
+                            entry.value.equals(effectivePreferredProvider, ignoreCase = true) ||
+                                entry.value.removePrefix("cs_").equals(effectivePreferredProvider.removePrefix("cs_"), ignoreCase = true)
+                            )
+                    ) 0 else 1
                 }.thenByDescending { entry ->
                     val comp = compMap[entry.value] ?: defaultCompatibilityFor(entry)
                     VegaProviderProfileRegistry.computeCompositeScore(entry.value, comp)
@@ -2201,7 +2342,7 @@ class VegaProviderRepository(
                 rankResolvedBundlesForHindiAndMultiRes(
                     bundles = collectedBundles.toList(),
                     preferredAudioLang = preferredAudioLang,
-                    manualPreferredProviderId = manualClean
+                    manualPreferredProviderId = effectivePreferredProvider
                 )
             }
             inFlightStreamingScans[scanKey] = job
@@ -2227,7 +2368,8 @@ class VegaProviderRepository(
         preferredQuality: String = "480p"
     ): List<DownloadOption> = withContext(Dispatchers.IO) {
         if (!preferences.isVegaMasterEnabledOnce()) return@withContext emptyList()
-        val scanKey = "${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${preferredAudioLang.lowercase(Locale.US)}"
+        val sourceClean = VegaProviderIds.extractVegaValue(media.sourceProviderId)
+        val scanKey = "${media.mediaKey}|s${seasonNumber}e${episodeNumber}|${preferredAudioLang.lowercase(Locale.US)}|$sourceClean"
         inFlightDownloadScans[scanKey]?.let { existing ->
             if (existing.isActive) {
                 return@withContext runCatching { existing.await() }.getOrDefault(emptyList())
@@ -2245,7 +2387,13 @@ class VegaProviderRepository(
             .filter { entry -> !healthTracker.isProviderUnavailable(entry.value) }
             .ifEmpty { allSwitchEnabledDownloading }
             .sortedWith(
-                compareByDescending<VegaProviderManifestEntry> { entry ->
+                compareBy<VegaProviderManifestEntry> { entry ->
+                    if (sourceClean.isNotBlank() && (
+                            entry.value.equals(sourceClean, ignoreCase = true) ||
+                                entry.value.removePrefix("cs_").equals(sourceClean.removePrefix("cs_"), ignoreCase = true)
+                            )
+                    ) 0 else 1
+                }.thenByDescending { entry ->
                     val comp = compMap[entry.value] ?: defaultCompatibilityFor(entry)
                     VegaProviderProfileRegistry.computeCompositeScore(entry.value, comp)
                 }.thenBy { providerExecutionPriority(it.value) }
@@ -2842,7 +2990,7 @@ class VegaProviderRepository(
                 mediaType = media.mediaType,
                 targetImdb = media.imdbId,
                 enforceMediaTypePenalty = false
-            ).ifEmpty { raw }
+            )
         }
         val candidates = (directSourcePost + searchedPosts).distinctBy { it.link.trim() }.take(3)
         check(candidates.isNotEmpty()) { "No matching title found on ${entry.displayName} for ${media.title}" }
@@ -2994,6 +3142,8 @@ class VegaProviderRepository(
             return if (idx >= 0) idx else FAST_PROVIDER_PRIORITY_ORDER.size + 10
         }
 
+        private val sharedAdapterResolver = CloudStreamSafeAdapterEngine()
+
         /**
          * Resolves the effective base URL for any Vega or CloudStream provider ID or alias key.
          */
@@ -3004,13 +3154,17 @@ class VegaProviderRepository(
             val clean = VegaProviderIds.extractVegaValue(providerValue).trim()
             val withoutCs = clean.removePrefix("cs_")
             val canonical = BundleUrlNormalizer.canonicalAdapterKey(withoutCs)
+            val adapterResolved = sharedAdapterResolver.resolveAdapterKey(withoutCs, withoutCs)
             return preferences.getBaseUrl(clean).ifBlank {
                 preferences.getBaseUrl(withoutCs).ifBlank {
                     preferences.getBaseUrl(canonical).ifBlank {
-                        DEFAULT_PROVIDER_BASE_URLS[clean]
-                            ?: DEFAULT_PROVIDER_BASE_URLS[withoutCs]
-                            ?: DEFAULT_PROVIDER_BASE_URLS[canonical]
-                            ?: ""
+                        preferences.getBaseUrl(adapterResolved).ifBlank {
+                            DEFAULT_PROVIDER_BASE_URLS[clean]
+                                ?: DEFAULT_PROVIDER_BASE_URLS[withoutCs]
+                                ?: DEFAULT_PROVIDER_BASE_URLS[canonical]
+                                ?: DEFAULT_PROVIDER_BASE_URLS[adapterResolved]
+                                ?: ""
+                        }
                     }
                 }
             }
@@ -3019,7 +3173,7 @@ class VegaProviderRepository(
         /**
          * Prioritizes resolved Vega bundles that deliver verified Hindi/Dual-Audio tracks
          * AND multi-resolution quality tiers (480p / 720p / 1080p / 4K), while preserving any
-         * manual user-selected provider at rank #1.
+         * manual user-selected or originating provider at rank #1.
          */
         internal fun rankResolvedBundlesForHindiAndMultiRes(
             bundles: List<VegaResolvedBundle>,
@@ -3028,10 +3182,15 @@ class VegaProviderRepository(
         ): List<VegaResolvedBundle> {
             if (bundles.size <= 1) return bundles
             val prefersHindi = preferredAudioLang.trim().lowercase(Locale.US) !in setOf("en", "eng", "english", "orig", "original")
-            val manualClean = manualPreferredProviderId.trim().removePrefix("vega_")
+            val manualClean = VegaProviderIds.extractVegaValue(manualPreferredProviderId)
             return bundles.sortedWith(
                 compareBy<VegaResolvedBundle> { bundle ->
-                    if (manualClean.isNotBlank() && bundle.providerId.equals(manualClean, ignoreCase = true)) 0 else 1
+                    val bClean = VegaProviderIds.extractVegaValue(bundle.providerId)
+                    if (manualClean.isNotBlank() && (
+                            bClean.equals(manualClean, ignoreCase = true) ||
+                                bClean.removePrefix("cs_").equals(manualClean.removePrefix("cs_"), ignoreCase = true)
+                            )
+                    ) 0 else 1
                 }.thenByDescending { bundle ->
                     scoreBundleForHindiAndMultiRes(bundle, prefersHindi)
                 }.thenBy { bundle ->
@@ -3847,7 +4006,14 @@ class VegaProviderRepository(
             while (i < targetTokens.size) {
                 val t = targetTokens[i]
                 val next = targetTokens.getOrNull(i + 1)
-                if (t in candLookupSet || (t.length >= 5 && candTokens.any { c -> c.startsWith(t) || t.startsWith(c) })) {
+                if (t in candLookupSet || (
+                        t.length >= 5 && candTokens.any { c ->
+                            c.length >= 4 &&
+                                (c.startsWith(t) || t.startsWith(c)) &&
+                                (kotlin.math.abs(c.length - t.length) <= 4 || minOf(c.length, t.length) >= 5)
+                        }
+                        )
+                ) {
                     matchedCount++
                     i++
                 } else if (next != null && (t + next) in candTokenSet) {

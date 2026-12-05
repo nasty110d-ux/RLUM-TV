@@ -91,6 +91,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -627,7 +628,7 @@ fun HeroFeaturedCarousel(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Watch Now",
+                                text = stringResource(R.string.watch_now),
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
                             )
                         }
@@ -1200,6 +1201,7 @@ fun ContinueWatchingCard(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
+            val resumeFallbackLabel = stringResource(R.string.resume_playback)
             val subtitle = buildString {
                 if (item.seasonNumber > 0 && item.episodeNumber > 0) {
                     append("S${item.seasonNumber} E${item.episodeNumber}")
@@ -1208,7 +1210,7 @@ fun ContinueWatchingCard(
                 if (item.remainingMinutes > 0) {
                     append("${item.remainingMinutes}m left")
                 } else {
-                    append("Resume")
+                    append(resumeFallbackLabel)
                 }
             }
             Text(

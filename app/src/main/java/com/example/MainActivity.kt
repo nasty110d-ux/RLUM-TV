@@ -6,12 +6,14 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -80,6 +82,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
@@ -141,15 +144,27 @@ import kotlinx.coroutines.launch
 
 enum class LumTvTab(
     val route: String,
-    val label: String,
+    @param:StringRes val labelRes: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    HOME("home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
-    SEARCH("search", "Search", Icons.Rounded.Search, Icons.Outlined.Search),
-    DOWNLOADS("downloads", "Downloads", Icons.Rounded.DownloadDone, Icons.Outlined.Download),
-    WATCHLIST("watchlist", "Watchlist", Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder),
-    SETTINGS("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
+    HOME("home", R.string.nav_home, Icons.Rounded.Home, Icons.Outlined.Home),
+    SEARCH("search", R.string.nav_search, Icons.Rounded.Search, Icons.Outlined.Search),
+    DOWNLOADS("downloads", R.string.nav_downloads, Icons.Rounded.DownloadDone, Icons.Outlined.Download),
+    WATCHLIST("watchlist", R.string.nav_my_list, Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder),
+    SETTINGS("settings", R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings)
+}
+
+internal fun parseOpenTabExtra(intent: Intent?): LumTvTab? {
+    val raw = intent?.getStringExtra("open_tab")?.trim()?.lowercase() ?: return null
+    return when (raw) {
+        "home" -> LumTvTab.HOME
+        "search" -> LumTvTab.SEARCH
+        "downloads" -> LumTvTab.DOWNLOADS
+        "watchlist", "my_list" -> LumTvTab.WATCHLIST
+        "settings" -> LumTvTab.SETTINGS
+        else -> null
+    }
 }
 
 private data class DetailsNavState(
@@ -164,10 +179,12 @@ class MainActivity : ComponentActivity() {
     }
 
     var onUserLeaveHintCallback: (() -> Unit)? = null
+    private var pendingRequestedTab by mutableStateOf<LumTvTab?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        pendingRequestedTab = parseOpenTabExtra(intent)
         installDelegatingCrashLogger()
         configureGlobalCoilImageLoader()
         enableEdgeToEdge(
@@ -176,8 +193,20 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             LumTvTheme {
-                LumTvRoot(activity = this)
+                LumTvRoot(
+                    activity = this,
+                    requestedTab = pendingRequestedTab,
+                    onConsumeRequestedTab = { pendingRequestedTab = null }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        parseOpenTabExtra(intent)?.let { target ->
+            pendingRequestedTab = target
         }
     }
 
@@ -255,7 +284,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun LumTvRoot(activity: ComponentActivity) {
+fun LumTvRoot(
+    activity: ComponentActivity,
+    requestedTab: LumTvTab? = null,
+    onConsumeRequestedTab: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -383,6 +416,8 @@ fun LumTvRoot(activity: ComponentActivity) {
                         authSession = session,
                         isCloudAccount = true,
                         isInPipMode = isInPipMode,
+                        requestedTab = requestedTab,
+                        onConsumeRequestedTab = onConsumeRequestedTab,
                         onGoogleSignInSuccess = {
                             firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
                         },
@@ -406,6 +441,8 @@ fun LumTvRoot(activity: ComponentActivity) {
                         authSession = session,
                         isCloudAccount = false,
                         isInPipMode = isInPipMode,
+                        requestedTab = requestedTab,
+                        onConsumeRequestedTab = onConsumeRequestedTab,
                         onGoogleSignInSuccess = {
                             guestModeActive = false
                             scope.launch { prefsRepo.setGuestModeEnabled(false) }
@@ -428,6 +465,8 @@ private fun LumTvMainScaffold(
     authSession: AuthSession,
     isCloudAccount: Boolean,
     isInPipMode: Boolean,
+    requestedTab: LumTvTab?,
+    onConsumeRequestedTab: () -> Unit,
     onGoogleSignInSuccess: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -590,6 +629,18 @@ private fun LumTvMainScaffold(
             LumTvTab.SETTINGS -> viewModel.refreshDownloadsStorageBytes()
             else -> Unit
         }
+    }
+
+    LaunchedEffect(requestedTab) {
+        val target = requestedTab ?: return@LaunchedEffect
+        selectedDetailsNav = null
+        showManageProvidersScreen = false
+        showProviderSettingsSheet = false
+        if (activePlayerRequest != null) {
+            isInAppMiniMode = true
+        }
+        currentTab = target
+        onConsumeRequestedTab()
     }
 
     LaunchedEffect(showProviderSettingsSheet) {
@@ -819,16 +870,17 @@ private fun LumTvMainScaffold(
                                             ) {
                                                 LumTvTab.entries.forEach { tab ->
                                                     val selected = tab == currentTab
+                                                    val tabLabel = stringResource(tab.labelRes)
                                                     NavigationBarItem(
                                                         selected = selected,
                                                         onClick = { currentTab = tab },
                                                         icon = {
                                                             Icon(
                                                                 imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                                contentDescription = tab.label
+                                                                contentDescription = tabLabel
                                                             )
                                                         },
-                                                        label = { Text(tab.label, maxLines = 1, softWrap = false) },
+                                                        label = { Text(tabLabel, maxLines = 1, softWrap = false) },
                                                         colors = NavigationBarItemDefaults.colors(
                                                             selectedIconColor = LumGold,
                                                             selectedTextColor = TextPrimary,
@@ -857,16 +909,17 @@ private fun LumTvMainScaffold(
                                         ) {
                                             LumTvTab.entries.forEach { tab ->
                                                 val selected = tab == currentTab
+                                                val tabLabel = stringResource(tab.labelRes)
                                                 NavigationRailItem(
                                                     selected = selected,
                                                     onClick = { currentTab = tab },
                                                     icon = {
                                                         Icon(
                                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                            contentDescription = tab.label
+                                                            contentDescription = tabLabel
                                                         )
                                                     },
-                                                    label = { Text(tab.label, maxLines = 1, softWrap = false) },
+                                                    label = { Text(tabLabel, maxLines = 1, softWrap = false) },
                                                     colors = NavigationRailItemDefaults.colors(
                                                         selectedIconColor = LumGold,
                                                         selectedTextColor = TextPrimary,
@@ -931,6 +984,15 @@ private fun LumTvMainScaffold(
                                                 val catalogPool = remember(homeState, filmsState, seriesState) {
                                                     viewModel.getAllCatalogItems()
                                                 }
+                                                val activeEnabledProviders = remember(vegaProviders, vegaEffectiveActive) {
+                                                    if (!vegaEffectiveActive) {
+                                                        emptyList()
+                                                    } else {
+                                                        vegaProviders
+                                                            .filter { !it.manifest.disabled && it.switchState.isEnabled }
+                                                            .map { it.manifest.value to it.manifest.displayName }
+                                                    }
+                                                }
                                                 SearchScreen(
                                                     query = searchQuery,
                                                     searchHints = searchHints,
@@ -959,6 +1021,7 @@ private fun LumTvMainScaffold(
                                                     },
                                                     vegaActive = vegaEffectiveActive,
                                                     activeVegaCount = activeVegaCount,
+                                                    enabledVegaProviders = activeEnabledProviders,
                                                     vegaExpandEnabled = vegaExpandEnabled,
                                                     vegaExpandSections = vegaExpandSections,
                                                     isVegaExpandSearching = isVegaExpandSearching,
@@ -1068,19 +1131,14 @@ private fun LumTvMainScaffold(
                                                     vegaMasterEnabled = vegaMasterEnabled,
                                                     vegaEffectiveActive = vegaEffectiveActive,
                                                     vegaStreamingCount = activeVegaCount,
-                                                    vegaDownloadingCount = vegaProviders.count { !it.manifest.disabled && it.switchState.downloadingEnabled },
                                                     vegaProviders = vegaProviders,
                                                     vegaRuntimeHealth = vegaRuntimeHealth,
                                                     unavailableProvidersCount = unavailableVegaProviders.size,
-                                                    isSyncingVegaManifest = isSyncingVegaManifest,
-                                                    testingVegaProviderId = testingVegaProviderId,
-                                                    isTestingAllVegaProviders = isTestingAllVegaProviders,
                                                     onGoogleSignInSuccess = onGoogleSignInSuccess,
                                                     onSignOut = onSignOut,
                                                     onSelectGuestAvatar = { viewModel.updateGuestAvatarId(it) },
                                                     onSelectAudioLanguage = { viewModel.updatePreferredAudioLanguage(it) },
                                                     onSelectSubtitleLanguage = { viewModel.updatePreferredSubtitleLanguage(it) },
-                                                    onSelectPreferredProvider = { viewModel.updatePreferredProvider(it) },
                                                     onSelectStreamQuality = { viewModel.updatePreferredStreamQuality(it) },
                                                     onToggleDataSaver = { viewModel.updateDataSaverEnabled(it) },
                                                     onSelectMaxQuality = { viewModel.updatePreferredMaxQuality(it) },
@@ -1105,15 +1163,6 @@ private fun LumTvMainScaffold(
                                                     },
                                                     onSelectNxshaEngine = { viewModel.setNxshaEngineEnabled(true) },
                                                     onToggleVegaMaster = { viewModel.setVegaMasterEnabled(it) },
-                                                    onToggleVegaProvider = { id, enabled -> viewModel.setVegaProviderEnabled(id, enabled) },
-                                                    onToggleVegaStreaming = { id, enabled -> viewModel.setVegaProviderStreaming(id, enabled) },
-                                                    onToggleVegaDownloading = { id, enabled -> viewModel.setVegaProviderDownloading(id, enabled) },
-                                                    onEnableAllVega = { viewModel.enableAllVegaProviders() },
-                                                    onDisableAllVega = { viewModel.disableAllVegaProviders() },
-                                                    onEnableRecommendedVega = { viewModel.enableRecommendedVegaProviders() },
-                                                    onSyncVegaManifest = { viewModel.syncVegaManifest(silent = false) },
-                                                    onTestVegaProvider = { id -> viewModel.testVegaProvider(id) },
-                                                    onTestAllVegaProviders = { viewModel.testAllVegaProviders() },
                                                     onClearCache = { viewModel.clearAppCache(context) },
                                                     onClearWatchHistory = { viewModel.clearWatchHistory() },
                                                     onExportBackupJson = { viewModel.exportLibraryBackupJson() },
@@ -1353,8 +1402,6 @@ private fun LumTvMainScaffold(
             onSelectNxshaEngine = { viewModel.setNxshaEngineEnabled(true) },
             onToggleVegaMaster = { viewModel.setVegaMasterEnabled(it) },
             onToggleVegaProvider = { id, enabled -> viewModel.setVegaProviderEnabled(id, enabled) },
-            onToggleVegaStreaming = { id, enabled -> viewModel.setVegaProviderStreaming(id, enabled) },
-            onToggleVegaDownloading = { id, enabled -> viewModel.setVegaProviderDownloading(id, enabled) },
             onEnableAllVega = { viewModel.enableAllVegaProviders() },
             onDisableAllVega = { viewModel.disableAllVegaProviders() },
             onEnableRecommendedVega = { viewModel.enableRecommendedVegaProviders() },

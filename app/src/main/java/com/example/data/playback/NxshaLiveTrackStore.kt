@@ -2,6 +2,7 @@ package com.example.data.playback
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -167,7 +168,7 @@ class NxshaLiveTrackStore(context: Context? = null) {
 
     fun clearAll() {
         cache.clear()
-        prefs?.edit()?.remove(KEY_SNAPSHOTS)?.apply()
+        prefs?.edit { remove(KEY_SNAPSHOTS) }
         _version.value = _version.value + 1L
     }
 
@@ -228,7 +229,7 @@ class NxshaLiveTrackStore(context: Context? = null) {
     }
 
     private fun persistSnapshots() {
-        val editor = prefs?.edit() ?: return
+        val sp = prefs ?: return
         runCatching {
             val recent = cache.values
                 .filter { !isExpired(it) && it.hasLiveData }
@@ -259,7 +260,7 @@ class NxshaLiveTrackStore(context: Context? = null) {
 
                 arr.put(obj)
             }
-            editor.putString(KEY_SNAPSHOTS, arr.toString()).apply()
+            sp.edit { putString(KEY_SNAPSHOTS, arr.toString()) }
         }
     }
 

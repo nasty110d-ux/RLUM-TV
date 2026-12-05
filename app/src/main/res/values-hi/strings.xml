@@ -31,4 +31,5 @@
     <string name="settings_diagnostics">डायग्नोस्टिक्स और समस्या निवारण</string>
     <string name="settings_clear_cache">कैश साफ़ करें</string>
     <string name="settings_clear_history">इतिहास साफ़ करें</string>
+    <string name="player_initializing_fallback">फ़ॉलबैक स्ट्रीम प्रारंभ हो रही है…</string>
 </resources>

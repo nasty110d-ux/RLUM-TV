@@ -31,4 +31,5 @@
     <string name="settings_diagnostics">Diagnostics &amp; Troubleshooting</string>
     <string name="settings_clear_cache">Clear Cache</string>
     <string name="settings_clear_history">Clear History</string>
+    <string name="player_initializing_fallback">Initializing fallback stream…</string>
 </resources>

@@ -70,12 +70,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.BuildConfig
+import com.example.R
 import com.example.core.DiagnosticSnapshot
 import com.example.core.LumTvDiagnostics
 import com.example.data.firebase.onGoogleSignInClicked
@@ -116,19 +118,14 @@ fun SettingsScreen(
     vegaMasterEnabled: Boolean = false,
     vegaEffectiveActive: Boolean = vegaMasterEnabled,
     vegaStreamingCount: Int = 0,
-    vegaDownloadingCount: Int = 0,
     vegaProviders: List<VegaProviderUiState> = emptyList(),
     vegaRuntimeHealth: Map<String, VegaProviderRuntimeStatus> = emptyMap(),
     unavailableProvidersCount: Int = 0,
-    isSyncingVegaManifest: Boolean = false,
-    testingVegaProviderId: String? = null,
-    isTestingAllVegaProviders: Boolean = false,
     onGoogleSignInSuccess: () -> Unit,
     onSignOut: () -> Unit,
     onSelectGuestAvatar: (String) -> Unit,
     onSelectAudioLanguage: (String) -> Unit,
     onSelectSubtitleLanguage: (String) -> Unit = {},
-    onSelectPreferredProvider: (String) -> Unit = {},
     onSelectStreamQuality: (String) -> Unit,
     onToggleDataSaver: (Boolean) -> Unit,
     onSelectMaxQuality: (String) -> Unit,
@@ -145,15 +142,6 @@ fun SettingsScreen(
     onOpenManageProviders: () -> Unit = onOpenVegaProviderSettings,
     onSelectNxshaEngine: () -> Unit = {},
     onToggleVegaMaster: (Boolean) -> Unit = {},
-    onToggleVegaProvider: (String, Boolean) -> Unit = { _, _ -> },
-    onToggleVegaStreaming: (String, Boolean) -> Unit = { _, _ -> },
-    onToggleVegaDownloading: (String, Boolean) -> Unit = { _, _ -> },
-    onEnableAllVega: () -> Unit = {},
-    onDisableAllVega: () -> Unit = {},
-    onEnableRecommendedVega: () -> Unit = {},
-    onSyncVegaManifest: () -> Unit = {},
-    onTestVegaProvider: (String) -> Unit = {},
-    onTestAllVegaProviders: () -> Unit = {},
     onClearCache: () -> Unit = {},
     onClearWatchHistory: () -> Unit,
     onExportBackupJson: () -> String = { "" },
@@ -245,7 +233,7 @@ fun SettingsScreen(
                     modifier = Modifier.size(24.dp)
                 )
                 Text(
-                    text = "Settings",
+                    text = stringResource(R.string.nav_settings),
                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
                     color = TextPrimary
                 )
@@ -939,7 +927,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Simultaneous Downloads",
+                                text = stringResource(R.string.downloads_simultaneous_limit),
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = TextPrimary
                             )
@@ -997,7 +985,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Clear Cache",
+                                text = stringResource(R.string.settings_clear_cache),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextPrimary
                             )
@@ -1020,7 +1008,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Clear History",
+                                text = stringResource(R.string.settings_clear_history),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextPrimary
                             )
@@ -1047,7 +1035,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Backup & Restore Library (JSON)",
+                            text = stringResource(R.string.settings_backup_restore),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = TextPrimary
                         )
@@ -1090,7 +1078,7 @@ fun SettingsScreen(
                         )
                         Column {
                             Text(
-                                text = "Diagnostics & Troubleshooting",
+                                text = stringResource(R.string.settings_diagnostics),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = TextPrimary
                             )
@@ -1170,7 +1158,7 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = LumGold, contentColor = Color.White)
                 ) {
-                    Text("Clear Cache")
+                    Text(stringResource(R.string.settings_clear_cache))
                 }
             },
             dismissButton = {
@@ -1250,7 +1238,7 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ErrorCrimson, contentColor = Color.White)
                 ) {
-                    Text("Clear History")
+                    Text(stringResource(R.string.settings_clear_history))
                 }
             },
             dismissButton = {
@@ -1270,7 +1258,7 @@ fun SettingsScreen(
             containerColor = DeepSurface,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
-            title = { Text("Backup & Restore Library") },
+            title = { Text(stringResource(R.string.settings_backup_restore)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -1432,7 +1420,7 @@ private fun DiagnosticsBottomSheetContent(
             )
             Column {
                 Text(
-                    text = "Diagnostics & Troubleshooting",
+                    text = stringResource(R.string.settings_diagnostics),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                     color = TextPrimary
                 )

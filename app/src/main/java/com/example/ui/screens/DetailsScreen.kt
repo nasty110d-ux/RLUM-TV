@@ -1,9 +1,9 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.core.net.toUri
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -73,6 +73,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,6 +91,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,6 +99,7 @@ import androidx.compose.ui.unit.dp
 import androidx.work.WorkManager
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.R
 import com.example.data.download.DownloadRepository
 import com.example.data.playback.NetworkQualityAdvisor
 import com.example.data.playback.NxshaAudioPolicy
@@ -104,6 +107,11 @@ import com.example.data.playback.NxshaResolutionPolicy
 import com.example.data.playback.PlaybackProvider
 import com.example.model.AudioLanguageResolver
 import java.util.Locale
+import com.example.vega.SmartAudioFilter
+import com.example.vega.SmartContentFilterEngine
+import com.example.vega.SmartContentFilterState
+import com.example.vega.SmartQualityFilter
+import com.example.vega.SmartSortOrder
 import com.example.vega.SmartVegaProviderRecommendation
 import com.example.vega.UnavailableSourceEntry
 import com.example.model.CastMember
@@ -772,11 +780,11 @@ fun DetailsScreen(
                                 !isPlayableStreamResolved ->
                                     "Coming Soon"
                                 canResume && resumeHistory.seasonNumber > 0 ->
-                                    "Resume S${resumeHistory.seasonNumber}E${resumeHistory.episodeNumber}"
-                                canResume -> "Resume"
+                                    "${stringResource(R.string.resume_playback)} S${resumeHistory.seasonNumber}E${resumeHistory.episodeNumber}"
+                                canResume -> stringResource(R.string.resume_playback)
                                 media.mediaType == MediaType.SERIES && activeHeroEpisode != null ->
                                     "Watch ${activeHeroEpisode.codeLabel}"
-                                else -> "Watch Now"
+                                else -> stringResource(R.string.watch_now)
                             },
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
                             maxLines = 1,
@@ -1094,7 +1102,7 @@ fun DetailsScreen(
                                     onClick = {
                                         if (offer.webUrl.startsWith("https://")) {
                                             runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(offer.webUrl)))
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, offer.webUrl.toUri()))
                                             }
                                         }
                                     },
@@ -1340,7 +1348,7 @@ fun DetailsScreen(
 
         if (showAudioPickerSheet && genuineAudioOptions.size > 1) {
             DetailsSelectionBottomSheet(
-                title = "Audio",
+                title = stringResource(R.string.player_audio),
                 subtitle = "Available audio tracks",
                 options = genuineAudioOptions,
                 selectedId = selectedAudioLang,
@@ -1356,7 +1364,7 @@ fun DetailsScreen(
 
         if (showQualityPickerSheet && genuineQualityOptions.size > 1) {
             DetailsSelectionBottomSheet(
-                title = "Quality",
+                title = stringResource(R.string.player_quality),
                 subtitle = "Available stream resolutions",
                 options = genuineQualityOptions,
                 selectedId = selectedResolutionCode,
@@ -1411,7 +1419,7 @@ fun DetailsScreen(
                             seasonNumber = ep?.seasonNumber ?: 0,
                             episodeNumber = ep?.episodeNumber ?: 0,
                             episodeTitle = ep?.title.orEmpty(),
-                            resumePositionMs = if (canResumeHere && resumeHistory != null) resumeHistory.positionMs else 0L,
+                            resumePositionMs = if (canResumeHere) resumeHistory.positionMs else 0L,
                             episodesInSeason = seasonEps,
                             initialAudioLang = selectedAudioLang,
                             initialResolution = preferredRes,
@@ -1666,7 +1674,7 @@ private fun EpisodeCard(
     val isWatched = resumeItem?.completed == true
     val progressFraction = when {
         isWatched -> 1f
-        hasProgress -> resumeItem!!.progressFraction.coerceIn(0.04f, 0.96f)
+        resumeItem != null && resumeItem.positionMs > 0L -> resumeItem.progressFraction.coerceIn(0.04f, 0.96f)
         else -> 0f
     }
 
@@ -1751,14 +1759,15 @@ private fun EpisodeCard(
                     }
                     if (isWatched) {
                         Text(
-                            text = "Watched",
+                            text = stringResource(R.string.episode_watched),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = SuccessGreen
                         )
-                    } else if (hasProgress && resumeItem != null) {
+                    } else if (resumeItem != null && resumeItem.positionMs > 0L) {
                         val remMins = resumeItem.remainingMinutes
+                        val resumeWord = stringResource(R.string.resume_playback)
                         Text(
-                            text = if (remMins > 0) "Resume · ${remMins}m left" else "Resume",
+                            text = if (remMins > 0) "$resumeWord · ${remMins}m left" else resumeWord,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = LumGold
                         )
@@ -1849,6 +1858,15 @@ private fun MultiResolutionDownloadSheet(
     }
     var activatingSmartProviderId by remember(media.mediaKey, targetSeason, targetEpisode) {
         mutableStateOf<String?>(null)
+    }
+    var sheetStreamFilter by remember(media.mediaKey, targetSeason, targetEpisode) {
+        mutableStateOf(SmartContentFilterState())
+    }
+    var sheetDownloadFilter by remember(media.mediaKey, targetSeason, targetEpisode) {
+        mutableStateOf(SmartContentFilterState())
+    }
+    var sheetDirectVideoOnly by remember(media.mediaKey, targetSeason, targetEpisode) {
+        mutableStateOf(false)
     }
 
     val audioPool = remember(availableAudioOptions, asyncResolvedOptions) {
@@ -2154,6 +2172,192 @@ private fun MultiResolutionDownloadSheet(
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
+                val streamProviders = remember(streamingServers) {
+                    streamingServers
+                        .mapNotNull { srv ->
+                            val id = srv.repoId.removePrefix("vega:").trim()
+                            val label = srv.providerGroup.ifBlank { srv.name }.trim()
+                            if (id.isNotBlank() && label.isNotBlank()) id to label else null
+                        }
+                        .distinctBy { it.first.lowercase(Locale.US) }
+                }
+                val filteredStreamingServers = remember(
+                    streamingServers,
+                    sheetStreamFilter,
+                    chosenAudioLang,
+                    preferredQualityCode,
+                    media.originalLanguage
+                ) {
+                    if (sheetStreamFilter.isDefault) {
+                        streamingServers
+                    } else {
+                        SmartContentFilterEngine.filterAndSortServers(
+                            servers = streamingServers,
+                            filter = sheetStreamFilter,
+                            preferredAudioLang = chosenAudioLang,
+                            preferredQuality = preferredQualityCode,
+                            originalLanguage = media.originalLanguage,
+                            fallbackToUnfiltered = false
+                        )
+                    }
+                }
+                if (streamingServers.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        modifier = Modifier
+                            .padding(bottom = 10.dp)
+                            .testTag("streaming_sheet_smart_filters")
+                    ) {
+                        item(key = "sf_all") {
+                            val active = sheetStreamFilter.isDefault
+                            Surface(
+                                onClick = { sheetStreamFilter = SmartContentFilterState() },
+                                shape = CircleShape,
+                                color = if (active) LumGold else CardSurface,
+                                border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                            ) {
+                                Text(
+                                    text = "All (${streamingServers.size})",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (active) Color.White else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        item(key = "sf_hindi") {
+                            val active = sheetStreamFilter.audio == SmartAudioFilter.HINDI
+                            Surface(
+                                onClick = {
+                                    sheetStreamFilter = sheetStreamFilter.copy(
+                                        audio = if (active) SmartAudioFilter.PREFERRED else SmartAudioFilter.HINDI
+                                    )
+                                },
+                                shape = CircleShape,
+                                color = if (active) LumGold else CardSurface,
+                                border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                            ) {
+                                Text(
+                                    text = "Hindi / Dual",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (active) Color.White else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        listOf(
+                            SmartQualityFilter.HD_720 to "720p",
+                            SmartQualityFilter.FHD_1080 to "1080p",
+                            SmartQualityFilter.UHD_4K to "4K"
+                        ).forEach { (qFilter, qLabel) ->
+                            item(key = "sf_$qLabel") {
+                                val active = sheetStreamFilter.quality == qFilter
+                                Surface(
+                                    onClick = {
+                                        sheetStreamFilter = sheetStreamFilter.copy(
+                                            quality = if (active) SmartQualityFilter.PREFERRED else qFilter
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    color = if (active) LumGold else CardSurface,
+                                    border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                                ) {
+                                    Text(
+                                        text = qLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (active) Color.White else TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        item(key = "sf_fastest") {
+                            val active = sheetStreamFilter.sortOrder == SmartSortOrder.FASTEST
+                            Surface(
+                                onClick = {
+                                    sheetStreamFilter = sheetStreamFilter.copy(
+                                        sortOrder = if (active) SmartSortOrder.SMART_BEST else SmartSortOrder.FASTEST
+                                    )
+                                },
+                                shape = CircleShape,
+                                color = if (active) SuccessGreen.copy(alpha = 0.2f) else CardSurface,
+                                border = BorderStroke(1.dp, if (active) SuccessGreen else SubtleBorder)
+                            ) {
+                                Text(
+                                    text = "Fastest",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (active) SuccessGreen else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        if (streamProviders.size > 1) {
+                            items(streamProviders, key = { "sf_prov_${it.first}" }) { (provId, provName) ->
+                                val active = sheetStreamFilter.specificProviderId.equals(provId, ignoreCase = true)
+                                Surface(
+                                    onClick = {
+                                        sheetStreamFilter = sheetStreamFilter.copy(
+                                            specificProviderId = if (active) "" else provId
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    color = if (active) LumGold else CardSurface,
+                                    border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                                ) {
+                                    Text(
+                                        text = provName,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (active) Color.White else TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    filteredStreamingServers.firstOrNull()?.let { bestServer ->
+                        Surface(
+                            onClick = { onWatchStreamingSource(bestServer) },
+                            color = SuccessGreen.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                                .testTag("streaming_best_pick_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Smart Best Stream",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = SuccessGreen
+                                    )
+                                    Text(
+                                        text = "${bestServer.name.ifBlank { bestServer.providerGroup }} · ${bestServer.resolutionLabel.ifBlank { "Auto" }}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    color = SuccessGreen,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Watch Best",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (isResolvingStreaming && streamingServers.isEmpty()) {
                     Row(
                         modifier = Modifier
@@ -2187,9 +2391,34 @@ private fun MultiResolutionDownloadSheet(
                             modifier = Modifier.padding(14.dp)
                         )
                     }
+                } else if (filteredStreamingServers.isEmpty()) {
+                    Surface(
+                        color = CardSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "No streaming sources match these filters.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { sheetStreamFilter = SmartContentFilterState() }) {
+                                Text("Reset", color = LumGold)
+                            }
+                        }
+                    }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        streamingServers.forEachIndexed { idx, srv ->
+                        filteredStreamingServers.forEachIndexed { idx, srv ->
                             val realAudios = srv.supportedLanguages
                                 .filter { it.isNotBlank() && !it.equals("Default Audio", ignoreCase = true) }
                                 .distinct()
@@ -2795,25 +3024,42 @@ private fun MultiResolutionDownloadSheet(
             }
 
             if (downloadOptions.isNotEmpty()) {
-                Text(
-                    text = "Available Download Options",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = TextSecondary
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val deduplicatedOptions = remember(downloadOptions, chosenAudioLang, chosenAudioLabel, preferredQualityCode) {
+                val downloadProviders = remember(downloadOptions) {
+                    downloadOptions
+                        .mapNotNull { opt ->
+                            val id = opt.providerRepoId.removePrefix("vega:").trim()
+                            val label = opt.providerRepoName.ifBlank { opt.providerServerName }.trim()
+                            if (id.isNotBlank() && label.isNotBlank()) id to label else null
+                        }
+                        .distinctBy { it.first.lowercase(Locale.US) }
+                }
+                val deduplicatedOptions = remember(
+                    downloadOptions,
+                    chosenAudioLang,
+                    chosenAudioLabel,
+                    preferredQualityCode,
+                    sheetDownloadFilter,
+                    sheetDirectVideoOnly
+                ) {
                     val isAutoPref = preferredQualityCode.isBlank() || preferredQualityCode.equals("auto", ignoreCase = true)
                     val targetHeight = (NxshaResolutionPolicy.parseHeight(preferredQualityCode) ?: 0).takeIf { it > 0 } ?: 480
                     val prefCode = NxshaAudioPolicy.normalizeCode(chosenAudioLang)
-                    downloadOptions
+                    val base = downloadOptions
                         .filter { it.isAuthorizedDirect }
                         .distinctBy { opt ->
                             "${opt.resolutionCode.lowercase(Locale.US)}|${opt.providerRepoName.ifBlank { opt.providerRepoId }.lowercase(Locale.US)}|${opt.audioLabel.lowercase(Locale.US)}"
                         }
-                        .sortedWith(
+                    if (!sheetDownloadFilter.isDefault || sheetDirectVideoOnly) {
+                        SmartContentFilterEngine.filterAndSortDownloadOptions(
+                            options = base,
+                            filter = sheetDownloadFilter,
+                            preferredAudioLang = chosenAudioLang,
+                            preferredQuality = preferredQualityCode,
+                            fallbackToUnfiltered = false,
+                            directVideoOnly = sheetDirectVideoOnly
+                        )
+                    } else {
+                        base.sortedWith(
                             compareBy<DownloadOption> { opt ->
                                 val optCode = NxshaAudioPolicy.normalizeCode(opt.audioLabel)
                                 when {
@@ -2833,8 +3079,245 @@ private fun MultiResolutionDownloadSheet(
                                 NetworkQualityAdvisor.resolutionLadderRank(opt.resolutionCode)
                             }.thenBy { it.providerRepoName.lowercase(Locale.US) }
                         )
+                    }
                 }
-                deduplicatedOptions.forEach { option ->
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier
+                        .padding(bottom = 10.dp)
+                        .testTag("download_sheet_smart_filters")
+                ) {
+                    item(key = "dlf_all") {
+                        val active = sheetDownloadFilter.isDefault && !sheetDirectVideoOnly
+                        Surface(
+                            onClick = {
+                                sheetDownloadFilter = SmartContentFilterState()
+                                sheetDirectVideoOnly = false
+                            },
+                            shape = CircleShape,
+                            color = if (active) LumGold else CardSurface,
+                            border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                        ) {
+                            Text(
+                                text = "All (${downloadOptions.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (active) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    item(key = "dlf_hindi") {
+                        val active = sheetDownloadFilter.audio == SmartAudioFilter.HINDI
+                        Surface(
+                            onClick = {
+                                sheetDownloadFilter = sheetDownloadFilter.copy(
+                                    audio = if (active) SmartAudioFilter.PREFERRED else SmartAudioFilter.HINDI
+                                )
+                            },
+                            shape = CircleShape,
+                            color = if (active) LumGold else CardSurface,
+                            border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                        ) {
+                            Text(
+                                text = "Hindi / Dual",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (active) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    listOf(
+                        SmartQualityFilter.SD_480 to "480p",
+                        SmartQualityFilter.HD_720 to "720p",
+                        SmartQualityFilter.FHD_1080 to "1080p",
+                        SmartQualityFilter.UHD_4K to "4K"
+                    ).forEach { (qFilter, qLabel) ->
+                        item(key = "dlf_$qLabel") {
+                            val active = sheetDownloadFilter.quality == qFilter
+                            Surface(
+                                onClick = {
+                                    sheetDownloadFilter = sheetDownloadFilter.copy(
+                                        quality = if (active) SmartQualityFilter.PREFERRED else qFilter
+                                    )
+                                },
+                                shape = CircleShape,
+                                color = if (active) LumGold else CardSurface,
+                                border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                            ) {
+                                Text(
+                                    text = qLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (active) Color.White else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    item(key = "dlf_direct") {
+                        Surface(
+                            onClick = { sheetDirectVideoOnly = !sheetDirectVideoOnly },
+                            shape = CircleShape,
+                            color = if (sheetDirectVideoOnly) SuccessGreen.copy(alpha = 0.2f) else CardSurface,
+                            border = BorderStroke(1.dp, if (sheetDirectVideoOnly) SuccessGreen else SubtleBorder)
+                        ) {
+                            Text(
+                                text = "Direct MP4/MKV",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (sheetDirectVideoOnly) SuccessGreen else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    item(key = "dlf_saver") {
+                        val active = sheetDownloadFilter.sortOrder == SmartSortOrder.DATA_SAVER
+                        Surface(
+                            onClick = {
+                                sheetDownloadFilter = sheetDownloadFilter.copy(
+                                    sortOrder = if (active) SmartSortOrder.SMART_BEST else SmartSortOrder.DATA_SAVER
+                                )
+                            },
+                            shape = CircleShape,
+                            color = if (active) LumGold else CardSurface,
+                            border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                        ) {
+                            Text(
+                                text = "Data Saver",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (active) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    if (downloadProviders.size > 1) {
+                        items(downloadProviders, key = { "dlf_prov_${it.first}" }) { (provId, provName) ->
+                            val active = sheetDownloadFilter.specificProviderId.equals(provId, ignoreCase = true)
+                            Surface(
+                                onClick = {
+                                    sheetDownloadFilter = sheetDownloadFilter.copy(
+                                        specificProviderId = if (active) "" else provId
+                                    )
+                                },
+                                shape = CircleShape,
+                                color = if (active) LumGold else CardSurface,
+                                border = if (active) null else BorderStroke(1.dp, SubtleBorder)
+                            ) {
+                                Text(
+                                    text = provName,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (active) Color.White else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                deduplicatedOptions.firstOrNull()?.let { bestOpt ->
+                    Surface(
+                        onClick = { onSelectDownload(bestOpt) },
+                        color = LumGold.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, LumGold.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .testTag("download_best_pick_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Smart Best Download",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = LumGold
+                                )
+                                Text(
+                                    text = listOfNotNull(
+                                        bestOpt.resolutionLabel.takeIf { it.isNotBlank() },
+                                        bestOpt.audioLabel.takeIf { it.isNotBlank() },
+                                        bestOpt.providerRepoName.takeIf { it.isNotBlank() }
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                color = LumGold,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "Download Best",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Available Download Options (${deduplicatedOptions.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = TextSecondary
+                    )
+                    if (!sheetDownloadFilter.isDefault || sheetDirectVideoOnly) {
+                        TextButton(
+                            onClick = {
+                                sheetDownloadFilter = SmartContentFilterState()
+                                sheetDirectVideoOnly = false
+                            }
+                        ) {
+                            Text("Reset", color = LumGold)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+
+                if (deduplicatedOptions.isEmpty()) {
+                    Surface(
+                        color = CardSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "No download options match these filters.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    sheetDownloadFilter = SmartContentFilterState()
+                                    sheetDirectVideoOnly = false
+                                }
+                            ) {
+                                Text("Show All", color = LumGold)
+                            }
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        deduplicatedOptions.forEach { option ->
                     val isPreferred = option.resolutionCode.equals(preferredQualityCode, ignoreCase = true)
                     val enabled = option.isAuthorizedDirect
                     val activeOptionDownload = matchingDownloads.firstOrNull { rec ->
@@ -3028,6 +3511,8 @@ private fun MultiResolutionDownloadSheet(
                             }
                         }
                     }
+                }
+                }
                 }
             }
 

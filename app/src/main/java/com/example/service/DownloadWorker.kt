@@ -3,6 +3,8 @@ package com.example.service
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.StatFs
+import android.os.storage.StorageManager
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -653,9 +655,9 @@ class DownloadWorker(
                     else -> maxOf(existingOffset + 64L * 1024L, 1024L)
                 }
 
-                // Check usable storage space before allocating or writing large file
+                // Check available storage space before allocating or writing large file
                 val remainingNeeded = if (bodyLen > 0L) bodyLen else (totalBytes - existingOffset).coerceAtLeast(0L)
-                val usableBytes = parentDir?.usableSpace ?: Long.MAX_VALUE
+                val usableBytes = computeAvailableBytes(context, parentDir)
                 if (remainingNeeded > 0L && usableBytes in 1L until (remainingNeeded + MIN_TRANSFER_HEADROOM_BYTES)) {
                     throw DownloadInsufficientStorageException(
                         "Insufficient storage space (${usableBytes / (1024 * 1024)} MB free)"
@@ -1129,6 +1131,18 @@ class DownloadWorker(
                 val baseDir = baseUrl.substringBeforeLast('/')
                 "$baseDir/${target.trimStart('/')}"
             }
+        }
+
+        private fun computeAvailableBytes(context: Context, targetDir: File?): Long {
+            if (targetDir == null || !targetDir.exists()) return Long.MAX_VALUE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val allocatable = runCatching {
+                    val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                    if (sm != null) sm.getAllocatableBytes(sm.getUuidForPath(targetDir)) else null
+                }.getOrNull()
+                if (allocatable != null && allocatable > 0L) return allocatable
+            }
+            return runCatching { StatFs(targetDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
         }
     }
 }

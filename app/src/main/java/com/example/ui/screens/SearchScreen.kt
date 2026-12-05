@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.model.MediaCategory
 import com.example.model.MediaItem
 import com.example.model.MediaType
@@ -94,15 +96,19 @@ import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vega.SmartAudioFilter
 import com.example.vega.SmartContentFilterEngine
 import com.example.vega.SmartContentFilterState
 import com.example.vega.SmartModeFilter
+import com.example.vega.SmartQualityFilter
+import com.example.vega.SmartSortOrder
 import com.example.vega.SmartSourceFilter
 import com.example.vega.VegaExpandProviderStatus
 import com.example.vega.VegaExpandedProviderSection
+import com.example.vega.VegaProviderIds
 
 internal object SearchFilterOptions {
-    val types = listOf("All", "Movies", "Web Series")
+    val types = listOf("All", "Movies", "Web Series", "Anime")
     val languages = listOf("All", "Hindi", "English", "Korean", "Japanese", "Tamil", "Telugu", "Spanish")
     val genres = listOf("All", "Action", "Thriller", "Comedy", "Drama", "Sci-Fi", "Horror", "Mystery", "Anime")
     val years = listOf("All", "2025+", "2024", "2020-2023", "Classic")
@@ -119,9 +125,14 @@ internal fun filterSearchCatalog(
     query: String = ""
 ): List<MediaItem> {
     val filtered = items.filter { item ->
+        val isAnime = item.aniListId != null ||
+            item.genres.any { it.contains("anim", ignoreCase = true) } ||
+            item.originalLanguage.equals("ja", ignoreCase = true) ||
+            item.title.contains("anime", ignoreCase = true)
         val matchesType = when (typeFilter) {
             "Movies" -> item.mediaType == MediaType.MOVIE
             "Web Series" -> item.mediaType == MediaType.SERIES
+            "Anime" -> isAnime
             else -> true
         }
         val matchesLang = when {
@@ -204,6 +215,7 @@ fun SearchScreen(
     onRecentItemClick: (MediaItem, String) -> Unit,
     vegaActive: Boolean = false,
     activeVegaCount: Int = 0,
+    enabledVegaProviders: List<Pair<String, String>> = emptyList(),
     vegaExpandEnabled: Boolean = false,
     vegaExpandSections: List<VegaExpandedProviderSection> = emptyList(),
     isVegaExpandSearching: Boolean = false,
@@ -226,8 +238,7 @@ fun SearchScreen(
     val activeFilterCount = remember(typeFilter, languageFilter, genreFilter, yearFilter, sortOption, smartFilter) {
         listOf(typeFilter, languageFilter, genreFilter, yearFilter).count { it != "All" } +
             (if (sortOption != "Relevance") 1 else 0) +
-            (if (smartFilter.source != SmartSourceFilter.ALL) 1 else 0) +
-            (if (smartFilter.mode != SmartModeFilter.ALL) 1 else 0)
+            smartFilter.activeFilterCount
     }
     val resetAllFilters = {
         typeFilter = "All"
@@ -256,7 +267,7 @@ fun SearchScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Search",
+                    text = stringResource(R.string.nav_search),
                     style = MaterialTheme.typography.headlineLarge.copy(
                         fontWeight = FontWeight.Bold
                     ),
@@ -346,7 +357,7 @@ fun SearchScreen(
                 },
                 placeholder = {
                     Text(
-                        text = "Movies, series, anime, genres...",
+                        text = stringResource(R.string.search_placeholder),
                         color = TextSecondary.copy(alpha = 0.75f)
                     )
                 },
@@ -438,8 +449,8 @@ fun SearchScreen(
                 }
 
                 val moreCount = listOf(languageFilter, genreFilter, yearFilter).count { it != "All" } +
-                    (if (smartFilter.source != SmartSourceFilter.ALL) 1 else 0) +
-                    (if (smartFilter.mode != SmartModeFilter.ALL) 1 else 0)
+                    (if (sortOption != "Relevance") 1 else 0) +
+                    smartFilter.activeFilterCount
                 Surface(
                     onClick = { filtersExpanded = !filtersExpanded },
                     shape = CircleShape,
@@ -526,6 +537,64 @@ fun SearchScreen(
                 }
             }
 
+            if (vegaActive && enabledVegaProviders.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.testTag("search_provider_scope_strip")
+                ) {
+                    val allActiveSelected = smartFilter.specificProviderId.isBlank()
+                    item(key = "provider_scope_all") {
+                        Surface(
+                            onClick = { onUpdateSmartFilter { it.copy(specificProviderId = "") } },
+                            shape = CircleShape,
+                            color = if (allActiveSelected) SuccessGreen.copy(alpha = 0.22f) else Color(0xFF11131A),
+                            border = BorderStroke(
+                                1.dp,
+                                if (allActiveSelected) SuccessGreen else Color.White.copy(alpha = 0.08f)
+                            ),
+                            modifier = Modifier.testTag("search_provider_scope_all")
+                        ) {
+                            Text(
+                                text = "All Active (${enabledVegaProviders.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (allActiveSelected) FontWeight.ExtraBold else FontWeight.Medium
+                                ),
+                                color = if (allActiveSelected) SuccessGreen else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    items(enabledVegaProviders, key = { "scope_${it.first}" }) { (provId, provName) ->
+                        val selected = smartFilter.specificProviderId.equals(provId, ignoreCase = true)
+                        Surface(
+                            onClick = {
+                                onUpdateSmartFilter {
+                                    it.copy(specificProviderId = if (selected) "" else provId)
+                                }
+                            },
+                            shape = CircleShape,
+                            color = if (selected) LumGold else Color(0xFF11131A),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) LumGold else Color.White.copy(alpha = 0.08f)
+                            ),
+                            modifier = Modifier.testTag("search_provider_scope_$provId")
+                        ) {
+                            Text(
+                                text = provName,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                                ),
+                                color = if (selected) Color.White else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             AnimatedVisibility(visible = filtersExpanded) {
                 Column(
                     modifier = Modifier
@@ -533,8 +602,140 @@ fun SearchScreen(
                         .padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // 1-Tap Smart Quality, Audio & Capability Presets
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.testTag("search_smart_quick_pills")
+                    ) {
+                        item(key = "quick_hindi") {
+                            val active = smartFilter.audio == SmartAudioFilter.HINDI
+                            Surface(
+                                onClick = {
+                                    onUpdateSmartFilter {
+                                        it.copy(audio = if (active) SmartAudioFilter.PREFERRED else SmartAudioFilter.HINDI)
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = if (active) LumGold else Color(0xFF11131A),
+                                border = BorderStroke(1.dp, if (active) LumGold else Color.White.copy(alpha = 0.08f)),
+                                modifier = Modifier.testTag("search_quick_hindi")
+                            ) {
+                                Text(
+                                    text = "Hindi / Dual",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                                    color = if (active) Color.White else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        item(key = "quick_1080p") {
+                            val active = smartFilter.quality == SmartQualityFilter.FHD_1080
+                            Surface(
+                                onClick = {
+                                    onUpdateSmartFilter {
+                                        it.copy(quality = if (active) SmartQualityFilter.PREFERRED else SmartQualityFilter.FHD_1080)
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = if (active) LumGold else Color(0xFF11131A),
+                                border = BorderStroke(1.dp, if (active) LumGold else Color.White.copy(alpha = 0.08f)),
+                                modifier = Modifier.testTag("search_quick_1080p")
+                            ) {
+                                Text(
+                                    text = "1080p+",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                                    color = if (active) Color.White else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        item(key = "quick_4k") {
+                            val active = smartFilter.quality == SmartQualityFilter.UHD_4K
+                            Surface(
+                                onClick = {
+                                    onUpdateSmartFilter {
+                                        it.copy(quality = if (active) SmartQualityFilter.PREFERRED else SmartQualityFilter.UHD_4K)
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = if (active) LumGold else Color(0xFF11131A),
+                                border = BorderStroke(1.dp, if (active) LumGold else Color.White.copy(alpha = 0.08f)),
+                                modifier = Modifier.testTag("search_quick_4k")
+                            ) {
+                                Text(
+                                    text = "4K UHD",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                                    color = if (active) Color.White else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        item(key = "quick_stream") {
+                            val active = smartFilter.mode == SmartModeFilter.STREAM_READY
+                            Surface(
+                                onClick = {
+                                    onUpdateSmartFilter {
+                                        it.copy(mode = if (active) SmartModeFilter.ALL else SmartModeFilter.STREAM_READY)
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = if (active) SuccessGreen.copy(alpha = 0.2f) else Color(0xFF11131A),
+                                border = BorderStroke(1.dp, if (active) SuccessGreen else Color.White.copy(alpha = 0.08f)),
+                                modifier = Modifier.testTag("search_quick_stream")
+                            ) {
+                                Text(
+                                    text = "Stream Ready",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                                    color = if (active) SuccessGreen else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        item(key = "quick_download") {
+                            val active = smartFilter.mode == SmartModeFilter.DOWNLOAD_READY
+                            Surface(
+                                onClick = {
+                                    onUpdateSmartFilter {
+                                        it.copy(mode = if (active) SmartModeFilter.ALL else SmartModeFilter.DOWNLOAD_READY)
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = if (active) LumGold else Color(0xFF11131A),
+                                border = BorderStroke(1.dp, if (active) LumGold else Color.White.copy(alpha = 0.08f)),
+                                modifier = Modifier.testTag("search_quick_download")
+                            ) {
+                                Text(
+                                    text = "Download Ready",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                                    color = if (active) Color.White else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
                     SearchFilterChipStrip(
-                        label = "Source",
+                        label = stringResource(R.string.player_audio),
+                        options = SmartAudioFilter.entries.map { it.label },
+                        selected = smartFilter.audio.label,
+                        testTagPrefix = "search_audio",
+                        onSelect = { chosen ->
+                            val target = SmartAudioFilter.entries.firstOrNull { it.label == chosen } ?: SmartAudioFilter.PREFERRED
+                            onUpdateSmartFilter { it.copy(audio = target) }
+                        }
+                    )
+                    SearchFilterChipStrip(
+                        label = stringResource(R.string.player_quality),
+                        options = SmartQualityFilter.entries.map { it.label },
+                        selected = smartFilter.quality.label,
+                        testTagPrefix = "search_quality",
+                        onSelect = { chosen ->
+                            val target = SmartQualityFilter.entries.firstOrNull { it.label == chosen } ?: SmartQualityFilter.PREFERRED
+                            onUpdateSmartFilter { it.copy(quality = target) }
+                        }
+                    )
+                    SearchFilterChipStrip(
+                        label = stringResource(R.string.player_source),
                         options = SmartSourceFilter.entries.map { it.label },
                         selected = smartFilter.source.label,
                         testTagPrefix = "search_source",
@@ -575,10 +776,33 @@ fun SearchScreen(
                         onSelect = { yearFilter = it }
                     )
                     SearchFilterChipStrip(
-                        label = "Sort By",
+                        label = "Priority",
+                        options = SmartSortOrder.entries.map { it.label },
+                        selected = smartFilter.sortOrder.label,
+                        testTagPrefix = "search_smart_sort",
+                        onSelect = { chosen ->
+                            val target = SmartSortOrder.entries.firstOrNull { it.label == chosen } ?: SmartSortOrder.SMART_BEST
+                            onUpdateSmartFilter { it.copy(sortOrder = target) }
+                        }
+                    )
+                    val sortRelLabel = stringResource(R.string.search_sort_relevance)
+                    val sortRatLabel = stringResource(R.string.search_sort_rating)
+                    val sortNewLabel = stringResource(R.string.search_sort_newest)
+                    val sortAzLabel = stringResource(R.string.search_sort_title_az)
+                    SearchFilterChipStrip(
+                        label = stringResource(R.string.search_sort_by),
                         options = SearchFilterOptions.sortOptions,
                         selected = sortOption,
                         testTagPrefix = "search_sort",
+                        displayLabel = { opt ->
+                            when (opt) {
+                                "Relevance" -> sortRelLabel
+                                "Rating" -> sortRatLabel
+                                "Newest" -> sortNewLabel
+                                "Title A-Z" -> sortAzLabel
+                                else -> opt
+                            }
+                        },
                         onSelect = { sortOption = it }
                     )
                 }
@@ -1009,6 +1233,7 @@ fun SearchScreen(
                     languageFilter = languageFilter,
                     genreFilter = genreFilter,
                     yearFilter = yearFilter,
+                    smartFilter = smartFilter,
                     fallbackState = searchState,
                     activeFilterCount = activeFilterCount,
                     onResetFilters = resetAllFilters,
@@ -1335,6 +1560,7 @@ private fun SearchFilterChipStrip(
     options: List<String>,
     selected: String,
     testTagPrefix: String,
+    displayLabel: (String) -> String = { it },
     onSelect: (String) -> Unit
 ) {
     LazyRow(
@@ -1359,7 +1585,7 @@ private fun SearchFilterChipStrip(
                 modifier = Modifier.testTag("${testTagPrefix}_${option.lowercase().replace(" ", "_")}")
             ) {
                 Text(
-                    text = option,
+                    text = displayLabel(option),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                     ),
@@ -1380,6 +1606,7 @@ private fun VegaExpandedSearchResultsView(
     languageFilter: String,
     genreFilter: String,
     yearFilter: String,
+    smartFilter: SmartContentFilterState,
     fallbackState: UiState<List<MediaItem>>,
     activeFilterCount: Int,
     onResetFilters: () -> Unit,
@@ -1387,7 +1614,19 @@ private fun VegaExpandedSearchResultsView(
     onRetryProvider: (String) -> Unit,
     onItemClick: (MediaItem, String) -> Unit
 ) {
-    if (sections.isEmpty()) {
+    val scopedSections = remember(sections, smartFilter.specificProviderId) {
+        val cleanSpec = VegaProviderIds.extractVegaValue(smartFilter.specificProviderId)
+        if (cleanSpec.isBlank()) {
+            sections
+        } else {
+            sections.filter { sec ->
+                sec.providerId.equals(cleanSpec, ignoreCase = true) ||
+                    sec.providerId.removePrefix("cs_").equals(cleanSpec.removePrefix("cs_"), ignoreCase = true)
+            }
+        }
+    }
+
+    if (scopedSections.isEmpty()) {
         if (isSearching || fallbackState is UiState.Loading) {
             ShimmerCatalogGridSkeleton()
             return
@@ -1420,27 +1659,29 @@ private fun VegaExpandedSearchResultsView(
         return
     }
 
-    val totalMatches = remember(sections, typeFilter, languageFilter, genreFilter, yearFilter) {
-        sections.sumOf { section ->
-            filterSearchCatalog(
-                items = section.items,
-                typeFilter = typeFilter,
-                languageFilter = languageFilter,
-                genreFilter = genreFilter,
-                yearFilter = yearFilter
-            ).size
+    fun applyExpandedFilters(items: List<MediaItem>): List<MediaItem> {
+        val base = filterSearchCatalog(
+            items = items,
+            typeFilter = typeFilter,
+            languageFilter = languageFilter,
+            genreFilter = genreFilter,
+            yearFilter = yearFilter,
+            query = query
+        ).distinctBy { it.mediaKey }
+        return if (smartFilter.isDefault) {
+            base
+        } else {
+            SmartContentFilterEngine.filterAndSortMediaItems(base, smartFilter)
         }
     }
 
-    val visibleSections = remember(sections, typeFilter, languageFilter, genreFilter, yearFilter) {
-        sections.filter { section ->
-            val filtered = filterSearchCatalog(
-                items = section.items,
-                typeFilter = typeFilter,
-                languageFilter = languageFilter,
-                genreFilter = genreFilter,
-                yearFilter = yearFilter
-            )
+    val totalMatches = remember(scopedSections, typeFilter, languageFilter, genreFilter, yearFilter, smartFilter) {
+        scopedSections.sumOf { section -> applyExpandedFilters(section.items).size }
+    }
+
+    val visibleSections = remember(scopedSections, typeFilter, languageFilter, genreFilter, yearFilter, smartFilter) {
+        scopedSections.filter { section ->
+            val filtered = applyExpandedFilters(section.items)
             when (section.status) {
                 VegaExpandProviderStatus.LOADING -> true
                 VegaExpandProviderStatus.READY -> filtered.isNotEmpty()
@@ -1500,15 +1741,10 @@ private fun VegaExpandedSearchResultsView(
                 typeFilter,
                 languageFilter,
                 genreFilter,
-                yearFilter
+                yearFilter,
+                smartFilter
             ) {
-                filterSearchCatalog(
-                    items = section.items,
-                    typeFilter = typeFilter,
-                    languageFilter = languageFilter,
-                    genreFilter = genreFilter,
-                    yearFilter = yearFilter
-                ).distinctBy { it.mediaKey }
+                applyExpandedFilters(section.items)
             }
 
             Column(

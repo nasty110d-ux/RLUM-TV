@@ -150,7 +150,7 @@ object VegaProviderProfileRegistry {
             providerId = "hianime",
             defaultReferer = "https://hianime.to/",
             defaultOrigin = "https://hianime.to",
-            fallbackDomains = listOf("https://hianime.to", "https://hianimez.to", "https://aniwatchtv.to"),
+            fallbackDomains = listOf("https://hianime.to", "https://hianimez.to", "https://aniwatchtv.to", "https://hianime.nz", "https://hianime.sx"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = false,
@@ -288,7 +288,7 @@ object VegaProviderProfileRegistry {
             providerId = "filmyfly",
             defaultReferer = "https://filmyfly.deals/",
             defaultOrigin = "https://filmyfly.deals",
-            fallbackDomains = listOf("https://filmyfly.deals", "https://filmyfly.earth", "https://filmyfly.care"),
+            fallbackDomains = listOf("https://filmyfly.deals", "https://filmyfly.earth", "https://filmyfly.care", "https://filmyfly.durban", "https://filmyfly.vet"),
             supportsHindi = true,
             supportsMultiRes = true,
             supportsDownloads = true
@@ -580,25 +580,6 @@ object VegaProviderProfileRegistry {
             defaultOrigin = "https://www.rareanimes.foo",
             fallbackDomains = listOf("https://www.rareanimes.foo"),
             supportsHindi = true,
-            supportsMultiRes = true,
-            supportsDownloads = true,
-            categories = setOf("Anime")
-        ),
-        VegaProviderProfile(
-            providerId = "filmyfly",
-            defaultReferer = "https://www.filmyfly.Deferred.com/",
-            defaultOrigin = "https://www.filmyfly.Deferred.com",
-            fallbackDomains = listOf("https://www.filmyfly.Deferred.com", "https://filmyfly.durban", "https://filmyfly.vet"),
-            supportsHindi = true,
-            supportsMultiRes = true,
-            supportsDownloads = true
-        ),
-        VegaProviderProfile(
-            providerId = "hianime",
-            defaultReferer = "https://hianime.to/",
-            defaultOrigin = "https://hianime.to",
-            fallbackDomains = listOf("https://hianime.to", "https://hianime.nz", "https://hianime.sx"),
-            supportsHindi = false,
             supportsMultiRes = true,
             supportsDownloads = true,
             categories = setOf("Anime")
